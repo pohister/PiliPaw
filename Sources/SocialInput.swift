@@ -74,6 +74,7 @@ struct SocialTabSwipe: NSViewRepresentable {
 // A retained but hidden player sidebar must not eat Option-arrow in another tab.
 struct SocialInput: NSViewRepresentable {
     var send: (() -> Void)?
+    var pasteImage: (() -> Bool)?
     var jump: ((Int) -> Void)?
 
     final class Target: NSView {
@@ -95,7 +96,8 @@ struct SocialInput: NSViewRepresentable {
         let editor = window.firstResponder as? NSTextView
         let submit = flags == .command && (event.keyCode == 36 || event.keyCode == 76)
         let previous = event.specialKey == .upArrow
-        if submit {
+        let paste = flags == .command && event.keyCode == 9
+        if submit || paste {
             guard let editor, editor.isEditable, !editor.hasMarkedText() else { return false }
         } else {
             guard flags == .option, previous || event.specialKey == .downArrow, editor?.isEditable != true else { return false }
@@ -103,6 +105,7 @@ struct SocialInput: NSViewRepresentable {
         func dispatch(_ view: NSView) -> Bool {
             guard !view.isHidden else { return false }
             if let target = view as? Target, !target.visibleRect.isEmpty, let input = target.input {
+                if paste { return !event.isARepeat && input.pasteImage?() == true }
                 if submit, let send = input.send {
                     if !event.isARepeat { send() }
                     return true

@@ -18,6 +18,7 @@ enum Panel: String, CaseIterable, Identifiable {
     case comments = "评论"
     case parts = "分集"
     case collection = "合集"
+    case transcript = "文稿"
     var id: String { rawValue }
 }
 
@@ -81,7 +82,23 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var bulletError: String?
     @Published var subtitles = [Subtitle]()
     @Published var subtitleError: String?
-    @Published var captions = [Cue]()
+    @Published private(set) var primaryText = CaptionIndex()
+    @Published private(set) var secondaryText = CaptionIndex()
+    var captions: [Cue] { primaryText.rows }
+    @Published private(set) var secondaryID = ""
+    private var localTracks = [String: [Cue]]()
+    private var secondCaptionTask: Task<Void, Never>?
+    private var importTask: Task<Void, Never>?
+    @Published var outline: VideoOutline?
+    @Published var outlineMessage: String?
+    @Published var readingOutline = false
+    private var outlineTask: Task<Void, Never>?
+    @Published var loopStart: Double?
+    @Published var loopEnd: Double?
+    @Published var pauseDeadline: Date?
+    private var timerTask: Task<Void, Never>?
+    @Published var transientRate = UserDefaults.standard.bool(forKey: "temporarySpeed")
+    var startRestoredPaused = false
     @Published var questions = [StoryQuestion]()
     private var storyValues = [String: Double]()
     @Published private(set) var previousEdges = [(part: Part, values: [String: Double], time: Double)]()
@@ -120,6 +137,13 @@ enum Panel: String, CaseIterable, Identifiable {
     }
     @Published var choosingCoins = false
     @Published var inWatchLater = false
+    @Published var laterKnown = false
+    private var laterRevision = 0
+    func setLater(_ value: Bool) {
+        laterRevision += 1
+        if inWatchLater != value { inWatchLater = value }
+        if !laterKnown { laterKnown = true }
+    }
     let input = PlaybackInput()
     var canUseSurface: Bool { ready && !controlsLocked && !changingVolume && trackedMenu == nil }
     @Published var statsVisible = false
@@ -137,7 +161,7 @@ enum Panel: String, CaseIterable, Identifiable {
         streamTask?.cancel()
         streamTask = Task {
             do {
-                let options = try await api.sources(
+                let options = try await mediaAPI.sources(
                     id, cid: part.id, preferHEVC: UserDefaults.standard.bool(forKey: "preferHEVC"), language: language
                 )
                 try Task.checkCancellation()
@@ -168,7 +192,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
     @Published var rate = UserDefaults.standard.double(forKey: "speed").clampedSpeed {
         didSet {
-            UserDefaults.standard.set(rate, forKey: "speed")
+            if !transientRate { UserDefaults.standard.set(rate, forKey: "speed") }
             if !boosting { applyRate(rate) }
         }
     }
@@ -182,6 +206,9 @@ enum Panel: String, CaseIterable, Identifiable {
     let clock = PlayClock()
     var record: ((Video) -> Void)?
     weak var window: NSWindow?
+    weak var mediaControls: DesktopPlayback?
+    @Published var normalFrame: NSRect?
+    var mini: Bool { normalFrame != nil }
     @Published var theater = false {
         didSet { if !theater && !fullScreen && controlsLocked { controlsLocked = false } }
     }
@@ -195,12 +222,14 @@ enum Panel: String, CaseIterable, Identifiable {
         if let engine { engine.setPaused(true) } else { pauseOnStart = true }
     }
     func toggleTheater() {
+        if mini { toggleMini(); return }
         // Live and local playback already fill the whole window.
         guard !local, !video.live, !fullScreen else { return }
         theater.toggle()
     }
 
     func togglePresentation(inWindow: Bool) {
+        if mini { toggleMini(); return }
         if fullScreen || window?.styleMask.contains(.fullScreen) == true {
             theater = false
             window?.toggleFullScreen(nil)
@@ -228,7 +257,7 @@ enum Panel: String, CaseIterable, Identifiable {
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard let self, !clock.paused, !clock.ended else { return }
             boosting = true
-            applyRate(3)
+            applyRate((UserDefaults.standard.object(forKey: "holdSpeed") as? Double ?? 3).clampedSpeed)
         }
     }
 
@@ -246,7 +275,13 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     let api: BiliService
-    init(api: BiliService = .shared) { self.api = api }
+    let mediaAPI: BiliService
+    let recommendationAPI: BiliService
+    init(api: BiliService = .shared, media: BiliService? = nil, recommendations: BiliService? = nil) {
+        self.api = api
+        mediaAPI = media ?? api
+        recommendationAPI = recommendations ?? api
+    }
 
     private var tasks = [Task<Void, Never>]()
     private var initialStream: Task<[Source], Error>?
@@ -262,7 +297,8 @@ enum Panel: String, CaseIterable, Identifiable {
     private var commentPage = 0
     private var commentTask: Task<Void, Never>?
     private let commentPreview = PageBuffer<[Comment]>()
-    private var offline: CachedItem?
+    var localSuffix = ""
+    private(set) var offline: CachedItem?
     private var cachedText = OfflineText()
     var hasOfflineText: Bool { offline != nil && !cachedText.empty }
     private var previousVolume = 65.0
@@ -297,11 +333,14 @@ enum Panel: String, CaseIterable, Identifiable {
 
     func load(_ item: Video, cached: CachedItem? = nil) {
         reversedEpisodes = false
-        pauseOnStart = false
+        pauseOnStart = startRestoredPaused
+        startRestoredPaused = false
+        let deadline = pauseDeadline
         close()
+        if let deadline { setPauseDeadline(deadline) }
         previousEdges = []
         storyValues = [:]
-        if video.id != item.id { inWatchLater = false }
+        if video.id != item.id { inWatchLater = false; laterKnown = false; laterRevision += 1 }
         video = item
         shaderLevel = item.season ? UserDefaults.standard.integer(forKey: "animeShader") : 0
         engagement = Engagement()
@@ -334,7 +373,7 @@ enum Panel: String, CaseIterable, Identifiable {
                     let (archive, entries) = try await OfflineText.load(cached)
                     try Task.checkCancellation()
                     cachedText = archive
-                    subtitles = archive.options
+                    subtitles = archive.options + subtitles.filter { localTracks[$0.id] != nil }
                     applySubtitlePreference()
                     chapters = archive.chapters
                     bullets = entries
@@ -351,7 +390,7 @@ enum Panel: String, CaseIterable, Identifiable {
         if item.catalogStream {
             streamTask = Task {
                 do {
-                    let streams = try await api.catalogSources(
+                    let streams = try await mediaAPI.catalogSources(
                         item, preferHEVC: UserDefaults.standard.bool(forKey: "preferHEVC"))
                     try Task.checkCancellation()
                     guard let first = streams.first else { throw ClientError("没有可用的媒体流") }
@@ -367,7 +406,7 @@ enum Panel: String, CaseIterable, Identifiable {
         if item.live {
             streamTask = Task {
                 do {
-                    let live = try await api.liveSource(item)
+                    let live = try await mediaAPI.liveSource(item)
                     try Task.checkCancellation()
                     source = live
                     play(path: live.video, audio: nil, start: 0)
@@ -384,7 +423,7 @@ enum Panel: String, CaseIterable, Identifiable {
         // URL alongside metadata, but wait for detail/part validation to play.
         let codec = UserDefaults.standard.bool(forKey: "preferHEVC")
         if item.id.hasPrefix("BV"), item.cid > 0, item.partIndex == nil {
-            initialStream = Task { [api] in try await api.sources(item.id, cid: item.cid, preferHEVC: codec) }
+            initialStream = Task { [mediaAPI] in try await mediaAPI.sources(item.id, cid: item.cid, preferHEVC: codec) }
         }
         if item.id.hasPrefix("BV"), let oid = item.aid { prepareInitialComments(oid) }
         tasks.append(
@@ -438,7 +477,7 @@ enum Panel: String, CaseIterable, Identifiable {
                         initialStream = nil
                     }
                     choose(selected, start: item.resume, prepared: prepared)
-                    refreshEngagement()
+                    if !video.season { refreshEngagement() }
                     if !item.season {
                         do {
                             let result = try await api.tags(result.aid)
@@ -458,7 +497,7 @@ enum Panel: String, CaseIterable, Identifiable {
         relatedTask = Task {
             defer { if !Task.isCancelled { fetchingRelated = false } }
             do {
-                let result = try await api.related(id)
+                let result = try await recommendationAPI.related(id)
                 try Task.checkCancellation()
                 var ids = Set([id])
                 related = result.filter { ids.insert($0.id).inserted }
@@ -486,12 +525,14 @@ enum Panel: String, CaseIterable, Identifiable {
         engagementError = nil
         guard user != nil, aid > 0 else { return }
         let revision = likeRevision
+        let readLater = laterRevision
         engagementTask = Task {
             do {
-                var flags = try await api.engagement(video, aid: aid)
+                var flags = try await api.engagement(video, aid: aid, episode: part?.episode)
                 guard !Task.isCancelled else { return }
                 // A read started before a successful like/unlike can still supply the other flags.
                 if revision != likeRevision { flags.liked = engagement.liked }
+                if let later = flags.watchLater, readLater == laterRevision { setLater(later) }
                 engagement = flags
             } catch { if !Task.isCancelled { engagementError = error.localizedDescription } }
         }
@@ -663,7 +704,13 @@ enum Panel: String, CaseIterable, Identifiable {
         failed = nil
         part = next
         loadPreview()
-        if video.season { resetComments() }
+        if video.season {
+            resetComments()
+            engagement = Engagement()
+            laterKnown = false
+            inWatchLater = false
+            refreshEngagement()
+        }
         prepareInitialComments(aid)
         sources = []
         source = nil
@@ -678,9 +725,9 @@ enum Panel: String, CaseIterable, Identifiable {
                         prepared.cancel()
                     }
                 } else if let episode = next.episode {
-                    result = try await api.episodeSources(episode, cid: next.id, preferHEVC: preferHEVC)
+                    result = try await mediaAPI.episodeSources(episode, cid: next.id, preferHEVC: preferHEVC)
                 } else {
-                    result = try await api.sources(video.id, cid: next.id, preferHEVC: preferHEVC)
+                    result = try await mediaAPI.sources(video.id, cid: next.id, preferHEVC: preferHEVC)
                 }
                 try Task.checkCancellation()
                 let host = UserDefaults.standard.string(forKey: "preferredMediaHost") ?? ""
@@ -712,9 +759,9 @@ enum Panel: String, CaseIterable, Identifiable {
         }
         textTask = Task {
             do {
-                let (rows, points, graph) = try await api.playbackData(next.bvid ?? video.id, cid: next.id)
+                let (rows, points, graph) = try await mediaAPI.playbackData(next.bvid ?? video.id, cid: next.id)
                 try Task.checkCancellation()
-                subtitles = rows
+                subtitles = rows + subtitles.filter { localTracks[$0.id] != nil }
                 applySubtitlePreference()
                 chapters = points
                 if graph > 0 {
@@ -730,12 +777,36 @@ enum Panel: String, CaseIterable, Identifiable {
         }
     }
 
-    func switchQuality(_ next: Source) {
-        let position = clock.time
+    func switchLiveQuality(_ quality: Int) {
+        guard video.live, quality != source?.id else { return }
+        streamTask?.cancel()
+        streamTask = Task {
+            do {
+                let live = try await mediaAPI.liveSource(video, quality: quality)
+                try Task.checkCancellation()
+                guard live.id == quality else { throw ClientError("站点未提供该清晰度，已保留原直播") }
+                switchQuality(live)
+            } catch { if !Task.isCancelled { announce?(error.localizedDescription) } }
+        }
+    }
+
+    private var bufferingSince: CFTimeInterval?
+    private var attemptedRoutes = Set<String>()
+    private func changeRoute() -> Bool {
+        guard let stream = source, UserDefaults.standard.object(forKey: "autoSwitchRoute") as? Bool != false else { return false }
+        attemptedRoutes.insert(stream.video)
+        guard let route = stream.routes.first(where: { !attemptedRoutes.contains($0) }) else { return false }
+        switchQuality(stream.usingRoute(route), automatic: true)
+        announce?("已切换同画质备用线路 · " + (URL(string: route)?.host ?? ""))
+        return true
+    }
+    func switchQuality(_ next: Source, automatic: Bool = false) {
+        let position = video.live ? 0 : clock.time
         let paused = clock.paused
         stop()
         source = next
-        play(path: next.video, audio: next.audio, start: position, paused: paused)
+        play(path: next.video, audio: next.audio, start: position, paused: paused, automatic: automatic)
+        if video.live && showBullets { startLiveChat() }
     }
 
     private func resetText() {
@@ -752,7 +823,18 @@ enum Panel: String, CaseIterable, Identifiable {
         activeSegment = nil
         loadedBullets = BarrageSegments()
         subtitles = []
-        captions = []
+        secondCaptionTask?.cancel()
+        importTask?.cancel()
+        outlineTask?.cancel()
+        primaryText = CaptionIndex()
+        secondaryText = CaptionIndex()
+        secondaryID = ""
+        localTracks.removeAll()
+        outline = nil
+        outlineMessage = nil
+        readingOutline = false
+        loopStart = nil
+        loopEnd = nil
         subtitleID = ""
         subtitleError = nil
         bullets = []
@@ -760,26 +842,102 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     private func applySubtitlePreference() {
+        guard subtitleID.isEmpty else { return }
         let mode = UserDefaults.standard.integer(forKey: "subtitlePreferenceV2")
-        if let chosen = Subtitle.preferred(subtitles, mode: mode, muted: volume == 0) { selectSubtitle(chosen) }
-    }
-    func selectSubtitle(_ track: Subtitle?) {
-        captionTask?.cancel()
-        captions = []
-        subtitleID = track?.id ?? ""
-        guard let track else { return }
-        if offline != nil, let i = Int(track.id), cachedText.tracks.indices.contains(i) {
-            captions = cachedText.tracks[i].rows
-            subtitleError = nil
-            return
+        if let chosen = Subtitle.preferred(subtitles, mode: mode, muted: volume == 0) {
+            selectSubtitle(chosen)
+            if UserDefaults.standard.bool(forKey: "autoDualCaptions"),
+               let second = subtitles.first(where: { $0.name != chosen.name && $0.id != chosen.id && (mode != 2 || !$0.generated) }) {
+                selectSubtitle(second, secondary: true)
+            }
         }
-        captionTask = Task {
+    }
+    func readTrack(_ track: Subtitle) async throws -> [Cue] {
+        if let rows = localTracks[track.id] { return rows }
+        if offline != nil, let i = Int(track.id), cachedText.tracks.indices.contains(i) { return cachedText.tracks[i].rows }
+        return try await mediaAPI.cues(track)
+    }
+    func selectSubtitle(_ track: Subtitle?, secondary: Bool = false) {
+        if secondary {
+            secondCaptionTask?.cancel()
+            secondaryText = CaptionIndex()
+            secondaryID = track?.id ?? ""
+        } else {
+            captionTask?.cancel()
+            primaryText = CaptionIndex()
+            subtitleID = track?.id ?? ""
+            if track == nil || track?.id == secondaryID { selectSubtitle(nil, secondary: true) }
+        }
+        subtitleError = nil
+        guard let track else { return }
+        let task = Task {
             do {
-                let cues = try await api.cues(track)
+                let cues = try await readTrack(track)
                 try Task.checkCancellation()
-                captions = cues
-                subtitleError = nil
+                let index = await Task.detached(priority: .userInitiated) { CaptionIndex(cues) }.value
+                try Task.checkCancellation()
+                if secondary { secondaryText = index } else { primaryText = index }
             } catch { if !Task.isCancelled { subtitleError = error.localizedDescription } }
+        }
+        if secondary { secondCaptionTask = task } else { captionTask = task }
+    }
+    func importTrack(_ url: URL, secondary: Bool) {
+        importTask?.cancel()
+        importTask = Task {
+            do {
+                let rows = try await Task.detached(priority: .userInitiated) { try CaptionFile.read(url) }.value
+                try Task.checkCancellation()
+                let track = Subtitle(id: "local-" + UUID().uuidString, name: url.deletingPathExtension().lastPathComponent)
+                localTracks[track.id] = rows
+                subtitles.append(track)
+                selectSubtitle(track, secondary: secondary && !subtitleID.isEmpty)
+            } catch {
+                if !Task.isCancelled {
+                    subtitleError = error.localizedDescription
+                    announce?(error.localizedDescription)
+                }
+            }
+        }
+    }
+    func fetchOutline() {
+        guard !local, !video.season, !video.live, !readingOutline, let cid = part?.id else { return }
+        readingOutline = true
+        outlineMessage = nil
+        outlineTask = Task {
+            defer { if !Task.isCancelled { readingOutline = false } }
+            do {
+                let result = try await api.outline(video, cid: cid)
+                try Task.checkCancellation()
+                outline = result
+            } catch { if !Task.isCancelled { outlineMessage = error.localizedDescription } }
+        }
+    }
+    func markA() {
+        loopStart = clock.time
+        loopEnd = nil
+        engine?.setLoopStart(-1, end: -1)
+    }
+    func markB() {
+        guard let a = loopStart, clock.time - a >= 0.25 else { announce?("B 点至少要晚于 A 点 0.25 秒"); return }
+        loopEnd = clock.time
+        engine?.setLoopStart(a, end: clock.time)
+        seek(a)
+    }
+    func resetAB() {
+        loopStart = nil
+        loopEnd = nil
+        engine?.setLoopStart(-1, end: -1)
+    }
+    func setPauseDeadline(_ date: Date?) {
+        timerTask?.cancel()
+        pauseDeadline = date
+        guard let date else { timerTask = nil; return }
+        timerTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
+            guard let self else { return }
+            yieldPlayback()
+            pauseDeadline = nil
+            announce?("定时已到，播放已暂停")
         }
     }
 
@@ -803,7 +961,9 @@ enum Panel: String, CaseIterable, Identifiable {
         }
     }
 
-    private func play(path: String, audio: String?, start: Double, paused: Bool = false) {
+    private func play(path: String, audio: String?, start: Double, paused: Bool = false, automatic: Bool = false) {
+        bufferingSince = nil
+        if !automatic { attemptedRoutes.removeAll() }
         failed = nil
         audioOnly = false
         clock.timeline = MediaTimeline()
@@ -828,6 +988,7 @@ enum Panel: String, CaseIterable, Identifiable {
             self.update(state)
         }
         renderer.openVideo(path, audio: audio, start: start, rate: clock.speed, volume: volume, paused: paused)
+        if let a = loopStart, let b = loopEnd { renderer.setLoopStart(a, end: b) }
         if shaderLevel != 0 { renderer.applyAnimeShader(shaderLevel) }
         reveal()
     }
@@ -838,6 +999,7 @@ enum Panel: String, CaseIterable, Identifiable {
             return
         }
         if let error = state["error"] as? String {
+            if changeRoute() { return }
             failed = error
             stop()
             return
@@ -861,6 +1023,13 @@ enum Panel: String, CaseIterable, Identifiable {
         let buffering = state["buffering"] as? Bool ?? false
         let paused = state["paused"] as? Bool ?? false
         let ended = state["ended"] as? Bool ?? false
+        if buffering && !paused && !ended && clock.seeking == nil && state["seek"] as? Bool != true {
+            let now = CACurrentMediaTime()
+            if let start = bufferingSince {
+                if now - start >= 8, changeRoute() { return }
+            } else { bufferingSince = now }
+        } else { bufferingSince = nil }
+        let began = ready && !paused && !ended && activePlayback == nil
         setPlaying(ready && !paused && !ended)
         if clock.paused != paused {
             clock.paused = paused
@@ -883,6 +1052,7 @@ enum Panel: String, CaseIterable, Identifiable {
             speed: (paused || ended || buffering) ? 0 : speed, seek: state["seek"] as? Bool == true)
         let before = clock.time
         clock.time = position
+        mediaControls?.update(self, began: began)
         if state["seek"] as? Bool != true, !paused || justEnded, !buffering, clock.seeking == nil, position >= before,
             let question = questions.first(where: {
                 $0.active(time: before, duration: clock.duration, ended: false)
@@ -1056,7 +1226,13 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     private func save(forceReport: Bool = false) {
-        guard ready, !local, clock.time > 0, let part else { return }
+        guard ready, clock.time > 0 || clock.ended else { return }
+        if let offline {
+            lastSaved = Date()
+            offline.rememberPosition(clock.time, ended: clock.ended, suffix: localSuffix)
+            return
+        }
+        guard !local, let part else { return }
         var item = video
         item.cid = part.id
         item.resume = clock.ended ? 0 : clock.time
@@ -1076,6 +1252,7 @@ enum Panel: String, CaseIterable, Identifiable {
         stopLiveChat()
         save(forceReport: true)
         setPlaying(false)
+        mediaControls?.release(self)
         cancelPlaybackInput()
         input.favorite?.cancel()
         controlsLocked = false
@@ -1094,6 +1271,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func close() {
+        setPauseDeadline(nil)
         initialStream?.cancel()
         initialStream = nil
         engagementTask?.cancel()

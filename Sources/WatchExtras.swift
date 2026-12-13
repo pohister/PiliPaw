@@ -10,13 +10,18 @@ struct VideoActions: View {
         HStack(spacing: 12) {
             if player.video.season {
                 Button("点评", systemImage: "star.bubble") { library.show(.reviews(player.video)) }
-                Button(
-                    flags.seasonFollowed ? "取消追番" : "追番", systemImage: flags.seasonFollowed ? "heart.fill" : "heart"
-                ) {
-                    library.perform(
-                        .chase(player.video.id, !flags.seasonFollowed), "追番状态已更新", then: player.refreshEngagement)
-                }
-            } else {
+                Menu(flags.seasonFollowed ? "追番状态" : "追番", systemImage: flags.seasonFollowed ? "heart.fill" : "heart") {
+                    Button(flags.seasonFollowed ? "取消追番" : "追番") { player.toggleFollow(library) }
+                    if flags.seasonFollowed, let sid = Int(player.video.id.dropFirst(2)) {
+                        ForEach(1...3, id: \.self) { status in
+                            Button(["想看","在看","看过"][status - 1], systemImage: flags.followStatus == status ? "checkmark" : "circle") {
+                                library.perform(.followStatus(sid, status), "追番状态已更新", then: player.refreshEngagement)
+                            }
+                        }
+                    }
+                }.fixedSize()
+            }
+            if player.aid > 0 {
                 Button(flags.liked ? "已赞" : "点赞", systemImage: flags.liked ? "hand.thumbsup.fill" : "hand.thumbsup") {
                     library.vote(.video(player.aid), current: flags.liked ? 1 : 0)
                 }.tint(Color.reaction(flags.liked))
@@ -36,8 +41,10 @@ struct VideoActions: View {
                 Button(flags.favorite ? "已收藏" : "收藏", systemImage: flags.favorite ? "star.fill" : "star") {
                     library.show(.favorite([player.aid], nil), login: true)
                 }.tint(Color.reaction(flags.favorite))
-                Button(player.inWatchLater ? "移出稍后再看" : "稍后再看", systemImage: player.inWatchLater ? "clock.badge.checkmark" : "clock.badge.plus") {
+                if !player.video.season {
+                Button(player.inWatchLater ? "移出稍后再看" : player.laterKnown ? "稍后再看" : "加入稍后再看", systemImage: player.inWatchLater ? "clock.badge.checkmark" : "clock.badge.plus") {
                     player.toggleLater(library)
+                }.help(player.laterKnown ? "稍后再看" : "站点未返回加入状态，点击可加入")
                 }
             }
             Button("发弹幕", systemImage: "text.bubble") {
@@ -91,8 +98,7 @@ extension PlainComment {
                 NSPasteboard.general.setString(entry.text, forType: .string)
             }
             Button("保存到本机笔记") {
-                LocalNote.save(player, "\(entry.author) · \(entry.text)")
-                library.flash("已保存评论")
+                library.saveComment(player, "\(entry.author) · \(entry.text)")
             }
             if entry.authorID == library.account?.mid {
                 Button("删除评论", role: .destructive) {
@@ -112,9 +118,16 @@ struct QueueView: View {
             HStack {
                 Text("接下来播放 · \(library.queue.count)").font(.headline)
                 Spacer()
-                Button("倒序") { library.queue.reverse() }
-                Button("清空") { library.queue.removeAll() }
+                if library.queueLoading {
+                    ProgressView().controlSize(.small)
+                    Button("取消读取") { library.cancelQueueRead() }
+                } else if library.queueSource != nil {
+                    Button("继续读取") { library.continueQueue() }
+                }
+                Button("倒序已加载") { library.queue.reverse() }
+                Button("清空") { library.clearQueue() }
             }.padding()
+            if let error = library.queueError { Text(error).foregroundStyle(.red) }
             if library.queue.isEmpty {
                 ContentUnavailableView("队列为空", systemImage: "list.bullet", description: Text("右键视频卡片，选择「添加到播放队列」。"))
             } else {
@@ -122,7 +135,7 @@ struct QueueView: View {
                     ForEach(Array(library.queue.enumerated()), id: \.offset) { index, item in
                         HStack {
                             Button(item.title) {
-                                library.playAll(Array(library.queue.dropFirst(index)))
+                                library.playAt(index)
                             }
                             .buttonStyle(.plain)
                             Spacer()
@@ -133,83 +146,12 @@ struct QueueView: View {
                                 index == 0)
                             Button("移除") { library.queue.remove(at: index) }
                         }
+                    }.onMove { offsets, destination in
+                        library.queue.move(fromOffsets: offsets, toOffset: destination)
                     }
                 }
             }
         }
-    }
-}
-
-struct LocalNote: Codable, Identifiable {
-    var id = UUID()
-    let video: Video
-    let text: String
-    let position: Double
-    static func load() -> [LocalNote] {
-        guard let bytes = UserDefaults.standard.data(forKey: "notes") else { return [] }
-        do { return try JSONDecoder().decode([LocalNote].self, from: bytes) } catch {
-            NSLog("无法读取笔记 %@", error.localizedDescription)
-            return []
-        }
-    }
-    static func store(_ rows: [LocalNote]) {
-        do { UserDefaults.standard.set(try JSONEncoder().encode(rows), forKey: "notes") } catch {
-            NSLog("无法保存笔记 %@", error.localizedDescription)
-        }
-    }
-    @MainActor static func save(_ player: Playback, _ text: String) {
-        var item = player.video
-        item.cid = player.part?.id ?? 0
-        item.resume = player.clock.time
-        store([LocalNote(video: item, text: text, position: player.clock.time)] + load())
-    }
-}
-
-struct NotesView: View {
-    @ObservedObject var library: Library
-    @ObservedObject var player: Playback
-    @StateObject var state = SheetState()
-    @AppStorage("notes") var data = Data()
-    var body: some View {
-        let notes = data.isEmpty ? [] : LocalNote.load()
-        VStack {
-            if player.window != nil && !player.video.live && !player.local {
-                HStack {
-                    TextField("记录当前播放位置和想法", text: $state.message, axis: .vertical).pointerHighlight().lineLimit(1...3)
-                    Button("保存笔记") {
-                        LocalNote.save(player, state.clean)
-                        state.message = ""
-                    }.disabled(state.clean.isEmpty)
-                }
-            }
-            TextField("搜索笔记", text: $state.keyword).localSearchTarget().pointerHighlight()
-            List(
-                notes.filter {
-                    state.keyword.isEmpty
-                        || ($0.video.title + $0.text).localizedCaseInsensitiveContains(state.keyword)
-                }
-            ) { note in
-                HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button(clockText(note.position) + " · " + note.video.title) {
-                            if player.video.id == note.video.id && player.part?.id == note.video.cid
-                                && player.window != nil
-                            {
-                                player.seek(note.position)
-                                player.window?.makeKeyAndOrderFront(nil)
-                            } else {
-                                library.open(note.video)
-                            }
-                        }.hoverButtons(.borderless)
-                        Text(note.text).textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("删除", systemImage: "trash", role: .destructive) {
-                        LocalNote.store(notes.filter { $0.id != note.id })
-                    }.labelStyle(.iconOnly)
-                }.padding(.vertical, 4)
-            }
-        }.padding()
     }
 }
 

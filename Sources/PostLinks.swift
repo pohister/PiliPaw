@@ -126,6 +126,42 @@ enum PostLinks {
         return nil
     }
 
+    private static func link(in input: String) -> URL? {
+        guard let range = input.range(of: #"(?i)(?:https?://|bilibili://|b23\.tv/)[a-z0-9._~:/?=&%+#-]+"#, options: .regularExpression)
+        else { return nil }
+        let raw = String(input[range])
+        return URL(string: raw.lowercased().hasPrefix("b23.tv/") ? "https://" + raw : raw)
+    }
+    static func shortLink(_ input: String) -> URL? {
+        guard let url = link(in: input), url.scheme == "https", url.host?.lowercased() == "b23.tv",
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        return url
+    }
+    static func playable(_ input: String) -> Video? {
+        if let url = link(in: input) {
+            if let direct = video(url) { return direct }
+            if url.scheme == "http", var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                components.scheme = "https"
+                return components.url.flatMap(video)
+            }
+            return nil
+        }
+        let split = input.split(separator: "?", maxSplits: 1)
+        guard let first = split.first else { return nil }
+        let raw = String(first)
+        let suffix = split.count == 2 ? "?" + split[1] : ""
+        if let bv = Video.identifier(in: raw), let url = URL(string: "https://www.bilibili.com/video/" + bv + suffix) {
+            return video(url)
+        }
+        if raw.lowercased().hasPrefix("av"), let ref = videoURL(raw) {
+            return URL(string: ref.absoluteString + suffix).flatMap(video)
+        }
+        if let pgc = Video.pgc(raw), let ref = pgc.link {
+            return URL(string: ref.absoluteString + suffix).flatMap(video)
+        }
+        return nil
+    }
+
     static func video(_ url: URL) -> Video? {
         guard let host = url.host?.lowercased() else { return nil }
         let item: Video?
@@ -169,7 +205,7 @@ enum PostLinks {
 
 // Resolve only bare links without a title. A normal BV rich node already
 // provides the title and must not generate a detail request for every row.
-private final class ShortPostLink: NSObject, URLSessionTaskDelegate {
+final class ShortPostLink: NSObject, URLSessionTaskDelegate {
     static let shared = ShortPostLink()
     private static let session = URLSession(configuration: .ephemeral, delegate: shared, delegateQueue: nil)
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

@@ -121,9 +121,11 @@ struct MobileRegistration {
 enum MobileScope: Equatable {
     case audio(Int)
     case imSettings
+    case recommendation(Int)
     var purpose: String {
         switch self {
         case .audio(let id): return "查询 AU\(id) 的互动状态，并在确认后点赞、取消赞或三连"
+        case .recommendation(let aid): return "对视频 av\(aid) 提交或撤回一次推荐反馈"
         case .imSettings: return "读取私信设置，并在确认后更新设备提醒"
         }
     }
@@ -178,6 +180,21 @@ struct MobileGrant {
             "bilibili.app.listener.v1.Listener/" + call.method, payload: call.payload(sid: sid), current: current,
             now: now)
     }
+    func feedback(_ reason: FeedbackReason, undo: Bool, current: Int?) async throws {
+        guard case .recommendation(let aid) = scope, current == mid, Date() < expiry else { throw ClientError("请重新授权此推荐反馈") }
+        let path = "/x/feed/dislike" + (undo ? "/cancel" : "")
+        var url = URL(string: "https://app.bilibili.com" + path)!
+        url.append(queryItems: [
+            .init(name: "goto", value:"av"), .init(name:"id", value:String(aid)),
+            .init(name:reason.feedback ? "feedback_id" : "reason_id", value:String(reason.id)),
+            .init(name:"mobi_app", value:registration.app), .init(name:"build", value:String(registration.build))
+        ])
+        var request = URLRequest(url: url)
+        request.setValue("identify_v1 " + access, forHTTPHeaderField: "Authorization")
+        let (data, http) = try await AudioTransport.fetch(request)
+        guard http.statusCode == 200, let body = try JSONSerialization.jsonObject(with: data) as? Object,
+              body.text("code") == "0" else { throw ClientError("站点未接受此反馈，未改变本机隐藏设置") }
+    }
     func settingsRequest(write: Bool, payload: Data, current: Int?, now: Date = Date()) throws -> URLRequest {
         guard scope == .imSettings else { throw ClientError("该授权仅限音频操作") }
         return try request(
@@ -211,7 +228,7 @@ enum AudioTransport {
     static func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         guard let url = request.url, url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
-            url.query == nil,
+            url.query == nil || (url.host == "app.bilibili.com" && ["/x/feed/dislike", "/x/feed/dislike/cancel"].contains(url.path)),
             url.host == "passport.bilibili.com" || url.host == "app.bilibili.com"
         else { throw ClientError("移动接口地址无效") }
         let config = URLSessionConfiguration.ephemeral

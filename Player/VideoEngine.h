@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
             start:(double)start rate:(double)rate volume:(double)volume paused:(BOOL)paused;
 - (void)setNumber:(double)value forOption:(NSString *)option;
 - (void)setPaused:(BOOL)paused;
+- (void)setLoopStart:(double)start end:(double)end;
 - (void)seekTo:(double)position;
 - (nullable CIImage *)currentImage;
 - (void)enableVideo:(BOOL)enabled;

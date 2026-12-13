@@ -1,7 +1,7 @@
 import Foundation
 
 extension CachedItem {
-    var stage: URL { Self.root.appendingPathComponent(".partial-" + id, isDirectory: true) }
+    var stage: URL { base.appendingPathComponent(".partial-" + id, isDirectory: true) }
     var files: [String] { separateAudio ? ["video.mp4", "audio.m4a"] : ["video.mp4"] }
     func validate() throws {
         guard video.id.count == 12, video.id.range(of: #"^BV[A-Za-z0-9]{10}$"#, options: .regularExpression) != nil,
@@ -30,13 +30,18 @@ enum OfflineTransfer {
         try check(dir, folder: true)
         let metadata = dir.appendingPathComponent("entry.json")
         try check(metadata, metadata: true)
-        let item = try JSONDecoder().decode(CachedItem.self, from: Data(contentsOf: metadata))
+        var item = try JSONDecoder().decode(CachedItem.self, from: Data(contentsOf: metadata))
+        item.base = dir.deletingLastPathComponent()
         try item.validate()
         guard dir.lastPathComponent == (partial ? ".partial-" : "") + item.id else {
             throw ClientError("文件夹与缓存编号不匹配")
         }
         if !partial {
-            for file in item.files { try check(dir.appendingPathComponent(file)) }
+            for file in item.files {
+                let path = dir.appendingPathComponent(file)
+                try check(path)
+                item.byteCount += Int64(try path.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            }
         }
         return item
     }
@@ -109,7 +114,7 @@ enum OfflineTransfer {
                 try JSONEncoder().encode(item).write(
                     to: temporary.appendingPathComponent("entry.json"), options: .atomic)
                 try fm.moveItem(at: temporary, to: destination)
-                return item
+                return try OfflineTransfer.read(destination)
             } catch {
                 try fm.removeItem(at: temporary)
                 throw error

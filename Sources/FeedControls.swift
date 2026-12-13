@@ -104,18 +104,18 @@ struct FeedControls: View {
                 if section == .history && library.account != nil {
                     Picker("历史记录", selection: liveBinding(\.cloudHistory)) {
                         Text("本机").tag(false)
-                        Text("云端").tag(true)
+                        Text(library.roles[.history]?.profile.name ?? "云端").tag(true)
                     }.pointerHighlight().pickerStyle(.segmented).labelsHidden().frame(width: 110)
                 }
                 if library.selecting {
                     Button("全选已加载") { library.selection = Set(library.items.map(\.id)) }
                     Text("已选 \(library.selection.count)").foregroundStyle(.secondary)
                     Spacer()
-                    if section == .favorites {
+                    if section == .favorites || section == .later {
                         Button("复制或移动") {
                             let ids = library.items.filter { library.selection.contains($0.id) }.compactMap(\.aid)
                             if ids.count == library.selection.count {
-                                library.show(.favorite(ids, library.folder))
+                                library.show(.favorite(ids, section == .later ? nil : library.folder, later: section == .later))
                             } else {
                                 library.flash("有不支持批量管理的条目")
                             }
@@ -127,6 +127,14 @@ struct FeedControls: View {
                 } else if section == .favorites {
                     favoritesBar
                 } else {
+                    if section == .saved { SmartFolderPicker(library: library) }
+                    if section == .later { LaterFilters(library: library) }
+                    if section == .history && library.cloudHistory {
+                        Picker("类型", selection: liveBinding(\.category)) {
+                            ForEach(HistoryKind.allCases) { Text($0.title).tag($0.rawValue) }
+                        }.labelsHidden().fixedSize()
+                        CloudHistoryControl(library: library).labelStyle(.iconOnly)
+                    }
                     TextField("搜索" + section.rawValue, text: $library.filter).localSearchTarget().pointerHighlight().onSubmit { library.reload() }.frame(
                         maxWidth: 215)
                     if !library.filter.isEmpty {
@@ -149,11 +157,11 @@ struct FeedControls: View {
                 "从「\(section.rawValue)」移除这 \(library.pendingRemoval.count) 条记录？",
                 isPresented: Binding(get: { !library.pendingRemoval.isEmpty },
                                      set: { if !$0 { library.pendingRemoval.removeAll() } }),
-                presenting: (ids: library.pendingRemoval, section: section, folder: library.folder, cloud: library.cloudHistory)
+                presenting: (ids: library.pendingRemoval, section: section, folder: library.folder, cloud: library.cloudHistory, uid: library.historyProfile?.mid)
             ) { request in
                 Button("确认移除", role: .destructive) {
                     guard request.section == section, request.folder == library.folder,
-                          request.cloud == library.cloudHistory, library.query.isEmpty else { return }
+                          request.cloud == library.cloudHistory, request.uid == library.historyProfile?.mid, library.query.isEmpty else { return }
                     library.removeSelected(request.ids)
                 }
             }
@@ -167,8 +175,8 @@ struct FeedControls: View {
 
     private var playlist: some View {
         Menu("播放列表", systemImage: "play.fill") {
-            Button("播放已加载的全部视频") { library.playAll(library.items) }
-            Button("倒序播放") { library.playAll(Array(library.items.reversed())) }
+            Button(section == .favorites || section == .later ? "顺序播放 · 自动续页" : "播放已加载内容") { library.playFeed(reversed: false) }
+            Button("倒序播放") { library.playFeed(reversed: true) }
         }.fixedSize().disabled(library.items.isEmpty)
     }
 

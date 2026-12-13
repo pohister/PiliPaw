@@ -149,17 +149,23 @@ struct GridCardActions: View {
     let bookmarked: Bool
     let inWatchLater: Bool
     var body: some View {
-        Button("播放", systemImage: "play.fill") { library.open(video) }
-        Button("添加到播放队列", systemImage: "text.badge.plus") {
-            library.queue.append(video)
-            library.flash("已加入播放队列")
+        Button(video.articleID == nil ? "播放" : "阅读", systemImage: video.articleID == nil ? "play.fill" : "doc.text") { library.open(video) }
+        if video.queueable {
+            Button("下一个播放", systemImage: "text.insert") { library.enqueue(video, first: true) }
+            Button("添加到播放队列", systemImage: "text.badge.plus") { library.enqueue(video) }
+        }
+        if library.section == .home && library.query.isEmpty {
+            Button("仅在本机隐藏此推荐", systemImage: "eye.slash") { library.hideRecommendation(video) }
+            if video.reasons?.isEmpty == false {
+                Button("向站点反馈不感兴趣…", systemImage: "hand.thumbsdown") { library.show(.feedback(video), login: true) }
+            }
         }
         if let mid = video.mid {
             Button("UP 主空间", systemImage: "person.crop.circle") { library.show(.author(mid)) }
         }
         if video.id.hasPrefix("au:") { AudioSongActions(library: library, song: video) }
         if video.id.hasPrefix("BV") {
-            let remove = inWatchLater
+            let remove = library.laterState(video.id) ?? inWatchLater
             Button(remove ? "移出稍后再看" : "稍后再看", systemImage: "clock") {
                 library.perform(.later(video, !remove), remove ? "已移出稍后再看" : "已加入稍后再看") {
                     if remove { library.reloadAfterChange() }

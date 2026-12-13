@@ -31,7 +31,7 @@ import AppKit
 extension Playback {
     // Match the original player's default comma/period steps. The native
     // speed picker also offers 2.5, 3.5 and 4.
-    private static let keyboardSpeeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3]
+    private static var keyboardSpeeds: [Double] { SpeedSteps.custom ?? [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3] }
     private var jumpSeconds: Double {
         Double(UserDefaults.standard.object(forKey: "jumpInterval") as? Int ?? 10)
     }
@@ -171,11 +171,21 @@ extension Playback {
     }
 
     func confirmTriple(_ library: Library) {
-        library.show(.confirm("确认三连", "将为「\(video.title)」点赞、投币并收藏，投出的硬币无法撤回。",
-                              .triple(aid)), login: true, player: self)
+        let action: Interaction
+        if video.season {
+            guard let episode = part?.episode else { library.flash("缺少番剧分集编号"); return }
+            action = .episodeTriple(episode)
+        } else { action = .triple(aid) }
+        let name = video.title + (video.season ? " · " + (part?.name ?? "") : "")
+        library.show(.confirm("确认三连", "将为「\(name)」点赞、投币并收藏，投出的硬币无法撤回。",
+                              action), login: true, player: self)
     }
 
     func toggleFollow(_ library: Library) {
+        if video.season {
+            library.perform(.chase(video.id, !engagement.seasonFollowed), "追番状态已更新", then: refreshEngagement)
+            return
+        }
         guard let target = detail?.video, let mid = target.mid, mid > 0, library.account?.mid != mid else { return }
         if engagement.following {
             library.show(.confirm("取消关注", "确认取消关注 \(target.author)？", .follow(mid, 2)), login: true, player: self)
@@ -191,7 +201,7 @@ extension Playback {
         target.aid = aid
         let add = !inWatchLater
         library.perform(.later(target, add), add ? "已加入稍后再看" : "已移出稍后再看") { [weak self, aid] in
-            if self?.aid == aid { self?.inWatchLater = add }
+            if self?.aid == aid { self?.setLater(add) }
             if library.section == .later { library.reloadAfterChange() }
         }
     }

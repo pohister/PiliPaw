@@ -6,7 +6,18 @@ struct SettingsArchive: Codable {
     let toggles: [String: Bool]
     let numbers: [String: Double]
     let strings: [String: String]
-    static let flags = [
+    static let addedFlags = [
+        "preferAV1", "autoSwitchRoute", "autoDualCaptions", "dynamicUnread", "laterUnfinished", "laterAscending",
+        "mediaKeys", "miniOnTop", "offlineResume", "temporarySpeed", "socialRefresh", "noteScreenshots",
+        "checkReplyVisibility", "autoOutline", "searchSuggestions",
+    ]
+    static let addedNumbers: [String: ClosedRange<Double>] = [
+        "holdSpeed": 0.5...4, "sleepMinutes": 1...240, "liveQuality": 1...100000, "dynamicCheckMinutes": 0...60,
+        "secondaryDelay": (-5)...5, "captionOpacity": 0...1,
+    ]
+    static let addedText = ["preferredMediaHost", "pinnedEmoji", "recommendationSource", "historyKind", "offlineSort",
+                            "speedSteps"] + BrowseKey.allCases.map(\.preference)
+    static let flags = addedFlags + [
         "preferHEVC", "bullets", "hideTop", "hideRolling", "hideBottom", "mergeBullets", "incognito", "skipIntros",
         "hideReverse", "hideAdvanced", "hideBAS", "bulletWhite", "hideSuperChat", "liveHideEmoji", "liveHideColor",
         "liveHideMedal", "showEnergy", "seekPreview", "saveReply", "socialHidePreview", "socialHideImages",
@@ -18,7 +29,7 @@ struct SettingsArchive: Codable {
         "regex.recommendationTitles", "regex.recommendationZones", "regex.banWordForDyn", "regex.banWordForReply",
         "recommendationExempt", "recommendationRelated", "recommendationRetain", "savedRcmdTip", "bulletClick", "bulletHover",
     ]
-    static let limits: [String: ClosedRange<Double>] = [
+    static let limits: [String: ClosedRange<Double>] = addedNumbers.merging([
         "trackpadSensitivity": 0.5...2, "quality": 0...127, "cardSize": 0...2, "speed": 0.5...4, "volume": 0...100, "bulletOpacity": 0.2...1,
         "bulletSize": 14...30, "bulletDuration": 4...12, "bulletCoverage": 0.25...1, "captionDelay": (-5)...5,
         "captionBottom": 0...150, "captionSize": 14...40, "bulletWeight": 0...10, "animeShader": 0...2,
@@ -27,8 +38,8 @@ struct SettingsArchive: Codable {
         "liveCacheLimit": 32...512, "cacheDuration": 1...15, "liveCacheDuration": 1...15,
         "recommendationSeconds": 0...86400, "recommendationViews": 0...1_000_000_000, "recommendationLikes": 0...100,
         "audioFormat": 0...30280, "replyLengthLimit": 0...100, "blockReplyAtCount": 0...100,
-    ]
-    static let text = [
+    ]) { old, _ in old }
+    static let text = addedText + [
         "bulletBlock", "endMode", "liveBlockWords", "liveBlockUsers", "bulletOwnerBlock", "sponsorCategories",
         "socialKeywords", "banWordForDyn", "banWordForReply", "defaultDynamicType", "nativeTheme", "startSection",
         "recommendationTitles", "recommendationZones",
@@ -43,7 +54,7 @@ struct SettingsArchive: Codable {
         let strings = Dictionary(
             uniqueKeysWithValues: Self.text.compactMap { key in d.string(forKey: key).map { (key, $0) } })
         return try JSONEncoder().encode(
-            SettingsArchive(version: 1, toggles: flags, numbers: values, strings: strings))
+            SettingsArchive(version: 2, toggles: flags, numbers: values, strings: strings))
     }
     // Flutter exports two Hive maps. Import only explicitly compatible preferences.
     static func legacy(_ root: Object, into d: UserDefaults) throws -> Int {
@@ -88,11 +99,23 @@ struct SettingsArchive: Codable {
         {
             entries["quality"] = qa
         }
-        if let qa = settings["defaultAudioQa"] as? Int, [30216, 30232, 30280].contains(qa) {
+        if let qa = settings["defaultAudioQa"] as? Int, [0, 30216, 30232, 30280, 30250, 30251].contains(qa) {
             entries["audioFormat"] = qa
         }
         if let codecs = settings["preferCodecs"] as? [String], let codec = codecs.first {
             entries["preferHEVC"] = codec == "HEVC"
+            entries["preferAV1"] = codec == "AV1"
+        }
+        if let mode = video["playRepeat"] as? Int, (0...4).contains(mode) {
+            entries["endMode"] = ["stop", "next", "repeat", "loop", "related"][mode]
+        }
+        if let mode = settings["rcmdSource"] as? Int, (0...2).contains(mode) {
+            entries["recommendationSource"] = ["app", "web", "desktop"][mode]
+        }
+        if let live = settings["liveQuality"] as? Int, (1...100000).contains(live) { entries["liveQuality"] = live }
+        if let speeds = video["speedsList"] as? [Double] {
+            let text = speeds.map { String($0) }.joined(separator: " ")
+            if SpeedSteps.parse(text) != nil { entries["speedSteps"] = text }
         }
         if let blocked = settings["danmakuBlockType"] as? [Int] {
             for (index, name) in [2: "hideRolling", 4: "hideBottom", 5: "hideTop", 7: "hideAdvanced"] {
@@ -106,10 +129,10 @@ struct SettingsArchive: Codable {
             "replyLengthLimit": "replyLengthLimit", "blockReplyAtCount": "blockReplyAtCount",
             "danmakuWeight": "bulletWeight", "danmakuShowArea": "bulletCoverage", "danmakuOpacity": "bulletOpacity",
             "danmakuDuration": "bulletDuration", "superResolutionType": "animeShader",
-            "danmakuFontScale": "bulletSize", "playSpeedDefault": "speed",
+            "danmakuFontScale": "bulletSize", "playSpeedDefault": "speed", "longPressSpeedDefault": "holdSpeed",
         ]
         for (key, dest) in values {
-            let dict = key == "playSpeedDefault" ? video : settings
+            let dict = ["playSpeedDefault", "longPressSpeedDefault"].contains(key) ? video : settings
             guard let raw = dict[key] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID() else { continue }
             let value = raw.doubleValue * (key == "danmakuFontScale" ? 15 : 1)
             guard limits[dest]?.contains(value) == true else { continue }
@@ -137,22 +160,49 @@ struct SettingsArchive: Codable {
             return "从旧版迁移了 \(count) 项兼容设置，保留其他本机偏好"
         }
         let saved = try JSONDecoder().decode(Self.self, from: data)
-        guard saved.version == 1, saved.toggles.keys.allSatisfy(Self.flags.contains),
+        let continuous: Set<String> = ["trackpadSensitivity", "speed", "volume", "bulletOpacity", "bulletDuration",
+                                       "bulletCoverage", "captionDelay", "secondaryDelay", "holdSpeed", "captionOpacity",
+                                       "bulletSize", "captionSize", "captionBottom", "articleFontSize", "bulletWeight"]
+        guard [1, 2].contains(saved.version), saved.toggles.keys.allSatisfy(Self.flags.contains),
             saved.numbers.allSatisfy({ Self.limits[$0.key]?.contains($0.value) == true }),
             saved.strings.keys.allSatisfy(Self.text.contains),
             ["system", "light", "dark"].contains(saved.strings["nativeTheme"] ?? "system"),
             ["all", "video", "pgc", "article"].contains(saved.strings["defaultDynamicType"] ?? "all"),
-            [0, 30216, 30232, 30280].contains(saved.numbers["audioFormat"] ?? 0),
-            ["next", "repeat", "stop"].contains(saved.strings["endMode"] ?? "stop")
+            [0, 30216, 30232, 30280, 30250, 30251].contains(saved.numbers["audioFormat"] ?? 0),
+            [0,16,32,64,74,80,112,116,120,125,126,127].contains(saved.numbers["quality"] ?? 0),
+            [0,1,2,5,10,15,30,60].contains(saved.numbers["dynamicCheckMinutes"] ?? 0),
+            saved.numbers.allSatisfy({ continuous.contains($0.key) || $0.value.rounded() == $0.value }),
+            ["next", "repeat", "stop", "loop", "related"].contains(saved.strings["endMode"] ?? "stop"),
+            ["web", "desktop", "app"].contains(saved.strings["recommendationSource"] ?? "web"),
+            ["recent", "size", "title"].contains(saved.strings["offlineSort"] ?? "recent"),
+            HistoryKind(rawValue: saved.strings["historyKind"] ?? "all") != nil,
+            SectionID(rawValue: saved.strings["startSection"] ?? SectionID.home.rawValue) != nil
         else { throw ClientError("不兼容的备份格式或数值") }
+        if let host = saved.strings["preferredMediaHost"], !host.isEmpty {
+            guard host.count <= 253, host.range(of: #"^[a-zA-Z0-9.-]+$"#, options: .regularExpression) != nil,
+                  host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                      (1...63).contains($0.count) && $0.first != "-" && $0.last != "-"
+                  }) else { throw ClientError("无效的优先线路域名") }
+        }
+        if let speeds = saved.strings["speedSteps"], !speeds.isEmpty, SpeedSteps.parse(speeds) == nil {
+            throw ClientError("不兼容的倍速档位")
+        }
+        var used = Set<String>()
+        for shortcut in BrowseKey.allCases {
+            let chord = saved.strings[shortcut.preference] ?? shortcut.spec.1
+            guard BrowseKey.available(chord, for: shortcut), used.insert(chord).inserted else {
+                throw ClientError("快捷键无效或重复 · " + shortcut.spec.0)
+            }
+        }
         for field in FilterPattern.fields where saved.toggles[FilterPattern.key(field)] == true {
             if let error = FilterPattern(saved.strings[field] ?? "").issue {
                 throw ClientError(field + " · " + error)
             }
         }
-        for key in Self.flags { d.set(saved.toggles[key], forKey: key) }
-        for key in Self.limits.keys { d.set(saved.numbers[key], forKey: key) }
-        for key in Self.text { d.set(saved.strings[key], forKey: key) }
+        // Version 1 never captured these keys. Preserve their current local values.
+        for key in Self.flags where saved.version == 2 || !addedFlags.contains(key) { d.set(saved.toggles[key], forKey: key) }
+        for key in Self.limits.keys where saved.version == 2 || addedNumbers[key] == nil { d.set(saved.numbers[key], forKey: key) }
+        for key in Self.text where saved.version == 2 || !addedText.contains(key) { d.set(saved.strings[key], forKey: key) }
         return "已恢复原生版设置"
     }
 }
@@ -173,7 +223,11 @@ struct BackupView: View {
         let d = UserDefaults.standard
         library.columns = d.integer(forKey: "cardSize")
         library.player.volume = (d.object(forKey: "volume") as? Double) ?? 65
+        library.player.transientRate = d.bool(forKey: "temporarySpeed")
         library.player.rate = d.double(forKey: "speed").clampedSpeed
+        BrowseKey.reload()
+        library.applyLibraryDefaults(.later)
+        library.applyLibraryDefaults(.history)
         library.player.showBullets = d.bool(forKey: "bullets")
         state.feedback = feedback
     }
@@ -192,8 +246,10 @@ struct BackupView: View {
     }
     var body: some View {
         Form {
+            if let error = state.error { Text(error).foregroundStyle(.red) }
+            if let feedback = state.feedback { Text(feedback) }
             Section("偏好设置") {
-                Text("备份播放、显示、弹幕及屏蔽词等偏好。账号凭据、云端同步开关、历史、书签和笔记不会写入备份。").foregroundStyle(.secondary)
+                Text("包含播放、显示、弹幕、过滤、搜索联想、快捷键与线路偏好。账号凭据、云端同步、系统索引、会话恢复、资料隔离、下载目录、第三方查询开关和更新地址留在本机。").foregroundStyle(.secondary)
                 HStack {
                     Button("导出到文件") {
                         let panel = NSSavePanel()
@@ -215,10 +271,11 @@ struct BackupView: View {
                     }
                 }
             }
-            Section("WebDAV") {
+            PersonalBackup(library: library, state: state)
+            Section("WebDAV · 仅同步偏好") {
                 Picker("目标", selection: $dav.location) {
                     ForEach(BackupLocation.allCases) { Text($0.rawValue).tag($0) }
-                }.pointerHighlight()
+                }.id("webdav").pointerHighlight()
                 TextField(dav.location == .file ? "文件地址" : "服务器地址", text: $dav.address, prompt: Text("https://…")).pointerHighlight()
                 if dav.location != .file {
                     TextField("备份目录", text: $dav.directory, prompt: Text("相对于 WebDAV 根目录")).pointerHighlight()
@@ -271,8 +328,6 @@ struct BackupView: View {
                     }
                 }.disabled(dav.address.isEmpty)
             }
-            if let error = state.error { Text(error).foregroundStyle(.red) }
-            if let feedback = state.feedback { Text(feedback) }
         }.formStyle(.grouped).disabled(state.busy)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 extension PostModel {
     func setTopic(_ target: SocialTarget?, mid: Int?) {
         topic = target
+        endSearch()
         keyword = ""
         sort = 0
         sorts = []
@@ -80,6 +81,9 @@ struct DynamicView: View {
     @AppStorage("showDynDispute") private var disputes = false
     @AppStorage("showDynInteraction") private var interactions = true
     @AppStorage("defaultDynamicType") private var defaultType = "all"
+    @AppStorage("dynamicUnread") private var unread = true
+    @AppStorage("dynamicCheckMinutes") private var checkMinutes = 0
+    @AppStorage("incognito") private var privateMode = false
 
     private static let categories = [("all", "全部"), ("video", "视频"), ("article", "专栏"), ("pgc", "番剧")]
     private func selectCategory(_ kind: String) {
@@ -146,7 +150,23 @@ struct DynamicView: View {
                     ForEach(Self.categories, id: \.0) { option in Text(option.1).tag(option.0) }
                 }.pointerHighlight().labelsHidden().frame(width: 95)
             }
-            TextField("筛选已加载的动态", text: $model.keyword).localSearchTarget().pointerHighlight()
+            if model.topic == nil && (mid != nil || model.selectedCreator != nil) {
+                if !model.searchTerm.isEmpty {
+                    Button(model.searchTerm, systemImage: "xmark.circle") { Task { await model.findPosts("", mid: mid) } }
+                        .lineLimit(1).frame(maxWidth: 140).help("退出搜索 · " + model.searchTerm)
+                }
+                TextField("搜索此 UP 的动态", text: $model.keyword).localSearchTarget().pointerHighlight()
+                    .onSubmit { Task { await model.findPosts(model.keyword, mid: mid) } }
+                Button("搜索全部动态", systemImage: "magnifyingglass") { Task { await model.findPosts(model.keyword, mid: mid) } }
+                    .labelStyle(.iconOnly)
+            } else {
+                TextField("筛选已加载的动态", text: $model.keyword).localSearchTarget().pointerHighlight()
+            }
+            if isFollowingFeed && unread && model.newCount > 0 {
+                Button("\(model.newCount) 条新动态", systemImage: "arrow.up") {
+                    Task { await model.openLatest(mid: mid) }
+                }.fixedSize().tint(.bili)
+            }
             Button("话题") { model.lookup = true }
             Button("动态设置", systemImage: "line.3.horizontal.decrease.circle") { model.filters = true }.labelStyle(
                 .iconOnly
@@ -216,7 +236,10 @@ struct DynamicView: View {
                 if !model.items.isEmpty && entries.isEmpty && projection.ready(criteria) {
                     Text("已加载的动态均被筛选隐藏").foregroundStyle(.secondary)
                 }
-                ForEach(entries) { post in feedRow(post) }
+                let gap = model.gapBefore
+                ForEach(entries) { post in
+                    feedRow(post, beforeGap: gap == post.id)
+                }
                 if let error = model.pageError {
                     SocialPageFailure(message: error) { Task { await model.load(mid: mid, reset: false) } }
                 }
@@ -316,6 +339,15 @@ struct DynamicView: View {
         .preference(key: PanelControls.self, value: .init(refresh: isFollowingFeed ? nil : refreshFeed))
         .articleNavigation(library: library, dynamic: initialID ?? "")
         .task(id: criteria) { await projection.refresh(model.items, criteria) }
+        .task(id: [String(checkMinutes), String(unread), String(privateMode), library.section.rawValue]) {
+            guard isFollowingFeed && unread && checkMinutes > 0 && !privateMode else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(Double(checkMinutes) * 60)) } catch { return }
+                if library.following === model && library.section == .subscriptions && NSApplication.shared.isActive {
+                    await model.checkNew()
+                }
+            }
+        }
         .onReceive(library.commentsChanged) { change in
             if let i = model.items.firstIndex(where: { $0.commentType == change.type && $0.commentID == change.oid }) {
                 model.items[i].commentCount = max(0, model.items[i].commentCount + change.delta)
@@ -386,8 +418,15 @@ struct DynamicView: View {
 
     // Only captions lead to the discussion. Media, author and action buttons
     // have their own destinations, and empty space is safe to click.
-    private func feedRow(_ post: Post) -> some View {
+    private func feedRow(_ post: Post, beforeGap: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 9) {
+            if beforeGap {
+                Button("载入这段时间的动态") { Task { await model.load(mid: mid, reset: false) } }
+                    .disabled(model.busy)
+                    .task(id: model.cursor) {
+                        if model.pageError == nil { await model.load(mid: mid, reset: false) }
+                    }
+            }
             // Keep the row itself concrete so LazyVStack still knows that
             // each post has one child. Resolve the variable sections separately.
             AnyView(postHeader(post))

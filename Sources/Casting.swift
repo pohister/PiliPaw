@@ -199,7 +199,7 @@ extension BiliService {
         }
         guard let source = tracks.first(where: { $0.id == quality }),
             let picture = dash.items("video").first(where: { address($0) == source.video }),
-            let sound = dash.items("audio").first(where: { address($0) == source.audio })
+            let sound = Self.audioRows(dash).first(where: { address($0) == source.audio })
         else { throw ClientError("当前画质没有获准播放的 DASH 音画流。") }
         return .dash(try CastAsset.track(picture), try CastAsset.track(sound))
     }

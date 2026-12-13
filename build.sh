@@ -69,10 +69,12 @@ if [[ "${1:-}" == scroll-test ]]; then
     fi
     exec "$build/scroll-test" "$@"
 fi
-if [[ "${1:-}" =~ ^(paging|panel-test|contracts|comic-test|audio-test|cast-test|barrage|catalog|offline|export-test|motion-test|hit-test|navigation|player-input|recommendations)$ ]]; then
+if [[ "${1:-}" =~ ^(settings-test|upgrade|paging|panel-test|contracts|comic-test|audio-test|cast-test|barrage|catalog|offline|export-test|motion-test|hit-test|navigation|player-input|recommendations)$ ]]; then
     kind="$1"
     shift
     case "$kind" in
+        settings-test) checks=(tests/SettingsCheck.swift);;
+        upgrade) checks=(tests/UpgradeCheck.swift);;
         paging) checks=(tests/PagingCheck.swift tests/SpaceCheck.swift tests/PredictiveCheck.swift tests/DynamicScrollCheck.swift tests/ScrollHitCheck.swift tests/ScrollFixtures.swift);;
         panel-test) checks=(tests/PanelCheck.swift);;
         comic-test) checks=(tests/ComicCheck.swift);;

@@ -10,13 +10,33 @@ struct CachedItem: Codable, Identifiable {
     static let root = URL.applicationSupportDirectory.appending(
         path: "PiliPlus Native/Downloads", directoryHint: .isDirectory)
     var id: String { video.id + "-" + String(video.cid) }
-    var directory: URL { Self.root.appendingPathComponent(id, isDirectory: true) }
+    // Paths are derived from the chosen folder and never accepted from entry.json.
+    var base = CachedItem.root
+    var byteCount: Int64 = 0
+    private enum CodingKeys: String, CodingKey {
+        case video, part, quality, separateAudio, created, episode, qualityID, language, hevc, codecID, audioID
+    }
+    var directory: URL { base.appendingPathComponent(id, isDirectory: true) }
+    func resumePosition(suffix: String, defaults: UserDefaults = .standard) -> Double {
+        guard !defaults.bool(forKey: "incognito"), defaults.object(forKey: "offlineResume") as? Bool != false else { return 0 }
+        let value = defaults.double(forKey: "offlineProgress." + id + suffix)
+        guard value.isFinite, value > 0, video.duration == 0 || value < Double(video.duration) else { return 0 }
+        return value
+    }
+    func rememberPosition(_ time: Double, ended: Bool, suffix: String, defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: "incognito"), defaults.object(forKey: "offlineResume") as? Bool != false else { return }
+        let key = "offlineProgress." + id + suffix
+        if ended { defaults.removeObject(forKey: key) }
+        else if time.isFinite && time > 0 { defaults.set(time, forKey: key) }
+    }
     var videoFile: URL { directory.appendingPathComponent("video.mp4") }
     var audioFile: URL? { separateAudio ? directory.appendingPathComponent("audio.m4a") : nil }
     var episode: Int? = nil
     var qualityID: Int? = nil
     var language: String? = nil
     var hevc: Bool? = nil
+    var codecID: Int? = nil
+    var audioID: Int? = nil
 }
 
 @MainActor final class OfflineCache: ObservableObject {
@@ -32,13 +52,71 @@ struct CachedItem: Codable, Identifiable {
     private var immediate = [String: Source]()
 
     @Published private(set) var indexing = false
-    init() { refreshIndex() }
+    let suffix: String
+    @Published private(set) var root: URL
+    var busy: Bool { indexing || transferring || !waiting.isEmpty || batch != nil || attachmentTask != nil }
+    init(suffix: String = "") {
+        self.suffix = suffix
+        root = Self.location(UserDefaults.standard.string(forKey: "downloadDirectory" + suffix), suffix: suffix)
+        refreshIndex()
+    }
+    static func location(_ path: String?, suffix: String) -> URL {
+        let shared = path.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? CachedItem.root
+        return suffix.isEmpty ? shared : shared.appendingPathComponent("Profile" + suffix, isDirectory: true)
+    }
+
+    func changeDirectory(_ path: String?, copy: Bool) {
+        guard !busy else { return }
+        let destination = Self.location(path, suffix: suffix)
+        guard root.standardizedFileURL != destination.standardizedFileURL else { return }
+        transferring = true
+        transferStatus = copy ? "正在校验并复制缓存，原文件会保留" : "正在检查目录"
+        error = nil
+        let entries = copy ? items : []
+        Task {
+            do {
+                try await Task.detached(priority: .utility) {
+                    try Self.ensureLocation(destination)
+                    guard FileManager.default.isWritableFile(atPath: destination.path) else { throw ClientError("目录不可写") }
+                    for item in entries {
+                        let target = destination.appendingPathComponent(item.id, isDirectory: true)
+                        if FileManager.default.fileExists(atPath: target.path) {
+                            let current = try OfflineTransfer.read(target)
+                            guard current.id == item.id, current.byteCount == item.byteCount, current.created == item.created else {
+                                throw ClientError("目标已有不同版本，未覆盖 · " + item.video.title)
+                            }
+                        } else {
+                            _ = try OfflineTransfer.Entry(item.directory).copy(to: destination)
+                        }
+                    }
+                }.value
+                root = destination
+                UserDefaults.standard.set(path, forKey: "downloadDirectory" + suffix)
+                items = []
+                paused = []
+                transferring = false
+                transferStatus = copy ? "已复制完成的缓存，原目录及未完成任务均已保留" : "已切换缓存目录，原文件保留"
+                refreshIndex()
+            } catch {
+                self.error = "目录未切换 · " + error.localizedDescription
+                transferring = false
+                transferStatus = nil
+            }
+        }
+    }
+    private nonisolated static func ensureLocation(_ root: URL) throws {
+        let path = root.standardizedFileURL.pathComponents
+        if path.count > 2 && path[1] == "Volumes" && !FileManager.default.fileExists(atPath: "/Volumes/" + path[2]) {
+            throw ClientError("请接入保存离线视频的磁盘")
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
 
     func refreshIndex() {
         guard !indexing, !transferring, waiting.isEmpty, attachmentTask == nil else { return }
         indexing = true
         Task {
-            let result = await Task.detached(priority: .utility) { Self.indexCache() }.value
+            let result = await Task.detached(priority: .utility) { [root] in Self.indexCache(root) }.value
             defer { indexing = false }
             guard !transferring, waiting.isEmpty, attachmentTask == nil else { return }
             items = result.items
@@ -46,14 +124,14 @@ struct CachedItem: Codable, Identifiable {
             error = result.error
         }
     }
-    private nonisolated static func indexCache() -> (items: [CachedItem], paused: [CachedItem], error: String?) {
+    private nonisolated static func indexCache(_ root: URL) -> (items: [CachedItem], paused: [CachedItem], error: String?) {
         var items = [CachedItem]()
         var paused = [CachedItem]()
         var message: String?
         do {
             let files = FileManager.default
-            try files.createDirectory(at: CachedItem.root, withIntermediateDirectories: true)
-            for dir in try files.contentsOfDirectory(at: CachedItem.root, includingPropertiesForKeys: nil) {
+            try ensureLocation(root)
+            for dir in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
                 do {
                     if dir.lastPathComponent.hasPrefix(".partial-BV") {
                         paused.append(try OfflineTransfer.read(dir, partial: true))
@@ -94,9 +172,10 @@ struct CachedItem: Codable, Identifiable {
             media.duration = part.duration
             media.resume = 0
             let item = CachedItem(
-                video: media, part: part.name, quality: quality.label, separateAudio: quality.audio != nil,
-                created: Date(), episode: part.episode, qualityID: quality.id, language: quality.language,
-                hevc: quality.codec.lowercased().hasPrefix("hev") || quality.codec.lowercased().hasPrefix("hvc"))
+                video: media, part: part.name, quality: [quality.label, quality.selectedVideo?.title, quality.selectedAudio?.title].compactMap { $0 }.joined(separator: " · "), separateAudio: quality.audio != nil,
+                created: Date(), base: root, episode: part.episode, qualityID: quality.id, language: quality.language,
+                hevc: quality.codec.lowercased().hasPrefix("hev") || quality.codec.lowercased().hasPrefix("hvc"),
+                codecID: quality.selectedVideo?.id, audioID: quality.selectedAudio?.id)
             guard !contains(item.id) else { continue }
             do {
                 try OfflineDownload.prepare(item)
@@ -141,13 +220,17 @@ struct CachedItem: Codable, Identifiable {
                         guard let exact = options.first(where: { $0.id == item.qualityID }) else {
                             throw ClientError("此分集没有指定的 " + item.quality + " 画质")
                         }
-                        source = exact
+                        source = exact.selecting(videoID: item.codecID, audioID: item.audioID)
+                        guard item.audioID == nil || source.selectedAudio?.id == item.audioID,
+                              item.codecID == nil || source.selectedVideo?.id == item.codecID else {
+                            throw ClientError("未提供原定的音视频轨道，请重新选择")
+                        }
                     }
                     try Task.checkCancellation()
                     try await OfflineDownload.save(item, source: source) { [weak self] text in
                         await self?.setProgress(text)
                     }
-                    items.insert(item, at: 0)
+                    items.insert(try OfflineTransfer.read(item.directory), at: 0)
                     let d = UserDefaults.standard
                     let comments = d.object(forKey: "cacheDanmaku") as? Bool ?? true
                     let subs = d.object(forKey: "cacheSubtitles") as? Bool ?? true
@@ -208,10 +291,10 @@ struct CachedItem: Codable, Identifiable {
         Task {
             defer { transferring = false }
             do {
-                let result = try await Task.detached(priority: .utility) {
-                    if let entries, merge { return await OfflineTransfer.movies(entries, to: folder) }
-                    if let entries { return try OfflineTransfer.export(entries, to: folder) }
-                    return try OfflineTransfer.restore(folder, to: CachedItem.root)
+                let result = try await Task.detached(priority: .utility) { [root] in
+                    if let entries, merge { return await OfflineTransfer.movies(entries, to: folder, from: root) }
+                    if let entries { return try OfflineTransfer.export(entries, to: folder, from: root) }
+                    return try OfflineTransfer.restore(folder, to: root)
                 }.value
                 if entries == nil {
                     items += result.items
@@ -257,9 +340,28 @@ struct CacheButton: View {
     }
 }
 
+struct OfflineSortPicker: View {
+    @Binding var sort: String
+    var body: some View {
+        Picker("缓存排序", selection: $sort) {
+            Text("最近缓存").tag("recent")
+            Text("占用从大到小").tag("size")
+            Text("标题顺序").tag("title")
+        }
+    }
+}
+
 struct OfflineView: View {
     @ObservedObject var cache: OfflineCache
     @ObservedObject var library: Library
+    @AppStorage("offlineSort") var sort = "recent"
+    private var sortedItems: [CachedItem] {
+        switch sort {
+        case "size": return cache.items.sorted { $0.byteCount > $1.byteCount }
+        case "title": return cache.items.sorted { $0.video.title.localizedStandardCompare($1.video.title) == .orderedAscending }
+        default: return cache.items
+        }
+    }
     private func exportMenu(_ rows: [CachedItem], title: String) -> some View {
         Menu {
             Button("原始音画与缓存信息…") { cache.transfer(export: rows) }
@@ -274,6 +376,7 @@ struct OfflineView: View {
             HStack {
                 Button("导入缓存…", systemImage: "square.and.arrow.down") { cache.transfer() }
                 exportMenu(cache.items, title: "导出全部")
+                OfflineSortPicker(sort: $sort).labelsHidden().fixedSize()
                 if cache.transferring { ProgressView().controlSize(.small) }
                 Spacer()
                 if !cache.paused.isEmpty {
@@ -311,7 +414,7 @@ struct OfflineView: View {
                                 .iconOnly)
                         }.disabled(cache.transferring)
                     }
-                    ForEach(cache.items) { item in
+                    ForEach(sortedItems) { item in
                         HStack(spacing: 14) {
                             Button {
                                 library.openOffline(item)
@@ -321,6 +424,8 @@ struct OfflineView: View {
                                         .rect(cornerRadius: 9)).pointerHighlight()
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(item.video.title).font(.headline).lineLimit(2)
+                                        let position = item.resumePosition(suffix: cache.suffix)
+                                        Text(ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file) + (position > 0 ? "  ·  看到 " + clockText(position) : "")).font(.caption).foregroundStyle(.secondary)
                                         Text(item.part + " · " + item.quality).lineLimit(1).foregroundStyle(
                                             .secondary)
                                     }

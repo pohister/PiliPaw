@@ -244,27 +244,11 @@ struct ChatSettings: View {
 struct MessagePreferences: View {
     @ObservedObject var library: Library
     var initial: InboxNoticeScope = .all
-    @AppStorage("socialHidePreview") var hidePreview = false
-    @AppStorage("socialHideImages") var hideImages = false
-    @AppStorage("socialKeywords") var words = ""
-    @AppStorage("socialRefresh") var refresh = false
     var body: some View {
         SocialChild(title: "消息设置") {
             RemoteInboxSettings(library: library, initial: initial) {
                 SocialNotificationSettings(library: library, showAccountLink: false)
-                Section("本机显示") {
-                    Toggle("隐藏会话列表的私信预览", isOn: $hidePreview)
-                    Toggle("隐藏收到的图片", isOn: $hideImages)
-                    Toggle("会话打开时每 30 秒刷新", isOn: $refresh)
-                }
-                Section("屏蔽词 · 每行一个") {
-                    TextEditor(text: $words).pointerHighlight().font(.body).frame(minHeight: 90)
-                    Text("会在这台 Mac 上隐藏包含关键词的来信与通知，原消息仍保留在账号中。").font(.caption).foregroundStyle(.secondary)
-                }
-                Section("账号设置") {
-                    Button("管理黑名单") { library.show(.community(.blocked), login: true) }
-                    Text("打开私信后点“会话设置”可开启免打扰、修改推送和屏蔽对方。").font(.callout).foregroundStyle(.secondary)
-                }
+                LocalMessageSettings(library: library)
             }.id(library.account?.mid)
         }
     }
@@ -329,6 +313,29 @@ enum SocialLink: Equatable {
         case .article(let id): library.show(.article(id))
         case .author(let mid): library.show(.author(mid))
         case .post(let id): library.show(.dynamicDetail(id))
+        }
+    }
+}
+
+struct LocalMessageSettings: View {
+    @ObservedObject var library: Library
+    @AppStorage("socialHidePreview") var hidePreview = false
+    @AppStorage("socialHideImages") var hideImages = false
+    @AppStorage("socialKeywords") var words = ""
+    @AppStorage("socialRefresh") var refresh = false
+    var body: some View {
+        Section("本机显示") {
+            Toggle("隐藏会话列表的私信预览", isOn: $hidePreview)
+            Toggle("隐藏收到的图片", isOn: $hideImages)
+            Toggle("会话打开时每 30 秒刷新", isOn: $refresh)
+        }
+        Section("屏蔽词 · 每行一个") {
+            TextEditor(text: $words).pointerHighlight().font(.body).frame(minHeight: 90)
+            Text("会在这台 Mac 上隐藏包含关键词的来信与通知，原消息仍保留在账号中。").font(.caption).foregroundStyle(.secondary)
+        }
+        Section("账号设置") {
+            Button("管理黑名单") { library.show(.community(.blocked), login: true) }
+            Text("打开私信后点“会话设置”可开启免打扰、修改推送和屏蔽对方。").font(.callout).foregroundStyle(.secondary)
         }
     }
 }

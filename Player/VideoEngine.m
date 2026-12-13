@@ -417,6 +417,19 @@ static void requestFrame(void *context) {
     });
 }
 
+- (void)setLoopStart:(double)start end:(double)end {
+    dispatch_async(_control, ^{
+        if (!self->_player) return;
+        BOOL enabled = start >= 0 && end > start;
+        const char *a = enabled ? @(start).stringValue.UTF8String : "no";
+        const char *b = enabled ? @(end).stringValue.UTF8String : "no";
+        if (mpv_set_property_string(self->_player, "ab-loop-a", a) < 0 ||
+            mpv_set_property_string(self->_player, "ab-loop-b", b) < 0) {
+            [self send:@{@"shaderError":@"未能设置 A–B 循环"}];
+        }
+    });
+}
+
 - (void)setPaused:(BOOL)paused {
     dispatch_async(_control, ^{
         int v = paused;

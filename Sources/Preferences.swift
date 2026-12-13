@@ -44,13 +44,13 @@ struct ReplyPreferences: View {
     var filter = ReplyFilter()
     var body: some View {
         Section("评论区") {
-            Toggle("普通视频显示评论", isOn: $video)
+            Toggle("普通视频显示评论", isOn: $video).id("comments")
             Toggle("番剧和影视显示评论", isOn: $pgc)
             Toggle("默认打开评论区", isOn: $initial)
             Stepper(length > 0 ? "评论超过 \(length) 行时折叠" : "评论不折叠", value: $length, in: 0...100).pointerHighlight()
         }
         Section("过滤评论") {
-            Toggle("屏蔽带货评论", isOn: filter.$shopping)
+            Toggle("屏蔽带货评论", isOn: filter.$shopping).id("suppress")
             Toggle("屏蔽复制视频简介的评论", isOn: filter.$duplicate)
             Toggle("屏蔽只包含提及的评论", isOn: filter.$mentionsOnly)
             Stepper(filter.count > 0 ? "提及至少 \(filter.count) 人时屏蔽" : "不限制提及人数", value: filter.$count, in: 0...100).pointerHighlight()
@@ -104,55 +104,6 @@ private struct ExpandableMessage<Message: View>: View {
                 Button(expanded.wrappedValue ? "收起" : "显示更多") { expanded.wrappedValue.toggle() }
                     .hoverButtons(.link).font(.caption)
             }
-        }
-    }
-}
-
-struct PlaybackPreferences: View {
-    let library: Library
-    @AppStorage("speed") private var speed = 1.0
-    @AppStorage("autoPlayEnable") var autoplay = true
-    @AppStorage("cacheLimit") var limit = 128
-    @AppStorage("cacheDuration") var duration = 5
-    @AppStorage("liveCacheLimit") var liveLimit = 128
-    @AppStorage("liveCacheDuration") var liveDuration = 1
-    @AppStorage("audioFormat") var audio = 0
-    @AppStorage("nativeTheme") var theme = "system"
-    @AppStorage("startSection") var section = SectionID.home.rawValue
-    var body: some View {
-        Section("窗口与外观") {
-            Picker("颜色模式", selection: $theme) {
-                Text("跟随系统").tag("system")
-                Text("浅色").tag("light")
-                Text("深色").tag("dark")
-            }.pointerHighlight()
-            Picker("启动页", selection: $section) {
-                ForEach(SectionID.allCases) { entry in Text(entry.rawValue).tag(entry.rawValue) }
-            }.pointerHighlight()
-        }
-        Section("视频与音频") {
-            Toggle("打开视频窗口时自动播放", isOn: $autoplay)
-            Picker("播放倍速", selection: Binding(
-                get: { speed.clampedSpeed }, set: { library.player.rate = $0 }
-            )) {
-                ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4], id: \.self) { speed in
-                    Text(speed.speedLabel).tag(speed)
-                }
-            }.pointerHighlight()
-            Picker("音质", selection: $audio) {
-                Text("最高可用音质").tag(0)
-                Text("高").tag(30280)
-                Text("中").tag(30232)
-                Text("低").tag(30216)
-            }.pointerHighlight()
-        }
-        Section("网络缓冲") {
-            Stepper("视频缓存上限 \(limit) MiB", value: $limit, in: 32...512, step: 32).pointerHighlight()
-            Stepper("视频恢复前缓存 \(duration) 秒", value: $duration, in: 1...15).pointerHighlight()
-            Stepper("直播缓存上限 \(liveLimit) MiB", value: $liveLimit, in: 32...512, step: 32).pointerHighlight()
-            Stepper("直播恢复前缓存 \(liveDuration) 秒", value: $liveDuration, in: 1...15).pointerHighlight()
-            Text("秒数按片源时长计算。频繁卡顿时可增加缓冲，或在播放器的“更多”中切换同画质线路。缓存和音质设置在下次载入时生效。").font(.caption).foregroundStyle(
-                .secondary)
         }
     }
 }

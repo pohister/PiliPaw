@@ -133,6 +133,12 @@ struct SpaceVideoInfo: Codable, Hashable {
     var publishedText: String?
 }
 
+struct FeedbackReason: Hashable, Codable {
+    let id: Int
+    let name: String
+    let feedback: Bool
+}
+
 struct Video: Identifiable, Codable, Hashable {
     var id: String
     var title: String
@@ -152,6 +158,10 @@ struct Video: Identifiable, Codable, Hashable {
     var recommendationZone: String?
     var followedCreator: Bool?
     var spaceInfo: SpaceVideoInfo?
+    var historyKey: String?
+    var reasons: [FeedbackReason]?
+    var articleID: Int? { id.hasPrefix("cv") ? Int(id.dropFirst(2)) : nil }
+    var queueable: Bool { articleID == nil && !id.hasPrefix("/") }
 
     static func recommendation(_ row: Object) -> Video? {
         guard var video = Video(row) else { return nil }
@@ -236,6 +246,8 @@ struct Video: Identifiable, Codable, Hashable {
     var live: Bool { id.hasPrefix("live:") }
     var season: Bool { id.hasPrefix("ss") || id.hasPrefix("ep") }
     var link: URL? {
+        if articleID != nil { return URL(string: "https://www.bilibili.com/read/" + id) }
+        if id.hasPrefix("course:") { return URL(string: "https://www.bilibili.com/cheese/play/ep" + id.dropFirst(7)) }
         if live { return URL(string: "https://live.bilibili.com/" + id.dropFirst(5)) }
         if season { return URL(string: "https://www.bilibili.com/bangumi/play/" + id) }
         if id.hasPrefix("BV") { return URL(string: "https://www.bilibili.com/video/" + id + "/") }
@@ -283,17 +295,62 @@ struct Detail {
     var collection: [CollectionEntry] = []
 }
 
+struct MediaTrack: Identifiable {
+    let id: Int
+    let codec: String
+    let bandwidth: Int
+    let routes: [String]
+    var frameRate = ""
+    var title: String {
+        let name: String
+        switch id {
+        case 30251: name = "FLAC 无损"
+        case 30250: name = "杜比音频"
+        case 12: name = "HEVC"
+        case 7: name = "AVC"
+        case 13: name = "AV1"
+        default: name = codec.isEmpty ? "音轨 \(id)" : codec
+        }
+        return [name, codec.isEmpty || name == codec ? "" : codec,
+                bandwidth > 0 ? "\(bandwidth / 1000) kbps" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+struct LiveQuality: Identifiable {
+    let id: Int
+    let title: String
+}
+
 struct Source: Identifiable {
     let id: Int
     let label: String
     var video: String
-    let audio: String?
-    let codec: String
-    let frameRate: String
+    var audio: String?
+    var codec: String
+    var frameRate: String
     var cuts: [Cue] = []
     var dubs = [Dubbing]()
     var language = ""
     var routes = [String]()
+    var audioTracks = [MediaTrack]()
+    var videoTracks = [MediaTrack]()
+    var liveQualities = [LiveQuality]()
+    var selectedAudio: MediaTrack? { audio.flatMap { url in audioTracks.first { $0.routes.contains(url) } } }
+    var selectedVideo: MediaTrack? { videoTracks.first { $0.routes.contains(video) } }
+    func selecting(videoID: Int? = nil, audioID: Int? = nil) -> Source {
+        var result = self
+        if let id = audioID, let track = audioTracks.first(where: { $0.id == id }) {
+            result.audio = track.routes.first
+        }
+        if let id = videoID, let track = videoTracks.first(where: { $0.id == id }), let primary = track.routes.first {
+            result.routes = track.routes
+            let host = URL(string: video)?.host
+            result.video = track.routes.first { URL(string: $0)?.host == host } ?? primary
+            result.codec = track.codec
+            result.frameRate = track.frameRate
+        }
+        return result
+    }
     func usingRoute(_ url: String) -> Source {
         var result = self
         if routes.contains(url) { result.video = url }
@@ -382,6 +439,8 @@ struct Comment: Identifiable, Equatable {
     var previewMore = false
     var badges = MemberBadges()
     var byline = Byline()
+    var ownerID = 0
+    var pinned = false
 }
 
 struct Folder: Identifiable, Hashable {

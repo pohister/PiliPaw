@@ -455,7 +455,7 @@ struct CatalogBody: View {
                                 Button("从这首开始顺序播放已加载音频") { play(model.page.songs(startingAt: song)) }
                                 Button("只播放这首") { play([song]) }
                                 Button("音频详情") { open(item) }
-                                Button("加入播放队列") { library.queue.append(song) }
+                                Button("加入播放队列") { library.enqueue(song) }
                             }
                             Button("复制标题") {
                                 NSPasteboard.general.clearContents()

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RecommendationRules: Equatable {
+    let source: String
     let titles: [String]
     let categories: [String]
     private let titlePattern: FilterPattern?
@@ -23,6 +24,7 @@ struct RecommendationRules: Equatable {
             defaults.bool(forKey: FilterPattern.key(field))
                 ? FilterPattern(defaults.string(forKey: field) ?? "") : nil
         }
+        source = defaults.string(forKey: "recommendationSource") ?? "web"
         titlePattern = regex("recommendationTitles")
         zonePattern = regex("recommendationZones")
         titles = terms("recommendationTitles")
@@ -75,7 +77,7 @@ struct RecommendationRules: Equatable {
     ) {
         var index = page
         var seen = Set(previous.map(\.id))
-        let limit = active ? 3 : 1
+        let limit = 3
         var next: String?
         for _ in 0..<limit {
             try Task.checkCancellation()
@@ -90,7 +92,7 @@ struct RecommendationRules: Equatable {
             next = response.next
             if next == nil { break }
         }
-        return (index, Page(videos: previous, next: active || retain ? next : nil))
+        return (index, Page(videos: previous, next: next))
     }
 }
 
@@ -108,7 +110,7 @@ struct RecommendationPreferences: View {
     @AppStorage("savedRcmdTip") private var showTip = true
     var body: some View {
         Section("推荐过滤") {
-            TextField("屏蔽标题关键词", text: $titles, prompt: Text("预告 | 剧透")).pointerHighlight()
+            TextField("屏蔽标题关键词", text: $titles, prompt: Text("预告 | 剧透")).pointerHighlight().id("filters")
             PatternControl(title: "标题", value: titles, enabled: $titleRegex)
             TextField("屏蔽分区关键词", text: $categories, prompt: Text("单机游戏 | 电子竞技")).pointerHighlight()
             PatternControl(title: "分区", value: categories, enabled: $zoneRegex)
@@ -119,7 +121,7 @@ struct RecommendationPreferences: View {
             Text("设为 0 可关闭对应条件。点赞率按点赞数占播放量的百分比计算。").font(.caption).foregroundStyle(.secondary)
         }
         Section("推荐范围") {
-            Toggle("豁免已关注的 UP 主", isOn: $exempt)
+            Toggle("豁免已关注的 UP 主", isOn: $exempt).id("scope")
             Toggle("也过滤播放页的相关视频", isOn: $related)
             Toggle("刷新首页时保留上次推荐", isOn: $retain)
             Toggle("显示上次看到位置提示", isOn: $showTip).disabled(!retain)

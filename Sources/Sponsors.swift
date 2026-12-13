@@ -111,20 +111,7 @@ struct SponsorEditor: View {
                 HStack {
                     Toggle("自动跳过", isOn: $auto)
                     Menu("自动跳过的类别") {
-                        ForEach(SponsorMark.kinds.indices, id: \.self) { i in
-                            let key = SponsorMark.kinds[i].0
-                            if !["poi_highlight", "exclusive_access"].contains(key) {
-                                Toggle(
-                                    SponsorMark.kinds[i].1,
-                                    isOn: Binding(
-                                        get: { enabled.components(separatedBy: ",").contains(key) },
-                                        set: { on in
-                                            var set = Set(enabled.split(separator: ",").map(String.init))
-                                            if on { set.insert(key) } else { set.remove(key) }
-                                            enabled = set.sorted().joined(separator: ",")
-                                        }))
-                            }
-                        }
+                        SponsorCategories(enabled: $enabled)
                     }.fixedSize()
                     Spacer()
                     Button("读取片段") { model.run { try await refresh(bv, part) } }
@@ -221,5 +208,25 @@ struct SponsorEditor: View {
             }
             if model.busy { ProgressView().controlSize(.small) }
         }.padding().disabled(model.busy).onAppear { draft.from = player.clock.time }
+    }
+}
+
+struct SponsorCategories: View {
+    @Binding var enabled: String
+    var body: some View {
+        ForEach(SponsorMark.kinds.indices, id: \.self) { i in
+            let key = SponsorMark.kinds[i].0
+            if !["poi_highlight", "exclusive_access"].contains(key) {
+                Toggle(
+                    SponsorMark.kinds[i].1,
+                    isOn: Binding(
+                        get: { enabled.components(separatedBy: ",").contains(key) },
+                        set: { on in
+                            var set = Set(enabled.split(separator: ",").map(String.init))
+                            if on { set.insert(key) } else { set.remove(key) }
+                            enabled = set.sorted().joined(separator: ",")
+                        }))
+            }
+        }
     }
 }

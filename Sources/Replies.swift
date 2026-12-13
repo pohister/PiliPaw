@@ -25,9 +25,26 @@ struct ReplyArchive: Codable, Identifiable {
     static func remove(_ id: Int, user: Int) throws {
         try save(load(user: user).filter { $0.id != id }, user: user)
     }
-    static func decode(_ data: Data, user: Int) throws -> [Self] {
+    struct Document: Codable {
+        let version: Int
+        let owner: Int
+        let rows: [ReplyArchive]
+    }
+    static func export(_ rows: [Self], user: Int) throws -> Data {
+        try JSONEncoder().encode(Document(version: 1, owner: user, rows: rows))
+    }
+    static func decode(_ data: Data, user: Int, confirmLegacy: ((Int) -> Bool)? = nil) throws -> [Self] {
         guard data.count < 16_000_000 else { throw ClientError("文件过大") }
-        if let list = try? JSONDecoder().decode([Self].self, from: data) {
+        let decoder = JSONDecoder()
+        if let doc = try? decoder.decode(Document.self, from: data) {
+            guard doc.version == 1, doc.owner == user, user > 0 else { throw ClientError("评论备份版本不支持或账号不匹配") }
+            guard doc.rows.allSatisfy({ $0.id > 0 && $0.oid > 0 && $0.type > 0 && $0.root >= 0 }) else {
+                throw ClientError("评论编号无效")
+            }
+            return doc.rows
+        }
+        if let list = try? decoder.decode([Self].self, from: data) {
+            guard confirmLegacy?(list.count) == true else { throw ClientError("未导入无账号信息的旧版备份") }
             guard list.allSatisfy({ $0.id > 0 && $0.oid > 0 && $0.type > 0 && $0.root >= 0 }) else {
                 throw ClientError("评论编号无效")
             }
@@ -63,7 +80,15 @@ struct ReplyArchive: Codable, Identifiable {
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = [.json]
                 guard panel.runModal() == .OK, let file = panel.url else { return }
-                let incoming = try ReplyArchive.decode(Data(contentsOf: file), user: uid)
+                let incoming = try ReplyArchive.decode(Data(contentsOf: file), user: uid) { count in
+                    let prompt = NSAlert()
+                    prompt.messageText = "旧版备份没有账号信息"
+                    prompt.informativeText = "请确认这 \(count) 条评论属于 UID \(uid)。仅合并到本机，不会重新发布。"
+                    prompt.addButton(withTitle: "取消")
+                    prompt.addButton(withTitle: "确认合并")
+                    return prompt.runModal() == .alertSecondButtonReturn
+                }
+                rows = try ReplyArchive.load(user: uid)
                 var ids = Set(rows.map(\.id))
                 let merged = (rows + incoming.filter { ids.insert($0.id).inserted }).sorted { $0.when > $1.when }
                 try ReplyArchive.save(merged, user: uid)
@@ -73,7 +98,7 @@ struct ReplyArchive: Codable, Identifiable {
                 panel.allowedContentTypes = [.json]
                 panel.nameFieldStringValue = "我的评论.json"
                 guard panel.runModal() == .OK, let file = panel.url else { return }
-                try JSONEncoder().encode(rows).write(to: file, options: .atomic)
+                try ReplyArchive.export(ReplyArchive.load(user: uid), user: uid).write(to: file, options: .atomic)
             }
         } catch { problem = error.localizedDescription }
     }
@@ -109,6 +134,7 @@ struct MyReplies: View {
                                 Text(row.when.formatted()).foregroundStyle(.secondary)
                                 Spacer()
                                 Button("查看原评论区") { library.show(.repliesFor(row.type, row.oid, "评论区")) }
+                                Button("检查公开可见性") { library.checkPublicReply(row, uid: uid, delayed: false) }
                                 Button("移除本机记录") {
                                     do {
                                         try ReplyArchive.remove(row.id, user: uid)
@@ -129,9 +155,10 @@ struct MyReplies: View {
                     Button("确认删除", role: .destructive) {
                         Task {
                             do {
-                                try await BiliService.shared.submit(
+                                let warning = try await BiliService.shared.submit(
                                     .deleteReply(row.oid, row.id), user: uid, replyType: row.type)
                                 model.read(uid)
+                                if let warning { model.problem = warning }
                             } catch { model.problem = error.localizedDescription }
                         }
                     }
@@ -210,7 +237,19 @@ struct ReplyActions: NSViewRepresentable {
         self.oid = oid
         self.entry = entry
         self.reply = reply
-        self.commands = { NSHostingMenu(rootView: commands()) }
+        self.commands = {
+            NSHostingMenu(rootView: Group {
+                commands()
+                if entry.root == 0, let uid = library.account?.mid, uid == entry.ownerID {
+                    Button(entry.pinned ? "取消置顶" : "置顶这条评论") {
+                        library.perform(.pinReply(type, oid, entry.id, !entry.pinned), "已更新置顶状态") {
+                            if type == 1 { library.refreshComments(for: oid) }
+                            library.commentsChanged.send(.init(type: type, oid: oid, root: 0, delta: 0))
+                        }
+                    }
+                }
+            })
+        }
     }
 
     func makeNSView(context: Context) -> Bar { Bar() }
@@ -637,8 +676,9 @@ struct ContentReplies<Original: View>: View {
             return
         }
         model.run {
-            try await model.api.submit(.deleteReply(oid, id), user: uid, replyType: type)
+            let warning = try await model.api.submit(.deleteReply(oid, id), user: uid, replyType: type)
             guard uid == library.account?.mid else { return }
+            if let warning { library.flash(warning) }
             model.comments.removeAll { $0.id == id }
             library.commentsChanged.send(.init(type: type, oid: oid, root: model.parent?.threadRoot ?? 0, delta: -1))
             if type == 1 { library.refreshComments(for: oid) }
@@ -693,8 +733,7 @@ struct ContentReplies<Original: View>: View {
                     }
                     if type == 1, let player, player.window != nil, oid == player.aid {
                         Button("保存到本机笔记") {
-                            LocalNote.save(player, "\(row.author) · \(row.text)")
-                            library.flash("已保存评论")
+                            library.saveComment(player, "\(row.author) · \(row.text)")
                         }
                     }
                     if !original && row.authorID == library.account?.mid {

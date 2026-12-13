@@ -18,6 +18,7 @@ struct WatchView: View {
         Panel.allCases.filter { tab in
             switch tab {
             case .collection: return player.detail?.collection.isEmpty == false
+            case .transcript: return true
             case .related: return showRelated && !player.video.season
             case .comments: return showsComments
             case .parts: return player.video.season || (player.detail?.parts.count ?? 0) > 1
@@ -26,7 +27,7 @@ struct WatchView: View {
     }
     var body: some View {
         GeometryReader { proxy in
-            let videoOnly = player.theater || player.fullScreen || player.local || player.video.live
+            let videoOnly = player.mini || player.theater || player.fullScreen || player.local || player.video.live
             let sideWidth = videoOnly || tabs.isEmpty ? 0 : min(425, max(280, proxy.size.width * 0.32))
             let leftWidth = max(0, proxy.size.width - (sideWidth > 0 ? sideWidth + 1 : 0))
             let height = videoOnly ? proxy.size.height : min(leftWidth * 9 / 16, proxy.size.height * 0.76)
@@ -54,9 +55,8 @@ struct WatchView: View {
         }
         .onChange(of: player.video.title, initial: true) { _, title in player.window?.title = title }
         .onChange(of: player.video.id, initial: true) { _, id in
-            if library.section == .later && library.query.isEmpty && library.items.contains(where: { $0.id == id }) {
-                player.inWatchLater = true
-            }
+            if let value = library.laterState(id) { player.setLater(value) }
+            else if library.section == .later && library.query.isEmpty && library.items.contains(where: { $0.id == id }) { player.setLater(true) }
         }
         .confirmationDialog("向「\(player.video.title)」投币？", isPresented: $player.choosingCoins,
                             titleVisibility: .visible) {
@@ -98,6 +98,7 @@ struct WatchView: View {
             EpisodePanel(library: library, player: player, collection: panel == .collection)
         case .related, .comments:
             feedScroll(panel)
+        case .transcript: TranscriptPanel(library: library, player: player)
         }
     }
 
@@ -105,7 +106,7 @@ struct WatchView: View {
         switch player.panel {
         case .comments: showsComments && player.aid > 0 && !player.fetchingComments
         case .related: !player.fetchingRelated
-        case .parts, .collection: false
+        case .parts, .collection, .transcript: false
         }
     }
 
@@ -153,8 +154,11 @@ struct WatchView: View {
                 PlayerIndicators(clock: player.clock, stats: player.statsVisible)
                 if !player.questions.isEmpty { BranchOptions(player: player, clock: player.clock) }
                 if player.controlsVisible {
-                    Transport(library: library, player: player, clock: player.clock, compact: width < 635)
-                        .transition(.opacity)
+                    if player.mini { MiniTransport(player: player, clock: player.clock, library: library) }
+                    else {
+                        Transport(library: library, player: player, clock: player.clock, compact: width < 635)
+                            .transition(.opacity)
+                    }
                 }
             } else if let failure = player.failed {
                 FailureView(message: failure, retry: player.reload).colorScheme(.dark)
@@ -345,7 +349,17 @@ struct Transport: View {
                     }.help("播放或暂停（空格）")
                     if player.video.live {
                         Label("直播中", systemImage: "dot.radiowaves.left.and.right")
-                        if let source = player.source { Text(source.label).foregroundStyle(.secondary) }
+                        if let source = player.source {
+                            Menu(source.label) {
+                                ForEach(source.liveQualities) { quality in
+                                    Button(quality.title, systemImage: quality.id == source.id ? "checkmark" : "tv") {
+                                        player.switchLiveQuality(quality.id)
+                                    }
+                                }
+                                Divider()
+                                Button("将当前清晰度设为直播默认") { UserDefaults.standard.set(source.id, forKey: "liveQuality") }
+                            }.fixedSize().help("直播清晰度")
+                        }
                         Button("直播互动", systemImage: "bubble.left.and.bubble.right") { library.show(.liveTools) }
                             .fixedSize()
                     } else {
@@ -365,29 +379,18 @@ struct Transport: View {
                                 Image(systemName: player.showBullets ? "text.bubble.fill" : "text.bubble")
                                     .foregroundStyle(player.showBullets ? Color.bili : Color.white)
                             }.help("弹幕")
-                            SubtitleControl(player: player)
                         }
+                        SubtitleControl(library: library, player: player)
                         if let current = player.source {
-                            Menu(current.label) {
-                                ForEach(player.sources) { stream in
-                                    Button {
-                                        player.switchQuality(stream)
-                                    } label: {
-                                        if current.id == stream.id {
-                                            Label(stream.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(stream.label)
-                                        }
-                                    }
-                                }
-                            }.fixedSize().help("清晰度")
+                            StreamPicker(player: player, current: current)
                         }
                         Menu(clock.speed.speedLabel) {
                             Picker("播放速度", selection: $player.rate) {
-                                ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4], id: \.self) { rate in
+                                ForEach(SpeedSteps.options(including: player.rate), id: \.self) { rate in
                                     Text(rate.speedLabel).tag(rate)
                                 }
                             }.pickerStyle(.inline)
+                            Toggle("仅当前窗口生效", isOn: $player.transientRate)
                         }.fixedSize().help("播放速度")
                     }
                     HStack(spacing: 5) {
@@ -436,7 +439,8 @@ struct Transport: View {
 
 // Keep the menu outside the clock's update cycle so a moving playhead
 // doesn't interrupt track selection.
-private struct SubtitleControl: View {
+struct SubtitleControl: View {
+    @ObservedObject var library: Library
     @ObservedObject var player: Playback
 
     var body: some View {
@@ -456,6 +460,7 @@ private struct SubtitleControl: View {
                     else { Text(track.name) }
                 }
             }
+            CaptionActions(library: library, player: player)
             if let error = player.subtitleError {
                 Text(error)
             } else if player.subtitles.isEmpty {
@@ -483,7 +488,9 @@ private struct PlaybackOptions: View {
             if let pip = player.pip {
                 Button("画中画", systemImage: "pip", action: pip.toggle)
             }
+            Button("迷你播放器", systemImage: "macwindow.on.rectangle", action: player.toggleMini).disabled(player.fullScreen)
             Toggle("播放信息", isOn: $player.statsVisible)
+            TimingActions(player: player)
             MediaMenu(library: library, player: player, playing: playing)
             if !player.local || player.hasOfflineText {
                 Button(player.showBullets ? "关闭弹幕" : "开启弹幕") { player.showBullets.toggle() }
@@ -494,7 +501,7 @@ private struct PlaybackOptions: View {
                 }
                 Button("弹幕列表") { library.show(.bullets) }
             }
-            if !library.queue.isEmpty {
+            if library.hasNext {
                 Button("播放下一个") { library.playNext(in: player) }
                 Button("播放队列") { library.show(.queue) }
             }

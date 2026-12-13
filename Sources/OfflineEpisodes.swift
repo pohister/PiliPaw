@@ -19,7 +19,7 @@ enum OfflineEpisode {
             stream["allow_download"] == nil || stream.int("allow_download") == 1,
             stream.items("durl").count <= 1
         else { throw ClientError("该分集未提供可缓存的普通完整音视频") }
-        let tracks = stream.object("dash").items("video") + stream.object("dash").items("audio")
+        let tracks = stream.object("dash").items("video") + BiliService.audioRows(stream.object("dash"))
         guard
             tracks.allSatisfy({ $0.int("drm_type") == 0 && $0.int("dash_drm_type") == 0 && $0.text("pssh").isEmpty })
         else { throw ClientError("该分集含受保护的音视频轨道") }

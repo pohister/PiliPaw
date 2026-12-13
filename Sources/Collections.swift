@@ -52,7 +52,7 @@ struct Shelf: Identifiable {
                 let rows = data.items("medias").compactMap(Video.init).filter { ids.insert($0.id).inserted }
                 if refresh { videos = rows } else { videos += rows }
                 expandedPage = page
-                moreVideos = !rows.isEmpty && (data["has_more"] as? Bool ?? (page * 20 < current.count))
+                moreVideos = data["has_more"] as? Bool ?? (page * 20 < current.count)
             } else {
                 let path = "/x/v3/fav/folder/" + (collected ? "collected" : "created") + "/list"
                 let number = refresh ? 1 : page + 1
@@ -115,11 +115,11 @@ struct ShelvesView: View {
                         Button("订阅收藏夹") { library.perform(.collectFolder(current.number), "已订阅收藏夹") }
                     }
                     Menu("播放") {
-                        Button("播放已加载视频") {
-                            library.playAll(model.videos)
+                        Button("顺序播放 · 自动续页") {
+                            library.playShelf(current, videos: model.videos, page: model.expandedPage, more: model.moreVideos, reversed: false)
                         }
                         Button("倒序播放") {
-                            library.playAll(Array(model.videos.reversed()))
+                            library.playShelf(current, videos: model.videos, page: model.expandedPage, more: model.moreVideos, reversed: true)
                         }
                     }.fixedSize().disabled(model.videos.isEmpty)
                 }

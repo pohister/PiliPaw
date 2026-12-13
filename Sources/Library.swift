@@ -6,6 +6,41 @@ import WebKit
 @MainActor final class Library: ObservableObject {
     @Published var section = SectionID(rawValue: UserDefaults.standard.string(forKey: "startSection") ?? "") ?? .home
     @Published var search = ""
+    @Published private(set) var suggestions = [String]()
+    @Published private(set) var hiddenVideos = [Video]()
+    func hideRecommendation(_ video: Video) {
+        guard section == .home && query.isEmpty else { return }
+        hiddenVideos.removeAll { $0.id == video.id }
+        hiddenVideos.insert(video, at: 0)
+        store(hiddenVideos, key: "hiddenVideos")
+        preview.cancel()
+        items.removeAll { $0.id == video.id }
+    }
+    func unhide(_ video: Video?) {
+        if let video { hiddenVideos.removeAll { $0.id == video.id } }
+        else { hiddenVideos.removeAll() }
+        store(hiddenVideos, key: "hiddenVideos")
+        preview.cancel()
+    }
+    func updateSuggestions(enabled: Bool) async {
+        let key = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        suggestions = []
+        guard enabled && !key.isEmpty && key.count <= 80 && key != query && !key.contains("://") &&
+            !defaults.bool(forKey: "incognito") && PostLinks.playable(key) == nil && PostLinks.shortLink(key) == nil else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            let result = try await api.request("/x/web-interface/suggest", [
+                "term":key, "highlight":"0", "spmid":"333.1365", "web_location":"333.1365"
+            ], signed:true).object("data").object("result")
+            try Task.checkCancellation()
+            var seen = Set<String>()
+            suggestions = Array(result.items("tag").map { $0.text("term") }.filter {
+                !$0.isEmpty && seen.insert($0).inserted
+            }.prefix(8))
+        } catch {
+            if !Task.isCancelled { NSLog("搜索联想不可用 · %@", error.localizedDescription) }
+        }
+    }
     @Published var query = ""
     @Published var sort = "totalrank"
     @Published var items = [Video]()
@@ -19,11 +54,16 @@ import WebKit
     @Published var account: Profile? {
         didSet {
             if oldValue?.mid != account?.mid {
-                if oldValue != nil { presentation.closeAll() }
+                if oldValue != nil || defaults.bool(forKey: "separateLibraries") { presentation.closeAll() }
+                roles.removeAll()
+                roleError = nil
+                loadLocalLibrary()
                 upcomingFeed?.discardPreview()
                 upcomingFeed = nil
                 if following != nil { following = nil }
                 pendingVotes.removeAll()
+                laterStates.removeAll()
+                historyPaused = nil
                 likedBullets.removeAll()
                 preview.cancel()
                 recentPages.removeAll()
@@ -42,10 +82,58 @@ import WebKit
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     @Published var bookmarks = [Video]() { didSet { bookmarkIDs = Set(bookmarks.map(\.id)) } }
     private var bookmarkIDs = Set<String>()
+    @Published var settingsPage: SettingsPage = .general
+    @Published var smartID: UUID?
+    @Published private(set) var smartFolders = [SmartFolder]()
+    @Published private(set) var folderError: String?
+
+    func updateFolders(_ rows: [SmartFolder]) throws {
+        if let error = folderError { throw ClientError(error) }
+        try SmartFolder.validate(rows)
+        defaults.set(try JSONEncoder().encode(rows), forKey: localKey("smartFolders"))
+        smartFolders = rows
+        if !rows.contains(where: { $0.id == smartID }) { smartID = nil }
+        recentPages[.saved] = nil
+        if section == .saved && query.isEmpty { reload() }
+    }
     // The scroll view owns live updates. Only navigation needs the last visible ID.
     var scrollTarget: String?
     @Published var cloudHistory = false
+    @Published private(set) var historyPaused: Bool?
+    @Published private(set) var historyStatusError: String?
+    private var laterStates = [String: Bool]()
+    func laterState(_ id: String) -> Bool? { laterStates[id] }
+    private func markLater(_ entries: [Video], added: Bool) {
+        for entry in entries { laterStates[entry.id] = added }
+        for player in presentation.players {
+            if let value = laterStates[player.part?.bvid ?? player.video.id] { player.setLater(value) }
+        }
+        if !added || section != .later { recentPages[.later] = nil }
+    }
+    func removeLater(_ ids: [Int]) {
+        let aids = Set(ids)
+        var entries = items.filter { $0.aid.map(aids.contains) == true }
+        if let cached = recentPages[.later] { entries.append(contentsOf: cached.videos.filter { $0.aid.map(aids.contains) == true }) }
+        entries.append(contentsOf: presentation.players.filter { aids.contains($0.aid) }.map(\.video))
+        markLater(entries, added: false)
+    }
+    func checkCloudHistory() async {
+        guard let uid = historyProfile?.mid else { return }
+        historyStatusError = nil
+        do {
+            let value = try await historyService.request("/x/v2/history/shadow", ["jsonp":"jsonp"])["data"] as? Bool
+            guard historyProfile?.mid == uid, !Task.isCancelled else { return }
+            guard let value else { throw ClientError("未返回云端历史状态") }
+            historyPaused = value
+        } catch {
+            if historyProfile?.mid == uid && !Task.isCancelled {
+                historyPaused = nil
+                historyStatusError = error.localizedDescription
+            }
+        }
+    }
     let presentation = WorkspacePresentation()
+    let mediaControls = DesktopPlayback()
     let commentsChanged = PassthroughSubject<CommentChange, Never>()
     let commentVotes = PassthroughSubject<CommentVote, Never>()
     @Published private(set) var likedBullets = Set<String>()
@@ -62,12 +150,15 @@ import WebKit
     private var appliedFilter = ""
     @Published var issues = [Folder]()
     @Published var areas = [StreamArea]()
-    @Published var queue = [Video]() {
-        didSet {
-            if queue.isEmpty { queueOwner = nil }
-            else if oldValue.isEmpty { queueOwner = presentation.recentPlayer }
-        }
-    }
+    @Published var queue = [Video]()
+    @Published private(set) var queueLoading = false
+    @Published private(set) var queueError: String?
+    @Published private(set) var queueSource: QueueSource?
+    private var queueRead: Task<Void, Never>?
+    private var playedQueue = [Video]()
+    private weak var waitingForQueue: Playback?
+    private var nextWithoutWindow = false
+    var hasNext: Bool { !queue.isEmpty || queueSource != nil }
     @Published var selecting = false
     @Published var selection = Set<String>()
     @Published var pendingRemoval = Set<String>()
@@ -76,8 +167,52 @@ import WebKit
         guard !ids.isEmpty, query.isEmpty, [.favorites, .saved, .later, .history].contains(section) else { return }
         pendingRemoval = ids
     }
-    @Published var searches = UserDefaults.standard.stringArray(forKey: "searches") ?? []
+    @Published var searches = [String]()
     @Published var profiles = UserDefaults.standard.dictionary(forKey: "profiles") as? [String: String] ?? [:]
+    @Published private(set) var roles = [AccountRole: RoleBinding]()
+    @Published private(set) var changingRole = false
+    @Published private(set) var roleError: String?
+    var historyProfile: Profile? { roles[.history]?.profile ?? account }
+    private var historyService: BiliService { roles[.history]?.api ?? api }
+    private var feedService: BiliService {
+        if query.isEmpty && section == .history && cloudHistory { return historyService }
+        if query.isEmpty && section == .home { return roles[.recommendation]?.api ?? api }
+        return api
+    }
+
+    func assignRole(_ role: AccountRole, to id: String) async {
+        guard !switching, !changingRole, let owner = account?.mid else { return }
+        changingRole = true
+        roleError = nil
+        defer { changingRole = false }
+        do {
+            if id == identity { roles[role] = nil }
+            else {
+                guard profiles[id] != nil else { throw ClientError("未找到这个账号") }
+                let store: WKWebsiteDataStore
+                if id == "main" { store = .default() }
+                else if let uuid = UUID(uuidString: id) { store = WKWebsiteDataStore(forIdentifier: uuid) }
+                else { throw ClientError("无效的账号标识") }
+                let client = BiliService()
+                await client.useWebSession(store.httpCookieStore.allCookies())
+                guard let profile = try await client.account() else { throw ClientError("此账号需要重新登录") }
+                guard !switching, owner == account?.mid else { return }
+                roles[role] = RoleBinding(identity: id, profile: profile, api: client)
+            }
+            if role == .history {
+                progressTask?.cancel()
+                historyPaused = nil
+                historyStatusError = nil
+                recentPages[.history] = nil
+                if section == .history && cloudHistory { reload() }
+            } else if role == .recommendation {
+                recentPages[.home] = nil
+                recommendationOwner = nil
+                if section == .home && query.isEmpty { reload() }
+            }
+        } catch { roleError = error.localizedDescription }
+    }
+
     @Published var identity = UserDefaults.standard.string(forKey: "identity") ?? "main"
     @Published var switching = false
     private var progressTask: Task<Void, Never>?
@@ -93,7 +228,51 @@ import WebKit
     let idlePlayer = Playback()
     var player: Playback { presentation.recentPlayer ?? idlePlayer }
     private weak var queueOwner: Playback?
-    let cache = OfflineCache()
+    @Published private(set) var localSuffix = ""
+    @Published private(set) var cache: OfflineCache
+    private var unreadable = Set<String>()
+    func localKey(_ name: String) -> String { name + localSuffix }
+    func changeIsolation(_ enabled: Bool) {
+        presentation.closeAll()
+        clearQueue()
+        defaults.set(enabled, forKey: "separateLibraries")
+        loadLocalLibrary()
+        recentPages.removeAll()
+        previousPages.removeAll()
+        forwardPages.removeAll()
+        search = ""
+        query = ""
+        filter = ""
+        reload()
+    }
+    private func loadLocalLibrary(initial: Bool = false) {
+        let suffix = defaults.bool(forKey: "separateLibraries") ? "." + (account.map { String($0.mid) } ?? "guest") : ""
+        guard initial || suffix != localSuffix else { return }
+        if !initial {
+            cache.stopBatch()
+            cache = OfflineCache(suffix: suffix)
+        }
+        localSuffix = suffix
+        unreadable.removeAll()
+        bookmarks = stored("bookmarks")
+        smartFolders = []
+        smartID = nil
+        folderError = nil
+        if let raw = defaults.object(forKey: localKey("smartFolders")) {
+            do {
+                guard let bytes = raw as? Data else { throw ClientError("数据格式无效") }
+                let rows = try JSONDecoder().decode([SmartFolder].self, from: bytes)
+                try SmartFolder.validate(rows)
+                smartFolders = rows
+            } catch { folderError = "无法读取智能分组，原件已保留 · " + error.localizedDescription }
+        }
+        hiddenVideos = stored("hiddenVideos")
+        history = stored("history")
+        if let latest = stored("history.latest").first, latest.id == history.first?.id {
+            history[0] = latest
+        }
+        searches = defaults.stringArray(forKey: localKey("searches")) ?? []
+    }
     private var history = [Video]()
     private var page = 0
     private var recommendationOwner: (identity: String, mid: Int?)?
@@ -229,7 +408,7 @@ import WebKit
                     issues = updated
                 }
                 let previous = rules?.previous(items) ?? []
-                let batch = try await head.read(api, keeping: previous, rules: rules)
+                let batch = try await head.read(feedService, keeping: previous, rules: rules)
                 try Task.checkCancellation()
                 guard current == feedRequest else { return }
                 if let rules {
@@ -274,6 +453,7 @@ import WebKit
                     }
                     items = updated
                 }
+                if section == .later { markLater(incoming, added: true) }
                 error = nil
             } catch {
                 if !Task.isCancelled { flash("更新未完成 · " + error.localizedDescription) }
@@ -293,15 +473,22 @@ import WebKit
     }
 
     private var started = false
+    @Published private(set) var libraryReady = false
+    let localIndex = LocalSearchIndex()
+    var pendingSpotlight: String?
     private let api: BiliService
     private var accountRefresh = 0
     private let defaults = UserDefaults.standard
 
     init(api: BiliService = .shared) {
         self.api = api
-        bookmarks = stored("bookmarks")
-        bookmarkIDs = Set(bookmarks.map(\.id))
-        history = stored("history")
+        cache = OfflineCache(suffix: UserDefaults.standard.bool(forKey: "separateLibraries") ? ".guest" : "")
+        loadLocalLibrary(initial: true)
+        if section == .history { category = defaults.string(forKey: "historyKind") ?? "all" }
+        if section == .later {
+            category = defaults.bool(forKey: "laterUnfinished") ? "2" : "0"
+            sort = defaults.bool(forKey: "laterAscending") ? "asc" : "totalrank"
+        }
     }
 
     var title: String {
@@ -309,22 +496,59 @@ import WebKit
     }
 
     private func stored(_ key: String) -> [Video] {
-        guard let data = defaults.data(forKey: key) else { return [] }
+        guard let data = defaults.data(forKey: localKey(key)) else { return [] }
         do { return try JSONDecoder().decode([Video].self, from: data) } catch {
+            unreadable.insert(key)
             self.error = "读取本机记录失败 · \(error.localizedDescription)"
             return []
         }
     }
 
     private func store(_ rows: [Video], key: String) {
-        do { defaults.set(try JSONEncoder().encode(rows), forKey: key) } catch {
+        guard !unreadable.contains(key), !key.hasPrefix("history") || unreadable.isDisjoint(with: ["history", "history.latest"]) else {
+            flash("本机记录损坏，已保留原件并暂停写入")
+            return
+        }
+        do {
+            defaults.set(try JSONEncoder().encode(rows), forKey: localKey(key))
+            if key == "history" { defaults.removeObject(forKey: localKey("history.latest")) }
+        } catch {
             self.error = "保存本机记录失败 · \(error.localizedDescription)"
         }
+    }
+
+    func personalData(_ selected: Set<PersonalSection>) throws -> PersonalArchive {
+        var archive = PersonalArchive(scope: localSuffix)
+        if selected.contains(.bookmarks) {
+            guard !unreadable.contains("bookmarks"), folderError == nil else { throw ClientError("本机书签或分组损坏，已保留原件") }
+            archive.bookmarks = bookmarks
+            archive.folders = smartFolders
+        }
+        if selected.contains(.history) {
+            guard unreadable.isDisjoint(with: ["history", "history.latest"]) else { throw ClientError("本机历史损坏，已保留原件") }
+            archive.history = history
+        }
+        if selected.contains(.searches) { archive.searches = searches }
+        if selected.contains(.notes) { archive.notes = try LocalNote.load(key: localKey("notes")) }
+        return archive
+    }
+    func importPersonal(_ archive: PersonalArchive, _ selected: Set<PersonalSection>) throws -> Int {
+        let count = try archive.merge(selected, into: personalData(selected), defaults: defaults)
+        loadLocalLibrary(initial: true)
+        recentPages[.saved] = nil
+        recentPages[.history] = nil
+        if query.isEmpty && (section == .saved || (section == .history && !cloudHistory)) { reload() }
+        return count
     }
 
     func remember(_ video: Video) {
         guard !defaults.bool(forKey: "incognito") else { return }
         guard video.id.hasPrefix("BV") || video.season else { return }
+        if history.first?.id == video.id {
+            history[0] = video
+            store([video], key: "history.latest")
+            return
+        }
         history.removeAll { $0.id == video.id }
         history.insert(video, at: 0)
         history = Array(history.prefix(300))
@@ -343,6 +567,8 @@ import WebKit
         guard !started else { return }
         started = true
         await refreshAccount()
+        libraryReady = true
+        restoreSession()
         if items.isEmpty && !loading { reload() }
     }
 
@@ -387,8 +613,9 @@ import WebKit
     }
 
     func signOut() async {
+        saveSession()
         presentation.closeAll()
-        queue = []
+        clearQueue()
         accountRefresh += 1
         cancelFeed()
         next = nil
@@ -466,16 +693,27 @@ import WebKit
         reload()
     }
 
+    func applyLibraryDefaults(_ tab: SectionID) {
+        recentPages[tab] = nil
+        guard section == tab, query.isEmpty else { return }
+        if tab == .later {
+            category = defaults.bool(forKey: "laterUnfinished") ? "2" : "0"
+            sort = defaults.bool(forKey: "laterAscending") ? "asc" : "totalrank"
+        } else if tab == .history { category = defaults.string(forKey: "historyKind") ?? "all" }
+        reload()
+    }
+
     func select(_ tab: SectionID) {
         presentation.focusMain()
         let changing = section != tab || !query.isEmpty
         if !changing && tab == .home && (page > 0 || loading) { return }
         if !changing && (page > 0 || following != nil) { refreshHead(); return }
         if changing { leavePage() }
-        category = "0"
+        category = tab == .later && defaults.bool(forKey: "laterUnfinished") ? "2" : "0"
+        if tab == .history { category = defaults.string(forKey: "historyKind") ?? "all" }
         span = "0"
         filter = ""
-        sort = "totalrank"
+        sort = tab == .later && defaults.bool(forKey: "laterAscending") ? "asc" : "totalrank"
         section = tab
         search = ""
         query = ""
@@ -483,46 +721,41 @@ import WebKit
         reload()
     }
 
+    private var shortLinkTask: Task<Void, Never>?
+
+    @discardableResult func openLink(_ input: String) -> Bool {
+        shortLinkTask?.cancel()
+        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let route = CatalogKind.route(term) { show(route); return true }
+        if let video = PostLinks.playable(term) { open(video); return true }
+        guard let link = PostLinks.shortLink(term) else { return false }
+        let owner = identity
+        shortLinkTask = Task {
+            do {
+                let url = try await ShortPostLink.expand(link)
+                try Task.checkCancellation()
+                guard owner == identity else { return }
+                if let video = PostLinks.video(url) { open(video) }
+                else if let route = CatalogKind.route(url.absoluteString) { show(route) }
+                else { flash("该短链接没有可在应用内打开的内容") }
+            } catch { if !Task.isCancelled && owner == identity { flash(error.localizedDescription) } }
+        }
+        return true
+    }
+
     func submit() {
         presentation.focusMain()
         presentation.main?.makeFirstResponder(nil)
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let route = CatalogKind.route(term) {
+        if openLink(term) {
             search = query
-            show(route)
-            return
-        }
-        if let link = URL(string: term), link.host == "live.bilibili.com",
-            let room = link.pathComponents.dropFirst().first, Int(room) != nil
-        {
-            search = query
-            open(Video(id: "live:" + room, title: "直播间 " + room))
-            return
-        }
-        let seconds = URLComponents(string: term)?.queryItems?.first(where: { $0.name == "t" })?.value.flatMap(
-            Double.init)
-        let resume = seconds.flatMap { $0.isFinite && $0 > 0 && $0 < Double(Int.max) ? $0 : nil } ?? 0
-        if var pgc = Video.pgc(term) {
-            pgc.resume = resume
-            search = query
-            open(pgc)
-            return
-        }
-        if let id = Video.identifier(in: term) {
-            search = query
-            var item = Video(id: id, title: id)
-            if let components = URLComponents(string: term) {
-                item.partIndex = components.queryItems?.first(where: { $0.name == "p" })?.value.flatMap(Int.init)
-                item.resume = resume
-            }
-            open(item)
             return
         }
         if term.isEmpty { select(section); return }
         if term != query { leavePage() }
         if !defaults.bool(forKey: "incognito") {
             searches = [term] + searches.filter { $0 != term }.prefix(29)
-            defaults.set(searches, forKey: "searches")
+            defaults.set(searches, forKey: localKey("searches"))
         }
         category = "0"
         span = "0"
@@ -619,30 +852,45 @@ import WebKit
         let folder: Int?
         var page: Int
         var cursor: String?
+        let hidden: Set<String>
 
         var rules: RecommendationRules? { section == .home && query.isEmpty ? RecommendationRules() : nil }
 
         func read(_ api: BiliService, keeping previous: [Video], rules: RecommendationRules?) async throws -> FeedResult {
             if let rules {
                 return try await rules.fetch(after: page, keeping: previous) { index in
-                    try await api.feed(.home, query: "", page: index, cursor: nil, folder: nil, order: sort)
+                    var result = try await api.feed(.home, query: "", page: index, cursor: nil, folder: nil, order: sort, recommendation: rules.source)
+                    result.videos.removeAll { hidden.contains($0.id) }
+                    return result
                 }
             }
-            let response = try await api.feed(
-                section, query: query, page: page + 1, cursor: cursor, folder: folder, order: sort,
-                user: user, category: category, span: span, keyword: filter)
-            try Task.checkCancellation()
-            var ids = Set(previous.map(\.id))
-            let added = response.videos.filter { ids.insert($0.id).inserted }
-            let next = added.isEmpty || response.next == cursor ? nil : response.next
-            return (page + 1, Page(videos: previous + added, next: next))
+            var current = page
+            var continuation = cursor
+            var seen = Set(previous.map(\.id))
+            var visited = Set<String>()
+            if let cursor { visited.insert(cursor) }
+            for _ in 0..<3 {
+                current += 1
+                let response = try await api.feed(
+                    section, query: query, page: current, cursor: continuation, folder: folder, order: sort,
+                    user: user, category: category, span: span, keyword: filter)
+                try Task.checkCancellation()
+                let added = response.videos.filter { seen.insert($0.id).inserted }
+                continuation = response.next
+                if let next = continuation, !visited.insert(next).inserted { continuation = nil }
+                if !added.isEmpty || continuation == nil {
+                    return (current, Page(videos: previous + added, next: continuation))
+                }
+            }
+            return (current, Page(videos: previous, next: continuation))
         }
     }
 
     private var feedRequest: FeedRequest {
         FeedRequest(
             identity: identity, user: account?.mid, section: section, query: query, sort: sort, category: category,
-            span: span, filter: appliedFilter, folder: folder, page: page, cursor: next)
+            span: span, filter: appliedFilter, folder: folder, page: page, cursor: next,
+            hidden: section == .home ? Set(hiddenVideos.map(\.id)) : [])
     }
 
     func prepareNextPage(coverCount: Int, width: Int) -> PageWarmup? {
@@ -650,7 +898,7 @@ import WebKit
         let source = feedRequest
         let rules = source.rules
         guard rules == loadedRules else { return nil }
-        return preview.prepare(key: source) { [api, items] ticket in
+        return preview.prepare(key: source) { [api = feedService, items] ticket in
             let loaded = try await source.read(api, keeping: items, rules: rules)
             try Task.checkCancellation()
             let covers = loaded.result.videos.dropFirst(items.count).prefix(coverCount)
@@ -685,12 +933,15 @@ import WebKit
                 let source = feedRequest
                 let rules = source.rules
                 if rules != loadedRules { preview.cancel() }
-                let loaded = try await preview.value(key: source) { [api, items] in
+                let loaded = try await preview.value(key: source) { [api = feedService, items] in
                     try await source.read(api, keeping: items, rules: rules)
                 }
                 try Task.checkCancellation()
                 guard feedRequest == source else { return }
+                let exhaustedBatch = rules == nil && loaded.result.videos.count == items.count
+                    && loaded.result.next != nil
                 accept(loaded, rules: rules)
+                if exhaustedBatch { error = "连续几页没有新内容，可继续读取下一批" }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
@@ -702,6 +953,7 @@ import WebKit
         page = loaded.page
         items = loaded.result.videos
         next = loaded.result.next
+        if section == .later && query.isEmpty { markLater(items, added: true) }
         if let rules, items.isEmpty, next != nil {
             emptyRecommendations = rules
             error = "本批推荐已被过滤。重新载入可继续查看下一批，也可在设置中调整过滤条件。"
@@ -722,28 +974,46 @@ import WebKit
     }
 
     func open(_ selected: Video) {
+        if let article = selected.articleID { show(.article(article)); return }
         openWindow(resuming(selected))
     }
 
-    func openOffline(_ cached: CachedItem) {
-        openWindow(cached.video, cached: cached)
+    func openOffline(_ cached: CachedItem, at position: Double? = nil) {
+        var video = cached.video
+        video.resume = position ?? cached.resumePosition(suffix: localSuffix)
+        openWindow(video, cached: cached)
     }
 
-    private func openWindow(_ video: Video, cached: CachedItem? = nil, playingQueue: Bool = false,
-                            collection: Bool = false) {
-        let session = Playback()
+    func openWindow(_ video: Video, cached: CachedItem? = nil, playingQueue: Bool = false,
+                            collection: Bool = false, restored: SavedWindow? = nil) {
+        let session = Playback(api: api, media: roles[.playback]?.api, recommendations: roles[.recommendation]?.api)
+        if restored != nil { session.startRestoredPaused = true }
+        session.mediaControls = mediaControls
         session.collectionQueue = collection
+        session.localSuffix = localSuffix
         session.user = account?.mid
         session.video = video
         session.record = { [weak self] video in self?.remember(video) }
         session.announce = { [weak self] message in self?.flash(message) }
         session.report = { [weak self] video, part, position in self?.sync(video, part, position) }
         session.advanceQueue = { [weak self, weak session] in
-            guard let self, let session, self.queueOwner === session else { return }
-            self.playNext(in: session)
+            guard let self, let session else { return }
+            if self.queueOwner === session, self.hasNext || (self.defaults.string(forKey: "endMode") == "loop" && !self.playedQueue.isEmpty) {
+                self.playNext(in: session)
+            } else if self.defaults.string(forKey: "endMode") == "related",
+                      let next = session.related.first(where: { $0.id != session.video.id }) {
+                session.load(self.resuming(next.video))
+            }
         }
-        if !queue.isEmpty && (queueOwner == nil || playingQueue) { queueOwner = session }
+        if playingQueue || (hasNext && queueOwner == nil) { queueOwner = session }
         presentation.open(Workspace(.playback(video, cached), player: session), library: self)
+        if let frame = restored?.frame, let window = session.window {
+            let rect = NSRectFromString(frame)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.contains(rect) }), rect.width >= 280, rect.height >= 160 {
+                window.setFrame(rect, display: true)
+            }
+        }
+        if restored?.mini == true { session.toggleMini() }
     }
 
     func didClosePlayer(_ session: Playback) {
@@ -767,15 +1037,20 @@ import WebKit
 
 extension Library {
     func filtered(_ values: [Video]) -> [Video] {
-        guard !filter.isEmpty else { return values }
-        return values.filter {
+        let visible: [Video]
+        if section == .saved, let id = smartID, let folder = smartFolders.first(where: { $0.id == id }) {
+            visible = values.filter(folder.matches)
+        } else { visible = values }
+        guard !filter.isEmpty else { return visible }
+        return visible.filter {
             $0.title.localizedCaseInsensitiveContains(filter) || $0.author.localizedCaseInsensitiveContains(filter)
         }
     }
     func switchProfile(_ id: String, login: Bool = false) async {
         guard !switching else { return }
+        saveSession()
         presentation.closeAll()
-        queue = []
+        clearQueue()
         switching = true
         defer { switching = false }
         accountRefresh += 1
@@ -808,6 +1083,7 @@ extension Library {
         items = []
         if !login { await refreshAccount() }
         if account == nil { select(.home) }
+        if account != nil { restoreSession(windows: false) }
         showLogin = login || account == nil
     }
 
@@ -821,15 +1097,15 @@ extension Library {
     }
 
     func sync(_ video: Video, _ part: Part, _ time: Int) {
-        guard let user = account?.mid, defaults.bool(forKey: "syncProgress"),
+        guard let user = historyProfile?.mid, defaults.bool(forKey: "syncProgress"),
             !defaults.bool(forKey: "incognito")
         else { return }
         let previous = progressTask
         progressTask = Task {
             await previous?.value
-            guard !Task.isCancelled, self.account?.mid == user else { return }
-            do { try await api.submit(.progress(video, part, time), user: user) } catch {
-                if !Task.isCancelled && self.account?.mid == user { flash("进度同步失败 · " + error.localizedDescription) }
+            guard !Task.isCancelled, self.historyProfile?.mid == user else { return }
+            do { try await historyService.submit(.progress(video, part, time), user: user) } catch {
+                if !Task.isCancelled && self.historyProfile?.mid == user { flash("进度同步失败 · " + error.localizedDescription) }
             }
         }
     }
@@ -886,17 +1162,30 @@ extension Library {
     }
 
     func perform(_ action: Interaction, _ success: String, then: @escaping () -> Void = {}) {
-        guard let user = account?.mid else {
-            showLogin = true
-            return
+        let usesHistory: Bool
+        switch action {
+        case .pauseHistory, .removeHistory, .clearRecords: usesHistory = true
+        default: usesHistory = false
         }
+        let service = usesHistory ? historyService : api
+        guard let user = (usesHistory ? historyProfile : account)?.mid else { showLogin = true; return }
         Task {
             do {
-                try await api.submit(action, user: user)
-                guard user == account?.mid else { return }
+                guard (usesHistory ? historyProfile : account)?.mid == user else { return }
+                let warning = try await service.submit(action, user: user)
+                guard user == (usesHistory ? historyProfile : account)?.mid else { return }
+                switch action {
+                case .later(let video, let on): markLater([video], added: on)
+                case .deleteLater(let ids), .transferLater(let ids, _, true): removeLater(ids)
+                case .cleanLater:
+                    laterStates.removeAll()
+                    for player in presentation.players { player.laterKnown = false }
+                    recentPages[.later] = nil
+                default: break
+                }
                 then()
-                flash(success)
-            } catch { if user == account?.mid { flash(error.localizedDescription) } }
+                flash(warning ?? success)
+            } catch { if user == (usesHistory ? historyProfile : account)?.mid { flash(error.localizedDescription) } }
         }
     }
 
@@ -912,26 +1201,203 @@ extension Library {
     func refreshComments(for aid: Int) {
         for session in presentation.players where session.aid == aid { session.resetComments() }
     }
-    func playAll(_ videos: [Video], collection: Bool = false) {
-        guard let first = videos.first else { return }
-        queue = Array(videos.dropFirst())
+    private var sessionKey: String { identity + "." + String(account?.mid ?? 0) }
+
+    func saveSession() {
+        guard !defaults.bool(forKey: "incognito") else { return }
+        do {
+            if defaults.bool(forKey: "restoreQueue") {
+                let snapshot = SavedQueue(pending: queue, played: playedQueue, source: queueSource, owner: queueOwner?.video.id)
+                defaults.set(try JSONEncoder().encode(snapshot), forKey: "queue." + sessionKey)
+            }
+            if defaults.bool(forKey: "restoreWindows") {
+                let windows = presentation.players.compactMap { session -> SavedWindow? in
+                    guard session.video.queueable, !session.video.live else { return nil }
+                    var video = session.video
+                    video.cid = session.part?.id ?? video.cid
+                    video.requestedEpisode = session.part?.episode ?? video.requestedEpisode
+                    video.resume = session.clock.ended ? 0 : session.clock.time
+                    return SavedWindow(video: video, offline: session.offline != nil, frame: session.window.map { NSStringFromRect(session.normalFrame ?? $0.frame) }, mini: session.mini)
+                }
+                defaults.set(try JSONEncoder().encode(windows), forKey: "windows." + sessionKey)
+            }
+        } catch { flash("无法保存会话 · " + error.localizedDescription) }
+    }
+    func forgetSession(_ key: String) { defaults.removeObject(forKey: key + "." + sessionKey) }
+
+    func restoreSession(windows: Bool = true) {
+        guard !defaults.bool(forKey: "incognito") else { return }
+        do {
+            var owner: String?
+            if defaults.bool(forKey: "restoreQueue"), let bytes = defaults.data(forKey: "queue." + sessionKey) {
+                let snapshot = try JSONDecoder().decode(SavedQueue.self, from: bytes)
+                queue = snapshot.pending.filter(\.queueable)
+                playedQueue = snapshot.played.filter(\.queueable)
+                queueSource = snapshot.source
+                owner = snapshot.owner
+            }
+            guard windows, defaults.bool(forKey: "restoreWindows"),
+                  let bytes = defaults.data(forKey: "windows." + sessionKey) else { return }
+            let snapshots = try JSONDecoder().decode([SavedWindow].self, from: bytes)
+            let key = sessionKey
+            Task {
+                while cache.indexing { do { try await Task.sleep(for: .milliseconds(40)) } catch { return } }
+                guard key == sessionKey, !switching, !defaults.bool(forKey: "incognito") else { return }
+                for entry in snapshots where entry.video.queueable && !entry.video.live {
+                    let cached = entry.offline ? cache.items.first { $0.video.id == entry.video.id && $0.video.cid == entry.video.cid } : nil
+                    if entry.offline && cached == nil { flash("未找到离线文件，已跳过 " + entry.video.title); continue }
+                    openWindow(entry.video, cached: cached, playingQueue: owner == entry.video.id, restored: entry)
+                }
+            }
+        } catch { flash("无法恢复上次会话 · " + error.localizedDescription) }
+    }
+
+    func clearQueue() {
+        cancelQueueRead()
+        queueSource = nil
+        playedQueue.removeAll()
+        queueOwner = nil
+        queueError = nil
+        queue = []
+    }
+    func cancelQueueRead() {
+        queueRead?.cancel()
+        queueRead = nil
+        queueLoading = false
+        waitingForQueue = nil
+        nextWithoutWindow = false
+    }
+    func enqueue(_ video: Video, first: Bool = false) {
+        guard video.queueable else { return }
+        if queueOwner == nil { queueOwner = presentation.recentPlayer }
+        if first { queue.insert(video, at: 0) } else { queue.append(video) }
+        queueSource?.seen.insert(video.id)
+        flash(first ? "将在下一项播放" : "已加入播放队列")
+    }
+
+    func playFeed(reversed: Bool) {
+        var source: QueueSource?
+        if next != nil, [.favorites, .later].contains(section) {
+            source = QueueSource(kind: section == .later ? .later : .favorites, folder: folder, order: sort,
+                                 category: category, keyword: appliedFilter, page: page, seen: Set(items.map(\.id)))
+        }
+        startList(items, source: source, reversed: reversed)
+    }
+    func playShelf(_ shelf: Shelf, videos: [Video], page: Int, more: Bool, reversed: Bool) {
+        let source = more ? QueueSource(kind: shelf.season ? .collection : .favorites, folder: shelf.number,
+                                        page: page, seen: Set(videos.map(\.id)), count: shelf.count) : nil
+        startList(videos, source: source, reversed: reversed)
+    }
+    private func startList(_ videos: [Video], source: QueueSource?, reversed: Bool) {
+        if !reversed { playAll(videos, source: source); return }
+        guard var remaining = source else { playAll(Array(videos.reversed())); return }
+        cancelQueueRead()
+        queueLoading = true
+        queueError = nil
+        flash("正在读取完整列表，可在播放队列中取消")
+        queueRead = Task {
+            do {
+                var entries = videos
+                var repeated = 0
+                while remaining.more {
+                    let page = try await remaining.next(api)
+                    repeated = page.isEmpty ? repeated + 1 : 0
+                    guard repeated < 4 || !remaining.more else { throw ClientError("连续返回重复页，未替换当前播放队列") }
+                    entries += page
+                }
+                try Task.checkCancellation()
+                playAll(Array(entries.reversed()))
+            } catch {
+                if !Task.isCancelled {
+                    queueLoading = false
+                    queueError = error.localizedDescription
+                    flash("倒序列表读取失败 · " + error.localizedDescription)
+                }
+            }
+        }
+    }
+    func playAll(_ videos: [Video], collection: Bool = false, source: QueueSource? = nil) {
+        let playable = videos.filter(\.queueable)
+        guard let first = playable.first else { flash("列表中没有可播放内容"); return }
+        clearQueue()
+        queueSource = source
+        playedQueue = [first]
+        queue = Array(playable.dropFirst())
         openWindow(resuming(first), playingQueue: true, collection: collection)
+        if queue.count <= 3 { continueQueue() }
+    }
+    func continueQueue() {
+        guard var source = queueSource, !queueLoading else { return }
+        queueLoading = true
+        queueError = nil
+        queueRead = Task {
+            do {
+                var added = [Video]()
+                for _ in 0..<3 {
+                    added = try await source.next(api)
+                    if !added.isEmpty || !source.more { break }
+                }
+                try Task.checkCancellation()
+                source.seen.formUnion(queue.map(\.id))
+                queueSource = source.more ? source : nil
+                queue += added.filter { item in !queue.contains { $0.id == item.id } }
+                queueLoading = false
+                if added.isEmpty && source.more {
+                    queueError = "连续重复页，可继续读取"
+                } else if let session = waitingForQueue, session === queueOwner {
+                    waitingForQueue = nil
+                    playNext(in: session)
+                } else if nextWithoutWindow {
+                    nextWithoutWindow = false
+                    playNext()
+                }
+            } catch {
+                if !Task.isCancelled {
+                    queueLoading = false
+                    queueError = error.localizedDescription
+                    flash("队列续页失败 · " + error.localizedDescription)
+                }
+            }
+        }
+    }
+    func playAt(_ index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queue.removeFirst(index)
+        playNext()
     }
     func playNext() {
         if let owner = presentation.keyPlayer ?? queueOwner {
             playNext(in: owner)
         } else if !queue.isEmpty {
-            openWindow(resuming(queue.removeFirst()), playingQueue: true)
+            let next = queue.removeFirst()
+            playedQueue.append(next)
+            openWindow(resuming(next), playingQueue: true)
+            if queue.count <= 3 { continueQueue() }
+        } else if queueSource != nil {
+            nextWithoutWindow = true
+            continueQueue()
         }
     }
     func playNext(in session: Playback) {
-        guard !queue.isEmpty else { return }
         queueOwner = session
-        let next = resuming(queue.removeFirst())
+        if queue.isEmpty && queueSource != nil {
+            waitingForQueue = session
+            continueQueue()
+            return
+        }
+        if queue.isEmpty && defaults.string(forKey: "endMode") == "loop" {
+            queue = playedQueue
+            playedQueue = []
+        }
+        guard !queue.isEmpty else { return }
+        let item = queue.removeFirst()
+        playedQueue.append(item)
+        let next = resuming(item)
         if session.collectionQueue, session.detail?.collection.contains(where: { $0.video.id == next.id }) != true {
             session.collectionQueue = false
         }
         session.load(next)
+        if queue.count <= 3 { continueQueue() }
     }
     func removeSelected(_ selection: Set<String>) {
         guard !selection.isEmpty else { return }
@@ -945,14 +1411,16 @@ extension Library {
             bookmarks.removeAll { selection.contains($0.id) }
             store(bookmarks, key: "bookmarks")
             reload()
+        } else if section == .history {
+            let keys = rows.compactMap { $0.historyKey ?? $0.aid.map { "archive_\($0)" } }
+            guard keys.count == selection.count else { flash("所选记录缺少删除编号"); return }
+            perform(.removeHistory(keys), "已移除所选云端记录") { self.reload() }
         } else if !aids.isEmpty && aids.count == rows.count {
             let action: Interaction
             if section == .favorites, let folder {
                 action = .favorite(aids, [], [folder])
             } else if section == .later {
                 action = .deleteLater(aids)
-            } else if section == .history {
-                action = .clearRecords(aids)
             } else {
                 return
             }

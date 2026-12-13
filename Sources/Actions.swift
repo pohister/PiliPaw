@@ -1,7 +1,7 @@
 import Foundation
 
 extension Video {
-    private static func spaceDuration(_ value: String) -> Int {
+    static func spaceDuration(_ value: String) -> Int {
         let pieces = value.split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "：" }
         guard pieces.count <= 3 else { return 0 }
         var seconds = 0
@@ -59,6 +59,8 @@ struct Engagement {
     var favorite = false
     var coins = 0
     var seasonFollowed = false
+    var followStatus = 0
+    var watchLater: Bool?
 }
 
 struct LiveLine: Identifiable {
@@ -94,9 +96,12 @@ enum Interaction {
     case later(Video, Bool)
     case follow(Int, Int)
     case chase(String, Bool)
+    case followStatus(Int, Int)
+    case episodeTriple(Int)
     case comment(Int, Int, Int, String)
     case replyVote(Int, Int, Bool, Bool)
     case deleteReply(Int, Int)
+    case pinReply(Int, Int, Int, Bool)
     case danmaku(String, Int, Int, String, Int, Int)
     case liveMessage(String, String)
     case dmLike(Int, String, Bool)
@@ -110,6 +115,10 @@ enum Interaction {
     case progress(Video, Part, Int)
     case clearRecords([Int])
     case deleteLater([Int])
+    case transferLater([Int], target: Int, move: Bool)
+    case cleanLater(Int)
+    case removeHistory([String])
+    case pauseHistory(Bool)
     case privateMessage(Int, String)
 
     func payload(user: Int) throws -> (String, [String: String]) {
@@ -124,6 +133,20 @@ enum Interaction {
             if add { return ("/x/v2/history/toview/add", ["bvid": video.id]) }
             guard let aid = video.aid else { throw ClientError("缺少视频编号") }
             return try Interaction.deleteLater([aid]).payload(user: user)
+        case .transferLater(let ids, let target, let move):
+            guard !ids.isEmpty, ids.allSatisfy({ $0 > 0 }), target > 0 else { throw ClientError("视频或收藏夹编号无效") }
+            var fields = ["tar_media_id": String(target), "resources": ids.map(String.init).joined(separator: ","), "platform": "web"]
+            if !move { fields["mid"] = String(user) }
+            return ("/x/v2/history/toview/" + (move ? "move" : "copy"), fields)
+        case .cleanLater(let type):
+            guard type == 1 || type == 2 else { throw ClientError("清理范围无效") }
+            return ("/x/v2/history/toview/clear", ["clean_type": String(type)])
+        case .removeHistory(let keys):
+            guard !keys.isEmpty, keys.allSatisfy({ $0.range(of: #"^(archive|live|pgc|article|article-list|cheese)_[1-9][0-9]*$"#, options: .regularExpression) != nil })
+            else { throw ClientError("历史记录编号无效") }
+            return ("/x/v2/history/delete", ["kid": keys.joined(separator: ",")])
+        case .pauseHistory(let pause):
+            return ("/x/v2/history/shadow/set", ["switch": String(pause), "jsonp": "jsonp"])
         case .deleteLater(let aids):
             return ("/x/v2/history/toview/v2/dels", ["resources": aids.map(String.init).joined(separator: ",")])
         case .follow(let mid, let action):
@@ -131,6 +154,12 @@ enum Interaction {
                 "/x/relation/modify",
                 ["fid": "\(mid)", "act": "\(action)", "re_src": "11", "gaia_source": "web_main"]
             )
+        case .followStatus(let id, let status):
+            guard id > 0 && (1...3).contains(status) else { throw ClientError("分集或状态无效") }
+            return ("/pgc/web/follow/status/update", ["season_id":String(id), "status":String(status)])
+        case .episodeTriple(let id):
+            guard id > 0 else { throw ClientError("缺少番剧分集编号") }
+            return ("/pgc/season/episode/like/triple", ["ep_id":String(id)])
         case .chase(let id, let on):
             return ("/pgc/web/follow/" + (on ? "add" : "del"), ["season_id": String(id.dropFirst(2))])
         case .comment(let aid, let root, let parent, let text):
@@ -145,6 +174,8 @@ enum Interaction {
                 "/x/v2/reply/" + (like ? "action" : "hate"),
                 ["type": "1", "oid": "\(aid)", "rpid": "\(rid)", "action": on ? "1" : "0"]
             )
+        case .pinReply(let type, let oid, let id, let pin):
+            return ("/x/v2/reply/top", ["type":String(type), "oid":String(oid), "rpid":String(id), "action":pin ? "1":"0"])
         case .deleteReply(let aid, let rid):
             return ("/x/v2/reply/del", ["type": "1", "oid": "\(aid)", "rpid": "\(rid)"])
         case .danmaku(let bv, let cid, let ms, let text, let mode, let color):
@@ -224,24 +255,36 @@ enum Interaction {
 }
 
 extension BiliService {
-    func submit(_ action: Interaction, user: Int, replyType: Int = 1) async throws {
+    @discardableResult func submit(_ action: Interaction, user: Int, replyType: Int = 1,
+                                   extras: ReplyExtras? = nil, submitted: (@Sendable (ReplyArchive) -> Void)? = nil) async throws -> String? {
         let (path, params) = try action.payload(user: user)
         switch action {
         case .comment(let oid, let root, _, let message):
             var fields = params
             fields["type"] = String(replyType)
+            if let extras {
+                let additional = try await extras.fields(message: message, api: self, user: user)
+                fields.merge(additional) { _, new in new }
+            }
             let data = try await request(path, form: fields, user: user).object("data")
             let id = max(data.int("rpid"), data.object("reply").int("rpid"))
             if id > 0 {
-                try ReplyArchive.add(
-                    ReplyArchive(id: id, type: replyType, oid: oid, root: root, message: message, when: Date()),
-                    user: user)
+                let row = ReplyArchive(id: id, type: replyType, oid: oid, root: root, message: message, when: Date())
+                submitted?(row)
+                do { try ReplyArchive.add(row, user: user) } catch { return "评论已提交，本机记录保存失败 · " + error.localizedDescription }
+            } else {
+                return "站点已接收，未返回评论编号，请勿重复提交"
             }
         case .deleteReply(_, let id), .replyVote(_, let id, _, _):
             var fields = params
             fields["type"] = String(replyType)
             _ = try await request(path, form: fields, user: user)
-            if case .deleteReply = action { try ReplyArchive.remove(id, user: user) }
+            if case .deleteReply = action {
+                do { try ReplyArchive.remove(id, user: user) }
+                catch { return "公开评论已删除，本机记录更新失败 · " + error.localizedDescription }
+            }
+        case .episodeTriple(let id):
+            _ = try await request(path, referer: "https://www.bilibili.com/bangumi/play/ep" + String(id), form: params, user: user)
         case .liveMessage(let room, _):
             _ = try await request(
                 path, ["web_location": "444.8"], signed: true, host: "api.live.bilibili.com",
@@ -256,20 +299,28 @@ extension BiliService {
         default:
             _ = try await request(path, form: params, user: user)
         }
+        return nil
     }
 
-    func engagement(_ video: Video, aid: Int) async throws -> Engagement {
+    func engagement(_ video: Video, aid: Int, episode: Int? = nil) async throws -> Engagement {
         if video.season {
             let data = try await request(
                 "/pgc/view/web/season/user/status", ["season_id": String(video.id.dropFirst(2))])
             let flags = data.object("result").isEmpty ? data.object("data") : data.object("result")
-            return Engagement(seasonFollowed: flags.int("follow") == 1)
+            var result = Engagement(seasonFollowed: flags.int("follow") == 1, followStatus: flags.int("follow_status"))
+            if let episode {
+                let community = try await request("/pgc/season/episode/community", ["ep_id":String(episode)]).object("data")
+                result.liked = community.int("like") == 1
+                result.favorite = community.int("favorite") == 1
+                result.coins = community.int("coin_number")
+            }
+            return result
         }
         let data = try await request("/x/web-interface/archive/relation", ["bvid": video.id, "aid": "\(aid)"]).object(
             "data")
         return Engagement(
             liked: data.int("like") == 1, following: data.int("attention") == 1, favorite: data.int("favorite") == 1,
-            coins: data.int("coin"))
+            coins: data.int("coin"), watchLater: (data["watch_later"] as? NSNumber)?.boolValue ?? (data["toview"] as? NSNumber)?.boolValue)
     }
 
     func weeklyIssues() async throws -> [Folder] {

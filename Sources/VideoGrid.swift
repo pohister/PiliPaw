@@ -782,8 +782,7 @@ extension VideoScrollView {
                     if let aid = video.aid {
                         library.show(.favorite([aid], from), login: true)
                     } else {
-                        library.queue.append(video)
-                        library.flash("已加入播放队列")
+                        library.enqueue(video)
                     }
                 },
                 remove: { [weak self] in

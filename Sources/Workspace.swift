@@ -17,7 +17,7 @@ enum Route {
     case comment(Int, Comment?, type: Int = 1)
     case replies(Int, Comment, type: Int = 1)
     case bullet(Video, Part?, Double)
-    case favorite([Int], Int?)
+    case favorite([Int], Int?, later: Bool = false)
     case folder(Folder?)
     case author(Int)
     case article(Int)
@@ -36,7 +36,8 @@ enum Route {
     case share(SharedPlayback)
     case cast(Video, Part, Int)
     case downloads(Video, [Part], Source)
-    case bullets, notes, queue, search, services, localData, logs
+    case feedback(Video)
+    case transcript, bullets, notes, queue, search, services, localData, logs
     var title: String {
         switch self {
         case .playback(let video, _): video.title
@@ -69,6 +70,8 @@ enum Route {
         case .downloads: "选择离线分集"
         case .cast: "DLNA 投屏"
         case .bullets: "弹幕列表"
+        case .feedback: "推荐反馈"
+        case .transcript: "字幕与大纲"
         case .notes: "本机笔记"
         case .queue: "播放队列"
         case .search: "搜索与发现"
@@ -128,7 +131,6 @@ enum Route {
 }
 
 struct WorkPanel: View {
-    @FocusState private var composing: Bool
     @ObservedObject var library: Library
     let space: Workspace
     @StateObject var state = SheetState()
@@ -139,7 +141,8 @@ struct WorkPanel: View {
         switch route {
         case .playback: (1220, 770)
         case .confirm: (450, 215)
-        case .comment, .bullet: (550, 320)
+        case .comment: (630, 412)
+        case .bullet: (550, 320)
         case .folder: (500, 365)
         case .favorite: (480, 500)
         case .share, .article, .catalog, .catalogLink, .reviews, .dynamicDetail, .socialCenter: (875, 645)
@@ -168,11 +171,11 @@ struct WorkPanel: View {
             return
         }
         state.run {
-            try await api.submit(action, user: user, replyType: replyType)
+            let warning = try await api.submit(action, user: user, replyType: replyType)
             guard user == library.account?.mid else { return }
             library.presentation.close(space.id)
             if let after { after() }
-            library.flash(success)
+            library.flash(warning ?? success)
         }
     }
 
@@ -196,7 +199,7 @@ struct WorkPanel: View {
                 }
             }.padding(22)
         case .comment(let aid, let parent, let type):
-            compose(aid: aid, parent: parent, type: type)
+            ReplyEditor(library: library, space: space, state: state, aid: aid, parent: parent, type: type)
         case .bullet(let video, let part, let time):
             VStack(alignment: .leading, spacing: 14) {
                 Text(video.title + (video.live ? "" : " · " + clockText(time))).lineLimit(1).foregroundStyle(
@@ -248,11 +251,13 @@ struct WorkPanel: View {
             }.padding(20)
         case .replies(let oid, let parent, let type):
             ContentReplies(library: library, type: type, oid: oid, parent: parent, player: space.player) { EmptyView() }
-        case .favorite(let ids, let from): favorites(ids, from: from)
+        case .favorite(let ids, let from, let later): favorites(ids, from: from, later: later)
         case .folder(let folder): folderEditor(folder)
         case .cast(let video, let part, let quality):
             CastView(player: player, video: video, part: part, quality: quality)
         case .bullets: BulletList(library: library, player: player)
+        case .feedback(let video): RecommendationFeedback(library: library, video: video)
+        case .transcript: TranscriptPanel(library: library, player: player).padding()
         case .notes: NotesView(library: library, player: player)
         case .queue: QueueView(library: library, player: player)
         case .dynamics(let mid): DynamicView(library: library, mid: mid)
@@ -289,31 +294,6 @@ struct WorkPanel: View {
         }
     }
 
-    func compose(aid: Int, parent: Comment?, type: Int) -> some View {
-        func submit() {
-            let root = parent?.threadRoot ?? 0
-            send(.comment(aid, root, parent?.id ?? 0, state.clean), replyType: type, success: "评论已提交") {
-                library.commentsChanged.send(.init(type: type, oid: aid, root: root, delta: 1))
-                if type == 1 { library.refreshComments(for: aid) }
-            }
-        }
-        return VStack(alignment: .leading, spacing: 12) {
-            if let parent { CommentText(entry: parent).lineLimit(2).foregroundStyle(.secondary) }
-            TextEditor(text: $state.message).focused($composing).pointerHighlight().font(.body).frame(minHeight: 50).padding(6)
-                .background(.background, in: .rect(cornerRadius: 9)).overlay(
-                    RoundedRectangle(cornerRadius: 9).stroke(.separator))
-            HStack {
-                SocialEmojiButton(text: $state.message, business: "reply")
-                Text("将以当前账号公开发布").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(parent == nil ? "发表评论" : "发送回复", action: submit)
-                    .hoverButtons(.borderedProminent)
-                    .background { if composing { SocialInput(send: submit) } }
-                    .disabled(state.busy || state.clean.isEmpty)
-            }
-        }.padding()
-    }
-
     func fetchFolders(_ aid: Int?) {
         guard let user = library.account?.mid else { return }
         state.run {
@@ -324,9 +304,9 @@ struct WorkPanel: View {
         }
     }
 
-    func favorites(_ ids: [Int], from: Int?) -> some View {
+    func favorites(_ ids: [Int], from: Int?, later: Bool) -> some View {
         VStack(alignment: .leading) {
-            if from != nil {
+            if from != nil || later {
                 Picker("操作", selection: $state.mode) {
                     Text("复制到").tag(1)
                     Text("移动到").tag(2)
@@ -339,7 +319,8 @@ struct WorkPanel: View {
                         isOn: Binding(
                             get: { state.checked.contains(folder.id) },
                             set: { on in
-                                if on { state.checked.insert(folder.id) } else { state.checked.remove(folder.id) }
+                                if on && later { state.checked = [folder.id] }
+                                else if on { state.checked.insert(folder.id) } else { state.checked.remove(folder.id) }
                             }))
                 }
             }
@@ -350,7 +331,7 @@ struct WorkPanel: View {
                     state.run {
                         try await api.submit(.folder(nil, state.newFolder, "", true, ""), user: user)
                         state.newFolder = ""
-                        state.folders = try await api.folders(mid: user, aid: from == nil ? ids.first : nil)
+                        state.folders = try await api.folders(mid: user, aid: from == nil && !later ? ids.first : nil)
                         state.folderLoaded = true
                     }
                 }.disabled(state.busy || state.newFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -359,6 +340,13 @@ struct WorkPanel: View {
                 Text("已选 \(state.checked.count) 个收藏夹").foregroundStyle(.secondary)
                 Spacer()
                 Button("保存") {
+                    if later, let target = state.checked.first {
+                        send(.transferLater(ids, target: target, move: state.mode == 2), success: state.mode == 2 ? "已移至收藏夹" : "已复制到收藏夹") {
+                            if state.mode == 2 { library.removeLater(ids) }
+                            library.reloadAfterChange()
+                        }
+                        return
+                    }
                     let original = Set(state.folders.filter(\.selected).map(\.id))
                     var deleted = original.subtracting(state.checked)
                     if let from { deleted = state.mode == 2 ? [from] : [] }
@@ -371,9 +359,9 @@ struct WorkPanel: View {
                         if space.player == nil { library.reloadAfterChange() } else { player.refreshEngagement() }
                     }
                 }.hoverButtons(.borderedProminent).disabled(
-                    !state.folderLoaded || state.busy || (from != nil && state.checked.isEmpty))
+                    !state.folderLoaded || state.busy || ((from != nil || later) && state.checked.isEmpty))
             }
-        }.padding().onAppear { fetchFolders(from == nil ? ids.first : nil) }
+        }.padding().onAppear { fetchFolders(from == nil && !later ? ids.first : nil) }
     }
 
     func folderEditor(_ folder: Folder?) -> some View {

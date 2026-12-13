@@ -28,6 +28,8 @@ struct TimedOverlay: View {
     @AppStorage("captionBottom") var captionBottom = 20.0
     @AppStorage("captionSize") var captionSize = 20.0
     @AppStorage("captionDelay") var delay = 0.0
+    @AppStorage("secondaryDelay") var secondaryDelay = 0.0
+    @AppStorage("captionOpacity") var captionOpacity = 0.65
     @AppStorage("hideSuperChat") var hideSuperChat = false
     @AppStorage("liveHideEmoji") var liveHideEmoji = false
     @AppStorage("liveHideColor") var liveHideColor = false
@@ -79,9 +81,14 @@ struct TimedOverlay: View {
                         .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
             }
-            if let caption = player.captions.first(where: { $0.start <= time - delay && time - delay < $0.end }) {
-                Text(caption.text).font(.system(size: captionSize, weight: .semibold)).multilineTextAlignment(.center)
-                    .foregroundStyle(.white).padding(7).background(.black.opacity(0.65), in: .rect(cornerRadius: 5))
+            let primary = player.primaryText.text(at: time - delay)
+            let secondary = player.secondaryText.text(at: time - delay - secondaryDelay)
+            if primary != nil || secondary != nil {
+                VStack(spacing: 3) {
+                    if let primary { Text(primary).font(.system(size: captionSize, weight: .semibold)) }
+                    if let secondary { Text(secondary).font(.system(size: captionSize * 0.86, weight: .medium)) }
+                }.multilineTextAlignment(.center)
+                    .foregroundStyle(.white).padding(7).background(.black.opacity(captionOpacity), in: .rect(cornerRadius: 5))
                     .padding(.bottom, player.controlsVisible ? max(98, captionBottom) : captionBottom)
             }
             GeometryReader { bounds in

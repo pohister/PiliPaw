@@ -188,7 +188,7 @@ actor BiliService {
 
     func feed(
         _ section: SectionID, query: String, page: Int, cursor: String?, folder: Int?,
-        order: String, user: Int? = nil, category: String = "0", span: String = "0", keyword: String = ""
+        order: String, user: Int? = nil, category: String = "0", span: String = "0", keyword: String = "", recommendation: String = "web"
     ) async throws -> Page {
         let index = String(page)
         var rows: [Object]
@@ -247,13 +247,26 @@ actor BiliService {
                 rows = try await request("/x/web-interface/popular/precious").object("data").items("list")
                 next = nil
             case .home:
-                let data = try await request(
-                    "/x/web-interface/wbi/index/top/feed/rcmd",
-                    [
-                        "ps": "24", "fresh_idx": index, "fresh_idx_1h": index, "feed_version": "V8",
-                        "fresh_type": page == 1 ? "3" : "4", "homepage_ver": "1", "web_location": "1430650",
-                    ], signed: true
-                ).object("data")
+                if recommendation == "app" {
+                    let data = try await request("/x/v2/feed/index", [
+                        "idx":String(page - 1), "column":"2", "pull":page == 1 ? "true" : "false",
+                        "fourk":"1", "fnval":"976", "fnver":"0", "force_host":"2",
+                        "c_locale":"zh_CN", "s_locale":"zh_CN", "platform":"macos"
+                    ], host: "app.bilibili.com").object("data")
+                    let videos = data.items("items").compactMap(Video.appRecommendation)
+                    guard !videos.isEmpty else { throw ClientError("App 推荐源没有返回可用视频，可在设置中改用网页或桌面推荐") }
+                    return Page(videos: RecommendationRules().apply(videos), next: next)
+                }
+                let desktop = recommendation == "desktop"
+                let fields = desktop ? [
+                    "ps":"24", "plat":"1", "feed_version":"V1", "fresh_idx":String(page - 1),
+                    "fresh_type":page == 1 ? "0" : "4", "x_num":"3", "y_num":"4",
+                    "pc_wx_install":"0", "pc_wx_gm_install":"0"
+                ] : [
+                    "ps":"24", "fresh_idx":index, "fresh_idx_1h":index, "feed_version":"V8",
+                    "fresh_type":page == 1 ? "3":"4", "homepage_ver":"1", "web_location":"1430650"
+                ]
+                let data = try await request("/x/web-interface/wbi/index/top/feed/rcmd", fields, signed: true).object("data")
                 rows = data.items("item").filter { $0.text("goto") == "av" }
             case .hot:
                 let data = try await request("/x/web-interface/popular", ["pn": index, "ps": "30"]).object("data")
@@ -283,24 +296,25 @@ actor BiliService {
                 let data = try await request(
                     "/x/v2/history/toview/web",
                     [
-                        "pn": index, "ps": "30", "viewed": "0", "key": keyword, "asc": "false", "need_split": "true",
+                        "pn": index, "ps": "30", "viewed": category == "2" ? "2" : "0", "key": keyword, "asc": order == "asc" ? "true" : "false", "need_split": "true",
                         "web_location": "333.881",
                     ], signed: true
                 ).object("data")
                 rows = data.items("list")
                 if rows.count < 30 { next = nil }
             case .history:
+                let type = HistoryKind(rawValue: category) ?? .all
                 if !keyword.isEmpty {
                     let data = try await request(
                         "/x/web-interface/history/search",
-                        ["keyword": keyword, "pn": index, "ps": "30", "business": "archive"]
+                        ["keyword": keyword, "pn": index, "ps": "30", "business": type.serverType]
                     ).object("data")
                     rows = data.items("list")
                     if rows.count < 30 { next = nil }
                     break
                 }
                 let parts = cursor?.components(separatedBy: ",") ?? []
-                var query = ["ps": "30", "type": "archive"]
+                var query = ["ps": "30", "type": type.serverType]
                 if parts.count == 3 {
                     query["max"] = parts[0]
                     query["view_at"] = parts[1]
@@ -314,9 +328,13 @@ actor BiliService {
                 return Page(videos: [], next: nil)
             }
         }
+        if section == .history && query.isEmpty {
+            let type = HistoryKind(rawValue: category) ?? .all
+            return Page(videos: rows.compactMap { type.video($0) }, next: rows.isEmpty ? nil : next)
+        }
         let home = section == .home && query.isEmpty
         let videos = home ? rows.compactMap(Video.recommendation) : rows.compactMap(Video.init)
-        if !rows.isEmpty && videos.isEmpty { throw ClientError("这页没有可播放的普通视频") }
+        if !rows.isEmpty && videos.isEmpty && next == nil && ![.favorites, .later].contains(section) { throw ClientError("这页没有可播放的普通视频") }
         return Page(videos: home ? RecommendationRules().apply(videos) : videos, next: rows.isEmpty ? nil : next)
     }
 
@@ -414,37 +432,53 @@ actor BiliService {
         return tracks
     }
 
+    nonisolated static func audioRows(_ dash: Object) -> [Object] {
+        var rows = dash.items("audio")
+        for key in ["flac", "dolby"] {
+            let group = dash.object(key)
+            if let row = group["audio"] as? Object { rows.append(row) }
+            else { rows += group.items("audio") }
+        }
+        return rows
+    }
+
     func parseStreams(_ data: Object, preferHEVC: Bool) throws -> [Source] {
         let dash = data.object("dash")
-        func location(_ row: Object) -> String {
-            https(row.text("baseUrl").isEmpty ? row.text("base_url") : row.text("baseUrl"))
+        func tracks(_ rows: [Object], key: String) -> [MediaTrack] {
+            var ids = Set<Int>()
+            return rows.compactMap { row in
+                let primary = row.text("baseUrl").isEmpty ? row.text("base_url") : row.text("baseUrl")
+                let backups = (row["backupUrl"] ?? row["backup_url"]) as? [String] ?? []
+                var routes = [String]()
+                for raw in [primary] + backups {
+                    let candidate = https(raw)
+                    guard let url = URL(string: candidate), url.scheme == "https", url.host != nil, !routes.contains(candidate) else { continue }
+                    routes.append(candidate)
+                }
+                let id = row.int(key)
+                guard !routes.isEmpty, ids.insert(id).inserted else { return nil }
+                return MediaTrack(id: id, codec: row.text("codecs"), bandwidth: row.int("bandwidth"), routes: routes,
+                                  frameRate: row.text("frameRate").isEmpty ? row.text("frame_rate") : row.text("frameRate"))
+            }
         }
-        let tracks = dash.items("audio").filter { !location($0).isEmpty }
+        let audio = tracks(Self.audioRows(dash), key: "id").sorted { $0.bandwidth > $1.bandwidth }
         let chosen = UserDefaults.standard.integer(forKey: "audioFormat")
-        let audio =
-            (tracks.first { $0.int("id") == chosen && chosen != 0 }
-            ?? tracks.max { $0.int("bandwidth") < $1.int("bandwidth") }).map(location)
+        let selected = audio.first { $0.id == chosen && chosen != 0 } ?? audio.first
         let names = [
             16: "360P", 32: "480P", 64: "720P", 74: "720P 60", 80: "1080P", 112: "1080P+", 116: "1080P 60",
             120: "4K", 125: "HDR", 126: "杜比视界", 127: "8K",
         ]
-        let grouped = Dictionary(grouping: dash.items("video").filter { !location($0).isEmpty }) { $0.int("id") }
-        let codecOrder = preferHEVC ? [12, 7, 13] : [7, 12, 13]
-        func priority(_ video: Object) -> Int { codecOrder.firstIndex(of: video.int("codecid")) ?? 3 }
+        let grouped = Dictionary(grouping: dash.items("video")) { $0.int("id") }
+        let codecOrder = UserDefaults.standard.bool(forKey: "preferAV1") ? [13, 12, 7] : (preferHEVC ? [12, 7, 13] : [7, 12, 13])
         let streams = grouped.keys.sorted(by: >).compactMap { quality -> Source? in
-            guard let row = grouped[quality]?.min(by: { priority($0) < priority($1) }) else { return nil }
-            let backups = (row["backupUrl"] ?? row["backup_url"]) as? [String] ?? []
-            var routes = [location(row)]
-            for raw in backups {
-                let candidate = https(raw)
-                guard let url = URL(string: candidate), url.scheme == "https", url.host != nil,
-                    !routes.contains(candidate)
-                else { continue }
-                routes.append(candidate)
+            guard let rows = grouped[quality] else { return nil }
+            let variants = tracks(rows, key: "codecid").sorted {
+                (codecOrder.firstIndex(of: $0.id) ?? 3) < (codecOrder.firstIndex(of: $1.id) ?? 3)
             }
-            return Source(
-                id: quality, label: names[quality] ?? "\(row.int("height"))P", video: location(row),
-                audio: audio, codec: row.text("codecs"), frameRate: row.text("frameRate"), routes: routes)
+            guard let track = variants.first, let path = track.routes.first else { return nil }
+            return Source(id: quality, label: names[quality] ?? "\(rows.first?.int("height") ?? 0)P", video: path,
+                          audio: selected?.routes.first, codec: track.codec, frameRate: track.frameRate,
+                          routes: track.routes, audioTracks: audio, videoTracks: variants)
         }
         if streams.isEmpty, let item = data.items("durl").first, !item.text("url").isEmpty {
             let q = data.int("quality")
@@ -476,7 +510,15 @@ actor BiliService {
             ]
         ).object("data")
         let uploader = data.object("upper").int("mid")
-        return data.items("replies").map { Comment.parse($0, uploader: uploader) }
+        var rows = data.items("replies").map { Comment.parse($0, uploader: uploader) }
+        let pinned = data.object("top").object("upper")
+        if root == 0 && page == 1 && pinned.int("rpid") > 0 {
+            var comment = Comment.parse(pinned, uploader: uploader)
+            comment.pinned = true
+            rows.removeAll { $0.id == comment.id }
+            rows.insert(comment, at: 0)
+        }
+        return rows
     }
 
     func subtitles(_ bvid: String, cid: Int) async throws -> [Subtitle] {
@@ -528,13 +570,14 @@ extension BiliService {
         return Page(videos: rows, next: rows.count >= 24 ? String(page + 1) : nil)
     }
 
-    func liveSource(_ video: Video) async throws -> Source {
+    func liveSource(_ video: Video, quality: Int? = nil) async throws -> Source {
+        let selected = quality ?? (UserDefaults.standard.object(forKey: "liveQuality") as? Int ?? 10000)
         let id = String(video.id.dropFirst(5))
         let data = try await request(
             "/xlive/web-room/v2/index/getRoomPlayInfo",
             [
                 "room_id": id, "protocol": "0,1", "format": "0,1,2", "codec": "0,1",
-                "platform": "web", "ptype": "8", "qn": "10000",
+                "platform": "web", "ptype": "8", "qn": String(selected),
             ], host: "api.live.bilibili.com", referer: "https://live.bilibili.com/" + id
         ).object("data")
         guard data.int("live_status") == 1 else { throw ClientError("该直播间当前未开播") }
@@ -542,13 +585,21 @@ extension BiliService {
         let formats = play.items("stream").flatMap { $0.items("format") }
         for format in formats where ["flv", "ts", "fmp4"].contains(format.text("format_name")) {
             for codec in format.items("codec") {
-                guard let mirror = codec.items("url_info").first, !mirror.text("host").isEmpty else { continue }
-                let location = mirror.text("host") + codec.text("base_url") + mirror.text("extra")
+                let routes = codec.items("url_info").compactMap { mirror -> String? in
+                    let candidate = https(mirror.text("host") + codec.text("base_url") + mirror.text("extra"))
+                    guard let url = URL(string: candidate), url.scheme == "https", url.host != nil else { return nil }
+                    return candidate
+                }
+                guard let location = routes.first else { continue }
                 let qn = codec.int("current_qn")
-                let name = play.items("g_qn_desc").first { $0.int("qn") == qn }?.text("desc") ?? "直播"
-                return Source(
-                    id: qn, label: name, video: https(location), audio: nil, codec: codec.text("codec_name"),
-                    frameRate: "")
+                let accepted = Set(codec["accept_qn"] as? [Int] ?? [])
+                let qualities = play.items("g_qn_desc").compactMap { item -> LiveQuality? in
+                    guard accepted.isEmpty || accepted.contains(item.int("qn")) else { return nil }
+                    return LiveQuality(id: item.int("qn"), title: item.text("desc"))
+                }
+                let name = qualities.first { $0.id == qn }?.title ?? "直播"
+                return Source(id: qn, label: name, video: location, audio: nil, codec: codec.text("codec_name"),
+                              frameRate: "", routes: routes, liveQualities: qualities)
             }
         }
         throw ClientError("当前账号没有可用的直播流")

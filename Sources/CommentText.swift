@@ -25,7 +25,8 @@ extension Comment {
                         || extra["goods_prefetched_cache"] != nil
                 },
             pieces: pieces(message, emotes: body.object("emote")), preview: preview, badges: MemberBadges(member),
-            byline: Byline(row, member: member, uploader: uploader))
+            byline: Byline(row, member: member, uploader: uploader), ownerID: uploader,
+            pinned: row.object("reply_control")["is_up_top"] as? Bool == true || row.int("is_up_top") == 1)
     }
 
     // Avoid extracting a valid-looking suffix from malformed times or URLs.

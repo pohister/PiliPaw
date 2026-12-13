@@ -219,12 +219,6 @@ struct LiveTools: View {
     @ObservedObject var library: Library
     @ObservedObject var player: Playback
     @StateObject private var model = LivePanelModel()
-    @AppStorage("liveBlockWords") var blocked = ""
-    @AppStorage("liveBlockUsers") var owners = ""
-    @AppStorage("hideSuperChat") var hideSuperChat = false
-    @AppStorage("liveHideColor") var hideColor = false
-    @AppStorage("liveHideEmoji") var hideEmoji = false
-    @AppStorage("liveHideMedal") var hideMedal = false
     var room: String { player.video.live ? String(player.video.id.dropFirst(5)) : "" }
     var user: Int { library.account?.mid ?? 0 }
 
@@ -350,24 +344,7 @@ struct LiveTools: View {
     }
     var rules: some View {
         Form {
-            Section("播放显示") {
-                Toggle("隐藏画面上的醒目留言", isOn: $hideSuperChat)
-                Toggle("彩色弹幕统一为白色", isOn: $hideColor)
-                Toggle("隐藏直播大表情弹幕", isOn: $hideEmoji)
-                Toggle("隐藏聊天勋章", isOn: $hideMedal)
-            }
-            Section("本机直播屏蔽，每行一个") {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text("关键词")
-                        TextEditor(text: $blocked).pointerHighlight().frame(height: 66)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("用户 UID")
-                        TextEditor(text: $owners).pointerHighlight().frame(height: 66)
-                    }
-                }
-            }
+            LiveFilterSettings()
             if user > 0 {
                 Section("哔哩哔哩账号屏蔽") {
                     Button("同步账号规则") {
@@ -410,5 +387,34 @@ struct LiveTools: View {
         model.changeShield(
             value.trimmingCharacters(in: .whitespacesAndNewlines), person: person, add: add, room: room, user: user,
             player: player)
+    }
+}
+
+struct LiveFilterSettings: View {
+    @AppStorage("liveBlockWords") var blocked = ""
+    @AppStorage("liveBlockUsers") var owners = ""
+    @AppStorage("hideSuperChat") var hideSuperChat = false
+    @AppStorage("liveHideColor") var hideColor = false
+    @AppStorage("liveHideEmoji") var hideEmoji = false
+    @AppStorage("liveHideMedal") var hideMedal = false
+    var body: some View {
+        Section("播放显示") {
+            Toggle("隐藏画面上的醒目留言", isOn: $hideSuperChat)
+            Toggle("彩色弹幕统一为白色", isOn: $hideColor)
+            Toggle("隐藏直播大表情弹幕", isOn: $hideEmoji)
+            Toggle("隐藏聊天勋章", isOn: $hideMedal)
+        }
+        Section("本机直播屏蔽，每行一个") {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("关键词")
+                    TextEditor(text: $blocked).pointerHighlight().frame(height: 66)
+                }
+                VStack(alignment: .leading) {
+                    Text("用户 UID")
+                    TextEditor(text: $owners).pointerHighlight().frame(height: 66)
+                }
+            }
+        }
     }
 }

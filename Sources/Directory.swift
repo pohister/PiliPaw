@@ -284,7 +284,7 @@ struct SearchHub: View {
                         Spacer()
                         Button("清空") {
                             library.searches = []
-                            UserDefaults.standard.removeObject(forKey: "searches")
+                            UserDefaults.standard.removeObject(forKey: library.localKey("searches"))
                         }
                     }
                     ForEach(library.searches, id: \.self) { term in

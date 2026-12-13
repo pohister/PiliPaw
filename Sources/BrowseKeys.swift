@@ -36,6 +36,14 @@ enum BrowseKey: String, CaseIterable, Identifiable {
     }
     var label: String { UserDefaults.standard.string(forKey: preference) ?? spec.1 }
 
+    static func available(_ chord: String, for key: Self) -> Bool {
+        guard chord != key.spec.1 else { return true }
+        guard chord.range(of: #"^⌃?⌥?⇧?⌘[A-Z]$"#, options: .regularExpression) != nil,
+              !allCases.contains(where: { $0 != key && $0.spec.1 == chord }) else { return false }
+        return !["⌘Q", "⌘W", "⌘R", "⌘V", "⌘O", "⌘Z", "⌘X", "⌘H", "⌘M", "⌘N",
+                 "⇧⌘V", "⇧⌘D", "⇧⌘T", "⇧⌘Z", "⌃⌘F", "⌥⌘H", "⌥⌘W", "⌥⌘M"].contains(chord)
+    }
+
     static func chord(_ event: NSEvent) -> String? {
         let flags = event.modifierFlags
         let key: String
@@ -119,9 +127,7 @@ enum BrowseKey: String, CaseIterable, Identifiable {
             } else if let taken = BrowseKey.allCases.first(where: { $0 != action && ($0.label == chord || $0.spec.1 == chord) }) {
                 error = "该组合已用于「\(taken.spec.0)」"
                 return nil
-            } else if !event.modifierFlags.contains(.command) || chord.last?.isASCII != true || chord.last?.isLetter != true
-                        || ["⌘Q", "⌘W", "⌘R", "⌘V", "⌘O", "⌘Z", "⌘X", "⌘H", "⌘M", "⌘N",
-                            "⇧⌘V", "⇧⌘D", "⇧⌘T", "⇧⌘Z", "⌃⌘F", "⌥⌘H", "⌥⌘W", "⌥⌘M", "⌥⌘⎋"].contains(chord) {
+            } else if !BrowseKey.available(chord, for: action) {
                 error = "请选择未占用的 ⌘ 与英文字母组合，也可加 ⌥、⌃ 或 ⇧"
                 return nil
             } else {
@@ -142,7 +148,7 @@ struct InputPreferences: View {
     @StateObject private var recorder = KeyRecorder()
     var body: some View {
         Section("触控板与快捷键") {
-            Toggle("启用滑动返回、切换、卡片操作和播放手势", isOn: $enabled)
+            Toggle("启用滑动返回、切换、卡片操作和播放手势", isOn: $enabled).id("keys")
             HStack {
                 Slider(value: $sensitivity, in: 0.5...2, step: 0.1) { Text("手势灵敏度") }
                 Text(sensitivity, format: .percent.precision(.fractionLength(0))).monospacedDigit()

@@ -345,7 +345,7 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
     }
 
     private func remember() {
-        guard playbackFrame == nil, frame != observedFrame, !inLiveResize, !isMiniaturized, !styleMask.contains(.fullScreen) else { return }
+        guard player?.mini != true, playbackFrame == nil, frame != observedFrame, !inLiveResize, !isMiniaturized, !styleMask.contains(.fullScreen) else { return }
         observedFrame = frame
         let value = NSStringFromRect(frame)
         #if CONTRACT_CHECK

@@ -312,10 +312,62 @@ enum PostChange {
     private(set) var version = 0
     var visiblePost: String?
     private(set) var topRevision = 0
+    @Published private(set) var newCount = 0
+    @Published private(set) var searchTerm = ""
+    private var searchPage = 0
+    private var newIDs = Set<String>()
+    func revealNewPosts() {
+        newIDs.removeAll()
+        newCount = 0
+        visiblePost = nil
+        topRevision &+= 1
+        objectWillChange.send()
+    }
+    func findPosts(_ term: String, mid: Int?) async {
+        guard !busy, mid != nil || selectedCreator != nil else { return }
+        searchTerm = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        keyword = ""
+        items = []
+        cursor = ""
+        searchPage = 0
+        await load(mid: mid, reset: true)
+    }
+    func endSearch() { searchTerm = ""; searchPage = 0 }
+    func checkNew() async {
+        guard !busy, topic == nil, initialID == nil, searchTerm.isEmpty, !items.isEmpty else { return }
+        let origin = version
+        do {
+            let data = try await api.socialFeed(tab: tab, creator: selectedCreator?.mid)
+            guard !Task.isCancelled, origin == version else { return }
+            let known = Set(items.map(\.id))
+            let fresh = data.items("items").map { $0.text("id_str") }.filter { !$0.isEmpty && !known.contains($0) }
+            newIDs.formUnion(fresh)
+            newCount = newIDs.count
+        } catch { if !Task.isCancelled { self.error = "检查新动态失败 · " + error.localizedDescription } }
+    }
+    func openLatest(mid: Int?) async {
+        if !newIDs.isSubset(of: Set(items.map(\.id))) {
+            await load(mid: mid, reset: true, incremental: true, restoring: true)
+            if error != nil { return }
+        }
+        revealNewPosts()
+    }
     @Published var items = [Post]() { didSet { version &+= 1 } }
     @Published var more = false
     @Published var pageError: String?
     @Published var cursor = ""
+    // A cached tail owns its own continuation until a newly fetched page overlaps it.
+    private struct Tail {
+        var ids: Set<String>
+        var next: String
+        var more: Bool
+    }
+    private var tails = [Tail]()
+    private var retainedTail: Tail? { tails.last }
+    var gapBefore: String? {
+        guard let tail = retainedTail else { return nil }
+        return items.first { tail.ids.contains($0.id) }?.id
+    }
     @Published var busy = false
     @Published var error: String?
     @Published var keyword = ""
@@ -339,6 +391,7 @@ enum PostChange {
     func selectCreator(_ creator: CommunityRow?) async {
         guard !busy, creator?.mid != selectedCreator?.mid else { return }
         selectedCreator = creator
+        endSearch()
         keyword = ""
         cursor = ""
         items = []
@@ -377,16 +430,24 @@ enum PostChange {
         let tab: String
         let creator: Int?
         let offset: String
+        var term = ""
+        var page = 1
 
         func read(_ api: BiliService) async throws -> (Object, [Post]) {
-            let data = try await api.socialFeed(mid: mid, tab: tab, cursor: offset, creator: creator)
+            let data: Object
+            if !term.isEmpty, let owner = mid ?? creator {
+                data = try await api.request("/x/polymer/web-dynamic/v1/feed/space/search",
+                    ["host_mid":String(owner), "offset":offset, "page":String(page), "keyword":term,
+                     "features":SocialFeed.features, "web_location":"333.1387"],
+                    referer:"https://space.bilibili.com/\(owner)/dynamic").object("data")
+            } else { data = try await api.socialFeed(mid: mid, tab: tab, cursor: offset, creator: creator) }
             return (data, try await SocialDecode.posts(data.items("items")))
         }
     }
     private let preview = PageBuffer<(Object, [Post])>()
     func discardPreview() { preview.cancel() }
     private func request(_ mid: Int?, reset: Bool) -> FeedRequest {
-        FeedRequest(mid: mid, tab: tab, creator: selectedCreator?.mid, offset: reset ? "" : cursor)
+        FeedRequest(mid: mid, tab: tab, creator: selectedCreator?.mid, offset: reset ? "" : cursor, term: searchTerm, page: reset ? 1 : searchPage + 1)
     }
 
     // Only the scrolling feed uses a cursor. Topics and full posts have
@@ -461,13 +522,72 @@ enum PostChange {
                 visiblePost = nil
                 topRevision &+= 1
             }
-            if incremental, !items.isEmpty, data.int("has_more") == 1 {
-                // The offset is for the last page already on screen. A refresh
-                // only replaces the overlapping head, never that cursor.
-                let end = items.prefix(added.count).lastIndex(where: { ids.contains($0.id) })
-                items = added + items.dropFirst(end.map { $0 + 1 } ?? 0).filter { !ids.contains($0.id) }
+            if !searchTerm.isEmpty { searchPage = reset ? 1 : searchPage + 1 }
+            if reset && !restoring {
+                newIDs.removeAll()
+                newCount = 0
+            }
+            if reset && restoring && incremental && searchTerm.isEmpty {
+                newIDs.formUnion(Set(added.map(\.id)).subtracting(items.map(\.id)))
+                newCount = newIDs.count
+            }
+            if incremental, searchTerm.isEmpty, !items.isEmpty, topic == nil, initialID == nil, data.int("has_more") == 1 {
+                let tail = Tail(ids: Set(items.map(\.id)), next: cursor, more: more)
+                var batch = added
+                var next = data.text("offset")
+                var visited = Set<String>()
+                var reached = !tail.ids.isDisjoint(with: ids)
+                // Bridge a normal missed page during refresh. For long absences,
+                // continue from the visible gap rather than blocking first paint.
+                if !reached, !next.isEmpty, visited.insert(next).inserted {
+                    let extra = FeedRequest(mid: mid, tab: tab, creator: selectedCreator?.mid, offset: next)
+                    let (page, rows) = try await extra.read(api)
+                    try Task.checkCancellation()
+                    batch += rows.filter { ids.insert($0.id).inserted }
+                    reached = !tail.ids.isDisjoint(with: ids)
+                    next = page.int("has_more") == 1 ? page.text("offset") : ""
+                    if !reached, visited.contains(next) { throw ClientError("动态分页位置没有前进，请重新刷新") }
+                }
+                let end = items.prefix(batch.count).lastIndex { ids.contains($0.id) }
+                let old = items.dropFirst(end.map { $0 + 1 } ?? 0).filter { !ids.contains($0.id) }
+                if reached {
+                    items = batch + old
+                } else if next.isEmpty {
+                    items = batch
+                    cursor = ""
+                    more = false
+                    tails.removeAll()
+                } else {
+                    items = batch + old
+                    tails.append(tail)
+                    cursor = next
+                    more = true
+                }
                 return
             }
+            if !reset, let tail = retainedTail {
+                let reached = decoded.contains { tail.ids.contains($0.id) }
+                let boundary = items.firstIndex { tail.ids.contains($0.id) } ?? items.endIndex
+                items.insert(contentsOf: added, at: boundary)
+                if reached {
+                    cursor = tail.next
+                    more = tail.more
+                    tails.removeLast()
+                } else {
+                    let next = data.text("offset")
+                    if data.int("has_more") == 1, !next.isEmpty {
+                        guard next != cursor else { throw ClientError("动态分页位置没有前进") }
+                        cursor = next
+                    } else {
+                        items.removeAll { tail.ids.contains($0.id) }
+                        tails.removeAll()
+                        more = false
+                        cursor = ""
+                    }
+                }
+                return
+            }
+            if reset { tails.removeAll() }
             if reset {
                 items = added
                 cursor = ""
