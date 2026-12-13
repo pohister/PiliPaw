@@ -916,6 +916,15 @@ extension PagingCheck {
     }
 
     private static func pullToRefresh() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "pullToRefresh")
+        let height = defaults.object(forKey: "refreshDisplacement")
+        defer {
+            defaults.set(previous, forKey: "pullToRefresh")
+            defaults.set(height, forKey: "refreshDisplacement")
+        }
+        defaults.set(true, forKey: "pullToRefresh")
+        defaults.removeObject(forKey: "refreshDisplacement")
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PagingFixture.self]
         let session = URLSession(configuration: config)
@@ -958,25 +967,38 @@ extension PagingCheck {
         event(.ended, 0)
         event([], 120, inertia: .changed)
         event(.began, 20)
-        event(.changed, 91)
+        event(.changed, 48)
         event(.ended, 0)
         try await Task.sleep(for: .milliseconds(260))
         try check(PagingFixture.requests == [1], "中段、横向、反向或惯性滚动误触刷新")
-        let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: "pullToRefresh")
-        defer { defaults.set(previous, forKey: "pullToRefresh") }
+        defaults.set(40, forKey: "refreshDisplacement")
+        try await Task.sleep(for: .milliseconds(120))
+        event(.began, 88)
+        event(.ended, 0)
+        try await Task.sleep(for: .milliseconds(230))
+        try check(PagingFixture.requests == [1], "修改指示器高度后未更新刷新距离")
+        defaults.set(20, forKey: "refreshDisplacement")
+        try await Task.sleep(for: .milliseconds(120))
+        event(.began, 70)
+        event(.ended, 0)
         defaults.set(false, forKey: "pullToRefresh")
         try await Task.sleep(for: .milliseconds(120))
         event(.began, 30)
         event(.changed, 145)
         event(.ended, 0)
         try await Task.sleep(for: .milliseconds(260))
-        try check(PagingFixture.requests == [1], "关闭下拉刷新后仍触发")
+        try check(PagingFixture.requests == [1], "关闭下拉刷新后仍触发或回弹未取消")
         defaults.set(true, forKey: "pullToRefresh")
         try await Task.sleep(for: .milliseconds(120))
         move(0)
         event(.began, 30)
         event(.changed, 82)
+        guard let disc = overlay.layer?.sublayers?.first else { throw ClientError("没有刷新标识") }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            try check(abs(overlay.bounds.maxY - disc.position.y - 79) < 0.1, "没有在 103.5 点限制指示器行程")
+        }
+        event(.changed, -43)
+        try check(abs(overlay.bounds.maxY - disc.position.y - 44.5) < 0.1, "回推后未跟随手势，或停靠高度不正确")
         if let dir = ProcessInfo.processInfo.environment["PILI_PULL_SHOTS"] {
             try await Task.sleep(for: .milliseconds(90))
             let shot = Process()
@@ -989,10 +1011,11 @@ extension PagingCheck {
         try check(!library.refreshing, "未松手就刷新")
         event(.ended, 0)
         event(.ended, 0)
+        try check(PagingFixture.requests == [1], "应在回弹结束后才刷新")
         try await Task.sleep(for: .milliseconds(280))
         print("pull requests", PagingFixture.requests)
         try check(PagingFixture.requests == [1,1] && library.items.count == 40, "下拉未刷新或重复插入")
-        print("PASS 111 point release, disabled pull, live re-enable and one request at 112 points")
+        print("PASS 68/69 release, 103.5 clamp, live height, disable during snap and one request after snap")
         move(613)
         let old = view.contentView.bounds.minY
         let saved = library.scrollTarget

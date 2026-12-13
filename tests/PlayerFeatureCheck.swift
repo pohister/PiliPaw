@@ -164,8 +164,12 @@ extension PanelCheck {
         }
         report("before")
         try await featureShot(panel.windowNumber, "pip/before")
+        let requested = CACurrentMediaTime()
         pip.toggle()
-        try await Task.sleep(for: .milliseconds(1100))
+        try await wait("未进入画中画") { player.showingPiP || player.pipError != nil }
+        let startup = CACurrentMediaTime() - requested
+        print("PiP start callback after", Int(startup * 1000), "ms")
+        try await Task.sleep(for: .milliseconds(700))
         report("opened")
         try check(pip.active && player.showingPiP, player.pipError ?? "未进入画中画")
         guard let engine = player.engine else { throw ClientError("画中画没有视频层") }
@@ -177,10 +181,7 @@ extension PanelCheck {
                   "收回位置偏离可见视频")
         try check(panel.contentView?.layer?.sublayers?.contains(where: { $0 is AVSampleBufferDisplayLayer }) != true,
                   "进入画中画后仍在显示过渡层")
-        if paused {
-            try check(player.clock.paused, "画中画擅自恢复播放")
-            engine.setPaused(false)
-        }
+        if paused { try check(player.clock.paused, "画中画擅自恢复播放") }
         var floating: CGWindowID?
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for window in windows {
@@ -209,11 +210,15 @@ extension PanelCheck {
         }
         let time = player.clock.time
         try await Task.sleep(for: .milliseconds(460))
-        try check(player.clock.time > time, "画中画中播放停滞")
-        pip.toggle()
+        if !paused { try check(player.clock.time > time, "画中画中播放停滞") }
+        let systemReturn = CommandLine.arguments.contains("--pip-system-return")
+        if systemReturn {
+            print("Waiting for macOS PiP return button", floating)
+            fflush(stdout)
+        } else { pip.toggle() }
         var route = [CGRect]()
         let start = CACurrentMediaTime()
-        while CACurrentMediaTime() - start < 4 {
+        while CACurrentMediaTime() - start < (systemReturn ? 40 : 4) {
             let sample = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String:Any]]
             let window = sample?.first { $0[kCGWindowNumber as String] as? CGWindowID == floating }
             if let bounds = window?[kCGWindowBounds as String] as? [String:Any],
@@ -226,17 +231,36 @@ extension PanelCheck {
         print("PiP route", route.count, "from", route.first ?? .zero, "to", route.last ?? .zero, "expected", destination)
         print("centers", route.map { "\(Int($0.midX)),\(Int($0.midY))" }.joined(separator: " "))
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            guard let last = route.last, route.count > 3,
+            guard let first = route.first, let last = route.last, route.count > 3,
                   hypot(last.midX - destination.midX, last.midY - destination.midY) < 28
             else { throw ClientError("画中画未沿正确路径回到播放区域") }
+            let travel = hypot(first.midX - last.midX, first.midY - last.midY)
+            let growth = destination.width - size.width
+            if travel > 60 && abs(growth) > 40 {
+                // A translation followed by an inline zoom has the right
+                // center, but the floating panel never grows in flight.
+                let simultaneous = route.contains { frame in
+                    let moved = hypot(frame.midX - first.midX, frame.midY - first.midY) / travel
+                    let scaled = (frame.width - first.width) / growth
+                    return (0.25...0.75).contains(moved) && (0.15...0.85).contains(scaled)
+                }
+                try check(simultaneous, "画中画收回时没有同时移动和缩放")
+            }
         }
         try await Task.sleep(for: .milliseconds(220))
         report("returned")
         try check(!pip.active && !player.showingPiP && !panel.isMiniaturized && panel.frame == originalFrame &&
                   panel.isVisible && surface.window === panel && engine.videoLayer.frame == surface.bounds,
                   "收回未恢复原播放窗口")
+        if paused {
+            try check(player.clock.paused && player.clock.time == time, "收回暂停的画中画时播放状态改变")
+            engine.setPaused(false)
+            try await wait("无法恢复播放") { player.clock.time > time }
+        }
         try await featureShot(panel.windowNumber, "pip/returned")
-        if let probe {
+        if let probe, systemReturn {
+            try await probe.stop(pip: true)
+        } else if let probe {
             pip.toggle()
             try await Task.sleep(for: .milliseconds(1050))
             try check(player.showingPiP, "再次开启画中画失败")
@@ -246,7 +270,7 @@ extension PanelCheck {
         }
         if player.fullScreen {
             panel.toggleFullScreen(nil)
-            try await wait("画中画后未能退出全屏") { !player.fullScreen && !player.returningFromFullScreen }
+            try await wait("画中画后未能退出全屏") { !player.fullScreen && !player.changingFullScreen }
         }
         print("PASS PiP start, playback and return to original window")
     }

@@ -39,6 +39,7 @@ import SwiftUI
             ("无痕播放与搜索", SettingsPage.privacy, nil as String?),
             ("多窗口 内存", .network, "releasePausedVideo"),
             ("下滑刷新", .input, "keys"), ("下拉刷新", .input, "keys"),
+            ("刷新指示器高度", .input, "keys"), ("刷新滑动距离", .input, "keys"),
             ("显示相关推荐", .general, "intro"), ("还原档位", .playback, "speed"),
             ("WebDAV 密码", .backups, "webdav"), ("直播 恢复前缓存", .network, "liveBuffer"),
             ("触控板 灵敏度", .input, "keys"), ("屏蔽复制视频简介的评论", .replies, "suppress"),

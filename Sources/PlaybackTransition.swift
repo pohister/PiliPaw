@@ -1,8 +1,8 @@
 import AVFoundation
 import AppKit
 
-// Keep the live sample buffer layer on the compositor and lay out the
-// returning SwiftUI page only once, behind the moving video.
+// Keep the page at its windowed coordinates on a transparent full-screen
+// canvas. The black stage and the live picture follow one reversible path.
 @MainActor
 final class PlaybackTransition {
     private let source: NSWindow
@@ -11,32 +11,45 @@ final class PlaybackTransition {
     private let engine: VideoEngine
     private let background = CALayer()
     private let picture = CALayer()
+    private let windowed: CGRect
+    private let fullscreen: CGRect
+    let entering: Bool
+    private var stage = CGRect.zero
+    private var video = CGRect.zero
+    private let fullStage: CGRect
+    private let fullVideo: CGRect
     private let aspect: CGSize
-    private var fromFrame = CGRect.zero
-    private let target: CGRect
+    private let backdrop: NSColor
+    private let opaque: Bool
+    private let pageColor: CGColor?
     private var link: CADisplayLink?
-    private var initialStage = CGRect.zero, initialVideo = CGRect.zero, stage = CGRect.zero, video = CGRect.zero
-    private var start: CFTimeInterval = 0
-    private var duration: CFTimeInterval = 0
+    private var lastFrame: CFTimeInterval = 0
+    private var elapsed: Double = 0
+    private var deadline: CFTimeInterval = 0
     private var completion: (() -> Void)?
 
-    init?(source: NSWindow, player: Playback, target: CGRect) {
+    init?(source: NSWindow, player: Playback, windowed: CGRect, fullscreen: CGRect, entering: Bool) {
         guard player.ready, !player.audioOnly, player.pip?.active != true,
               let engine = player.engine, engine.view.window === source,
               let container = source.contentView, let page = container.subviews.first,
               player.clock.videoSize.width > 0, player.clock.videoSize.height > 0,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return nil }
         self.engine = engine
+        backdrop = source.backgroundColor
+        opaque = source.isOpaque
+        pageColor = page.layer?.backgroundColor
         aspect = player.clock.videoSize
         self.source = source
         self.container = container
         self.page = page
-        self.target = target
+        self.windowed = windowed
+        self.fullscreen = fullscreen
+        self.entering = entering
+        fullStage = CGRect(origin: .zero, size: fullscreen.size)
+        fullVideo = AVMakeRect(aspectRatio: aspect, insideRect: fullStage)
     }
 
     func prepare(player: Playback) {
-        initialStage = engine.view.convert(engine.view.bounds, to: container)
-        fromFrame = source.frame
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         background.backgroundColor = NSColor.black.cgColor
@@ -46,25 +59,29 @@ final class PlaybackTransition {
         container.layer?.addSublayer(picture)
         picture.addSublayer(engine.videoLayer)
         page.autoresizingMask = []
-        let content = NSWindow.contentRect(forFrameRect: target, styleMask: source.styleMask.subtracting(.fullScreen))
-        page.frame = CGRect(origin: .zero, size: content.size)
-        player.fullScreen = false
+        let content = NSWindow.contentRect(forFrameRect: windowed, styleMask: source.styleMask.subtracting(.fullScreen))
+        source.isOpaque = false
+        source.backgroundColor = .clear
+        page.layer?.backgroundColor = backdrop.cgColor
+        page.frame = content.offsetBy(dx: -fullscreen.minX, dy: -fullscreen.minY)
+        if !entering { player.fullScreen = false }
         container.layoutSubtreeIfNeeded()
         stage = engine.view.convert(engine.view.bounds, to: container)
-        initialVideo = AVMakeRect(aspectRatio: aspect, insideRect: initialStage)
         video = AVMakeRect(aspectRatio: aspect, insideRect: stage)
-        page.layer?.opacity = 0
-        background.frame = initialStage
-        picture.frame = initialVideo
+        picture.bounds = CGRect(origin: .zero, size: fullVideo.size)
         engine.videoLayer.frame = picture.bounds
+        // Set the page and picture in screen coordinates before expanding
+        // the window. Otherwise its old contents can flash at the new origin.
+        apply(entering ? 0 : 1)
+        if entering { source.setFrame(fullscreen, display: false) }
+        source.invalidateShadow()
         CATransaction.commit()
         CATransaction.flush()
     }
 
     func animate(duration: TimeInterval, completion: @escaping @MainActor () -> Void) {
-        self.duration = duration
         self.completion = completion
-        self.start = CACurrentMediaTime()
+        deadline = CACurrentMediaTime() + duration
         let display = container.displayLink(target: self, selector: #selector(advance(_:)))
         link = display
         let fps = Float(source.screen?.maximumFramesPerSecond ?? 60)
@@ -73,35 +90,54 @@ final class PlaybackTransition {
     }
 
     @objc private func advance(_ link: CADisplayLink) {
-        let p = max(0, min(1, (link.targetTimestamp - start) / duration))
-        let t = p * p * (3 - 2 * p)
+        let next = link.targetTimestamp
+        let remaining = deadline - next
+        // AppKit can hold the first callback while setting up the new Space.
+        // Redistribute that time across the remaining frames instead of
+        // skipping ahead on the first callback after a stall.
+        let interval = next - link.timestamp
+        let step = min(lastFrame > 0 ? next - lastFrame : interval, 2 * interval)
+        lastFrame = next
+        elapsed = remaining <= 0 ? 1 : elapsed + (1 - elapsed) * step / (remaining + step)
+        let p = entering ? elapsed : 1 - elapsed
+        let eased = p * (2 - p)
+        let t = eased * eased
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        apply(t)
+        // Only the opaque region moves. Update the window outline without
+        // resizing the frame or laying out the entire page on each tick.
+        source.invalidateShadow()
+        CATransaction.commit()
+        CATransaction.flush()
+        if elapsed == 1 { completion?() }
+    }
+
+    private func apply(_ t: CGFloat) {
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
         func center(_ from: CGRect, _ to: CGRect) -> CGPoint {
             CGPoint(x: mix(from.midX, to.midX), y: mix(from.midY, to.midY))
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let windowFrame = CGRect(x: mix(fromFrame.minX, target.minX), y: mix(fromFrame.minY, target.minY),
-                                 width: mix(fromFrame.width, target.width), height: mix(fromFrame.height, target.height))
-        source.setFrame(windowFrame.integral, display: false)
-        page.layer?.opacity = Float(t)
-        background.bounds.size = CGSize(width: mix(initialStage.width, stage.width), height: mix(initialStage.height, stage.height))
-        background.position = center(initialStage, stage)
-        picture.position = center(initialVideo, video)
-        let scale = mix(1, video.width / initialVideo.width)
+        page.layer?.opacity = Float(1 - t)
+        background.bounds.size = CGSize(width: mix(stage.width, fullStage.width), height: mix(stage.height, fullStage.height))
+        background.position = center(stage, fullStage)
+        picture.position = center(video, fullVideo)
+        let scale = mix(video.width / fullVideo.width, 1)
         picture.transform = CATransform3DMakeScale(scale, scale, 1)
-        CATransaction.commit()
-        source.displayIfNeeded()
-        if p == 1 { completion?() }
     }
 
-    func finish(restore: Bool) {
+    func finish(completed: Bool) {
         link?.invalidate()
         link = nil
         completion = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if restore && source.frame != target { source.setFrame(target, display: false) }
+        if !entering && completed { source.styleMask.remove(.fullScreen) }
+        source.backgroundColor = backdrop
+        source.isOpaque = opaque
+        page.layer?.backgroundColor = pageColor
+        let target = entering ? fullscreen : windowed
+        if completed && source.frame != target { source.setFrame(target, display: false) }
         page.layer?.opacity = 1
         page.frame = container.bounds
         page.autoresizingMask = [.width, .height]

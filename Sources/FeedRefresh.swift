@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// The original indicator travels one padded diameter before its top
+/// reaches the selected height. The last half-length is overscroll.
+struct RefreshMetrics {
+    static let defaultHeight = 20.0
+    static let heightRange = 10.0...100.0
+    static let size: CGFloat = 49
+    let height: Double
+
+    var trigger: CGFloat { Self.size + height }
+    var extent: CGFloat { trigger * 1.5 }
+}
+
 /// Observe a deliberate downward trackpad pull without taking wheel events
 /// away from AppKit's scroll physics or the horizontal creator strip.
 struct FeedRefresh: NSViewRepresentable {
@@ -7,6 +19,7 @@ struct FeedRefresh: NSViewRepresentable {
     let enabled: Bool
     var refreshing = false
     @AppStorage("pullToRefresh") var allowPull = true
+    @AppStorage("refreshDisplacement") var height = RefreshMetrics.defaultHeight
     let refresh: @MainActor () -> Void
 
     final class Indicator: NSView {
@@ -14,19 +27,26 @@ struct FeedRefresh: NSViewRepresentable {
         private var refresh: (@MainActor () -> Void)?
         var monitor: Any?
         private var distance: CGFloat?
+        private var travel: CGFloat = 0
         private weak var scroll: NSScrollView?
-        private let threshold: CGFloat = 112
+        private var metrics = RefreshMetrics(height: RefreshMetrics.defaultHeight)
         private let disc = CALayer()
         private let arrow = CAShapeLayer()
+        private let tip = CAShapeLayer()
         private var spinning = false
         private var busy = false
         private var settle: Task<Void, Never>?
+        private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        private static let sweepCurve = UnitCurve.bezier(
+            startControlPoint: UnitPoint(x: 0.4, y: 0), endControlPoint: UnitPoint(x: 0.2, y: 1))
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            disc.bounds = CGRect(x: 0, y: 0, width: 36, height: 36)
-            disc.cornerRadius = 18
+            layer?.masksToBounds = true
+            let diameter = RefreshMetrics.size - 8
+            disc.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+            disc.cornerRadius = diameter / 2
             disc.shadowColor = NSColor.black.cgColor
             disc.shadowOpacity = 0.17
             disc.shadowOffset = CGSize(width: 0, height: -1)
@@ -36,91 +56,156 @@ struct FeedRefresh: NSViewRepresentable {
             arrow.frame = disc.bounds
             arrow.fillColor = nil
             arrow.lineCap = .round
-            arrow.lineJoin = .round
-            arrow.lineWidth = 2.2
+            arrow.lineWidth = 2.5
             arrow.strokeColor = NSColor(Color.bili).cgColor
+            let center = CGPoint(x: disc.bounds.midX, y: disc.bounds.midY)
+            let radius = diameter / 2 - 12
+            let path = CGMutablePath()
+            path.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: -1.5 * .pi, clockwise: true)
+            arrow.path = path
             disc.addSublayer(arrow)
+            tip.frame = arrow.bounds
+            tip.fillColor = arrow.strokeColor
+            arrow.addSublayer(tip)
         }
         required init?(coder: NSCoder) { fatalError() }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         func configure(_ input: FeedRefresh) {
-            if input.id != page || !input.allowPull && !input.refreshing {
-                if distance != nil || spinning { reset() }
+            if input.id != page || input.height != metrics.height || !input.allowPull && !input.refreshing {
+                if distance != nil || spinning { reset(animated: false) }
             }
+            metrics = RefreshMetrics(height: input.height)
             page = input.id
             refresh = input.allowPull && input.enabled ? input.refresh : nil
             busy = input.refreshing || !input.enabled
-            if input.refreshing && !spinning { beginRefresh() }
+            if input.refreshing && !spinning { beginRefresh(request: false) }
             else if spinning && !busy && settle == nil { reset(completed: true) }
             else if distance != nil && refresh == nil { reset() }
         }
 
-        // As in the original indicator, allow 1.5x travel and grow the arc
-        // to three quarters of a turn. The arrowhead follows the end of the arc.
-        private func drawPull(_ fraction: CGFloat, duration: TimeInterval = 0) {
-            let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            let path = CGMutablePath()
-            let angle = CGFloat.pi * min(1.65, 1.5 * fraction)
-            path.addArc(center: CGPoint(x: 18, y: 18), radius: 8.5,
-                        startAngle: angle, endAngle: 0, clockwise: true)
-            path.move(to: CGPoint(x: 22.5, y: 21))
-            path.addLine(to: CGPoint(x: 26.5, y: 16))
-            path.addLine(to: CGPoint(x: 30.5, y: 21))
+        override func layout() {
+            super.layout()
             CATransaction.begin()
-            CATransaction.setDisableActions(duration == 0 || reduce)
-            CATransaction.setAnimationDuration(duration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                disc.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            }
-            disc.opacity = Float(min(1, fraction * 2))
-            disc.transform = CATransform3DIdentity
-            disc.position = CGPoint(x: bounds.midX, y: bounds.maxY - (reduce ? 36 : 55 * fraction - 18))
-            arrow.path = path
-            arrow.opacity = Float(min(1, fraction))
-            arrow.transform = CATransform3DMakeRotation(reduce ? 0 : (1.5 - fraction) * .pi, 0, 0, 1)
+            CATransaction.setDisableActions(true)
+            position(at: travel)
             CATransaction.commit()
         }
 
-        private func beginRefresh() {
+        private func position(at travel: CGFloat) {
+            let offset = reduceMotion && travel > 0 ? metrics.trigger : min(travel, metrics.extent)
+            disc.position = CGPoint(x: bounds.midX, y: bounds.maxY + RefreshMetrics.size / 2 - offset)
+        }
+
+        // The head grows during the first part of the drag. Once the arc
+        // is full it keeps rotating with the pull, including the overshoot.
+        private func drawPull(_ travel: CGFloat, duration: TimeInterval = 0) {
+            self.travel = travel
+            if duration == 0 {
+                disc.removeAllAnimations()
+                arrow.removeAllAnimations()
+                tip.removeAllAnimations()
+            }
+            let value = 0.75 * min(1, travel / metrics.extent)
+            let head = max(0, min(1, (value - 0.1) / 0.23))
+            let turn = value < 0.33 ? -0.1 - 0.1 * value / 0.33 : -0.2 + 1.55 * (value - 0.33) / 0.67
+            let rotation = turn + (0.25 + 1.333 / 2.222) * head
+            let sweep = 0.7875 * Self.sweepCurve.value(at: head)
+            CATransaction.begin()
+            CATransaction.setDisableActions(duration == 0 || reduceMotion)
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                disc.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            }
+            disc.opacity = 1
+            disc.transform = CATransform3DIdentity
+            position(at: travel)
+            arrow.opacity = Float(min(1, travel / metrics.trigger))
+            arrow.strokeEnd = sweep
+            arrow.transform = CATransform3DMakeRotation(reduceMotion ? 0 : -rotation * .pi, 0, 0, 1)
+            let half = arrow.lineWidth * 2 * head
+            let x = arrow.bounds.midX, y = arrow.bounds.maxY - 12
+            let triangle = CGMutablePath()
+            triangle.move(to: CGPoint(x: x, y: y - half))
+            triangle.addLine(to: CGPoint(x: x, y: y + half))
+            triangle.addLine(to: CGPoint(x: x + half, y: y))
+            triangle.closeSubpath()
+            tip.path = triangle
+            tip.transform = CATransform3DMakeRotation(-2 * .pi * sweep, 0, 0, 1)
+            tip.isHidden = false
+            CATransaction.commit()
+        }
+
+        private func startSpinner() {
+            guard !reduceMotion else { return }
+            tip.isHidden = true
+            // Continue from the full arc, alternating the trailing and leading
+            // ends every half cycle while the ring itself turns once in 2.222s.
+            let rotation = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            rotation.values = (0...40).map { index in
+                let t = Double(index) / 40
+                let tail = Self.sweepCurve.value(at: min(1, 2 * t))
+                return -2 * Double.pi * (0.75 * tail + (0.25 + 1.333 / 2.222) * t)
+            }
+            rotation.isAdditive = true
+            rotation.isCumulative = true
+            let sweep = CAKeyframeAnimation(keyPath: "strokeEnd")
+            sweep.values = [0.7875, 0.0375, 0.7875]
+            let timing = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1)
+            sweep.timingFunctions = [timing, timing]
+            for animation in [rotation, sweep] {
+                animation.duration = 1.333
+                animation.repeatCount = .infinity
+                arrow.add(animation, forKey: animation.keyPath)
+            }
+        }
+
+        private func beginRefresh(request: Bool) {
             scroll = nil
             distance = nil
             spinning = true
-            drawPull(1, duration: 0.15)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-                rotation.byValue = -2 * Double.pi
-                rotation.duration = 0.82
-                rotation.repeatCount = .infinity
-                rotation.isAdditive = true
-                arrow.add(rotation, forKey: "rotate")
-            }
-            // A local refresh may finish synchronously without a busy update.
+            drawPull(metrics.trigger, duration: 0.15)
+            // The original dispatches the refresh after snapping into place.
+            // A page change or disabling the gesture must cancel a pending pull.
             settle = Task { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 guard let self else { return }
+                startSpinner()
+                if request && !busy { refresh?() }
+                // Let SwiftUI publish the loading state. A local refresh can
+                // also finish synchronously, with no busy update at all.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
                 settle = nil
                 if !busy { reset(completed: true) }
             }
         }
 
-        func reset(completed: Bool = false) {
+        func reset(completed: Bool = false, animated: Bool = true) {
             settle?.cancel()
             settle = nil
             scroll = nil
             distance = nil
             spinning = false
-            arrow.removeAnimation(forKey: "rotate")
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.2)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                if completed { disc.transform = CATransform3DMakeScale(0.01, 0.01, 1) }
-                else { disc.position.y = bounds.maxY + 18 }
+            arrow.removeAllAnimations()
+            if !animated || reduceMotion || travel == 0 {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                disc.removeAllAnimations()
+                disc.opacity = 0
+                travel = 0
+                position(at: 0)
+                CATransaction.commit()
+            } else if completed {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.2)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+                disc.transform = CATransform3DMakeScale(0, 0, 1)
+                CATransaction.commit()
+            } else {
+                drawPull(0, duration: 0.2)
             }
-            disc.opacity = 0
-            CATransaction.commit()
         }
 
         // Resolve the document once per gesture. A nested horizontal strip
@@ -146,10 +231,10 @@ struct FeedRefresh: NSViewRepresentable {
 
         func observe(_ event: NSEvent) {
             guard let window, event.window === window, event.hasPreciseScrollingDeltas,
-                event.momentumPhase.isEmpty, !event.phase.isEmpty, let refresh else { return }
+                event.momentumPhase.isEmpty, !event.phase.isEmpty, refresh != nil else { return }
             guard !spinning else { return }
             if event.phase.contains(.began) {
-                if distance != nil { reset() }
+                if distance != nil { reset(animated: false) }
                 let point = event.locationInWindow
                 guard window.attachedSheet == nil, let root = window.contentView,
                     event.modifierFlags.intersection([.command, .control, .shift]).isEmpty,
@@ -164,10 +249,8 @@ struct FeedRefresh: NSViewRepresentable {
                 return
             }
             if event.phase.contains(.ended) {
-                if previous >= threshold {
-                    beginRefresh()
-                    refresh()
-                } else { reset() }
+                if previous >= metrics.trigger { beginRefresh(request: true) }
+                else { reset() }
                 return
             }
             let delta = event.scrollingDeltaY
@@ -184,9 +267,10 @@ struct FeedRefresh: NSViewRepresentable {
                 let remaining = scroll.contentView.bounds.minY + scroll.contentInsets.top
                 if remaining > 1 { pull = delta - remaining }
             }
-            pull = max(0, min(threshold * 1.5, pull))
+            pull = max(0, pull)
             distance = pull
-            drawPull(pull / threshold)
+            if previous == 0 && pull == 0 { return }
+            drawPull(pull)
         }
     }
 
@@ -205,7 +289,7 @@ struct FeedRefresh: NSViewRepresentable {
     }
     func updateNSView(_ view: Indicator, context: Context) { view.configure(self) }
     static func dismantleNSView(_ view: Indicator, coordinator: ()) {
-        view.reset()
+        view.reset(animated: false)
         if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
     }
 }

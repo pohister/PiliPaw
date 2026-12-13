@@ -144,6 +144,7 @@ enum BrowseKey: String, CaseIterable, Identifiable {
 struct InputPreferences: View {
     @AppStorage("trackpadActions") private var enabled = true
     @AppStorage("pullToRefresh") private var pullToRefresh = true
+    @AppStorage("refreshDisplacement") private var refreshHeight = RefreshMetrics.defaultHeight
     @AppStorage("trackpadSensitivity") private var sensitivity = 1.0
     @AppStorage("showCommandHints") private var hints = true
     @StateObject private var recorder = KeyRecorder()
@@ -155,6 +156,13 @@ struct InputPreferences: View {
                 Text(sensitivity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }.disabled(!enabled)
             Toggle("在列表顶部下拉刷新", isOn: $pullToRefresh)
+            let metrics = RefreshMetrics(height: refreshHeight)
+            HStack {
+                Slider(value: $refreshHeight, in: RefreshMetrics.heightRange, step: 10) { Text("刷新指示器高度") }
+                Text(refreshHeight, format: .number).monospacedDigit()
+            }.disabled(!pullToRefresh)
+            Text("刷新滑动距离 \(metrics.extent, specifier: "%.1f") 点，拉到 \(metrics.trigger, specifier: "%.0f") 点后松手即可刷新。")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("连按两下 ⌘，第二下按住显示窗口快捷键", isOn: $hints)
             Text("按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍显示侧栏数字键。").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("自定义浏览快捷键") {

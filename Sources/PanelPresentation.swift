@@ -376,64 +376,118 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         if playbackHost != nil { player?.cancelPlaybackInput() }
         if let host = playbackHost, host.keyPlayer === player { host.focus(nil) }
     }
-    private var playbackFrame: NSRect?
-    private var exitMotion: PlaybackTransition?
+    private var playbackFrame: CGRect?
+    private var fullSize: CGSize?
+    private var motion: PlaybackTransition?
+
+    func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? {
+        playbackHost != nil && player != nil ? [window] : nil
+    }
+
     func windowWillEnterFullScreen(_ notification: Notification) {
         guard playbackHost != nil, let player else { return }
-        // AppKit captures the destination layout during the transition. Waiting
-        // for didEnter would zoom the description and sidebar with the video.
         playbackFrame = frame
-        player.fullScreen = true
-        contentView?.layoutSubtreeIfNeeded()
+        player.changingFullScreen = true
+        // Freeze the hosting view before AppKit removes the title bar. The
+        // style change supplies the destination size below the camera housing.
+        contentView?.subviews.first?.autoresizingMask = []
+        fullSize = nil
+        styleMask.insert(.fullScreen)
     }
+
+    func window(_ window: NSWindow, willUseFullScreenContentSize proposedSize: NSSize) -> NSSize {
+        fullSize = proposedSize
+        return proposedSize
+    }
+
+    func window(_ window: NSWindow, startCustomAnimationToEnterFullScreenWithDuration duration: TimeInterval) {
+        guard let playbackFrame, let player, let screen else { return }
+        let full = CGRect(origin: screen.frame.origin, size: fullSize ?? screen.frame.size)
+        prepareMotion(player, windowed: playbackFrame, fullscreen: full, entering: true)
+        animateMotion(duration, target: full)
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        endMotion(completed: true)
+    }
+
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        if playbackHost != nil {
+            player?.fullScreen = false
+            contentView?.subviews.first?.autoresizingMask = [.width, .height]
+        }
+        endMotion()
         playbackFrame = nil
-        if playbackHost != nil { player?.fullScreen = false }
     }
+
     func customWindowsToExitFullScreen(for window: NSWindow) -> [NSWindow]? {
         playbackFrame == nil ? nil : [window]
     }
+
     func windowWillExitFullScreen(_ notification: Notification) {
-        guard let playbackFrame, let player, let motion = PlaybackTransition(
-            source: self, player: player, target: constrainFrameRect(playbackFrame, to: screen)
-        ) else { return }
-        // The shrinking window crosses stationary pointers. Rebuild the
-        // controls' cursor regions once, after the video reaches its target.
-        disableCursorRects()
-        player.returningFromFullScreen = true
-        exitMotion = motion
-        motion.prepare(player: player)
-    }
-    func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
         guard let playbackFrame, let player else { return }
-        styleMask.remove(.fullScreen)
-        guard duration > 0, let motion = exitMotion else {
-            player.fullScreen = false
-            setFrame(constrainFrameRect(playbackFrame, to: screen), display: true)
-            endExit()
+        player.changingFullScreen = true
+        prepareMotion(player, windowed: constrainFrameRect(playbackFrame, to: screen), fullscreen: frame, entering: false)
+    }
+
+    func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
+        guard let playbackFrame else { return }
+        animateMotion(duration, target: constrainFrameRect(playbackFrame, to: screen))
+    }
+
+    private func prepareMotion(_ player: Playback, windowed: CGRect, fullscreen: CGRect, entering: Bool) {
+        guard let motion = PlaybackTransition(source: self, player: player, windowed: windowed,
+                                              fullscreen: fullscreen, entering: entering) else {
+            player.fullScreen = entering
+            if let view = contentView {
+                view.subviews.first?.autoresizingMask = [.width, .height]
+                view.subviews.first?.frame = view.bounds
+                view.layoutSubtreeIfNeeded()
+            }
             return
         }
-        // Reserve roughly one display interval for the final commit before
-        // AppKit completes the Space change and takes back the frame.
+        // Rebuild the controls' cursor regions once at the end of the flight.
+        disableCursorRects()
+        self.motion = motion
+        motion.prepare(player: player)
+    }
+
+    private func animateMotion(_ duration: TimeInterval, target: CGRect) {
+        guard let motion else {
+            if player?.fullScreen != true { styleMask.remove(.fullScreen) }
+            setFrame(target, display: true)
+            endMotion(completed: true)
+            return
+        }
+        guard duration > 0 else { endMotion(completed: true); return }
+        // Reserve a display interval to put the live layer back before
+        // AppKit takes over at the end of the Space transition.
         motion.animate(duration: duration * 0.97) { [weak self, weak motion] in
-            if self?.exitMotion === motion { self?.endExit(restore: true) }
+            if self?.motion === motion { self?.endMotion(completed: true) }
         }
     }
-    private func endExit(restore: Bool = false) {
-        guard let motion = exitMotion else { return }
-        exitMotion = nil
-        motion.finish(restore: restore)
-        enableCursorRects()
-        withAnimation(restore ? .easeOut(duration: 0.12) : nil) { player?.returningFromFullScreen = false }
+
+    private func endMotion(completed: Bool = false) {
+        if let motion {
+            self.motion = nil
+            if completed && motion.entering { player?.fullScreen = true }
+            motion.finish(completed: completed)
+            enableCursorRects()
+        }
+        // Rebuild the controls after the video is back on its live surface.
+        guard player?.changingFullScreen == true else { return }
+        withAnimation(completed ? .easeOut(duration: 0.12) : nil) { player?.changingFullScreen = false }
     }
+
     func windowDidExitFullScreen(_ notification: Notification) {
-        endExit(restore: true)
+        endMotion(completed: true)
         playbackFrame = nil
         if playbackHost != nil, player?.fullScreen == true { player?.fullScreen = false }
     }
+
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
-        endExit()
         if playbackHost != nil { player?.fullScreen = true }
+        endMotion()
     }
     func windowDidMove(_ notification: Notification) { remember() }
     func windowDidEndLiveResize(_ notification: Notification) { remember() }
@@ -442,7 +496,7 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         return true
     }
     func windowWillClose(_ notification: Notification) {
-        endExit()
+        endMotion()
         remember()
         if playbackHost != nil { player?.cancelPlaybackInput() }
         if let monitor { NSEvent.removeMonitor(monitor) }

@@ -167,7 +167,7 @@ struct WatchView: View {
                     PlayerIndicators(clock: player.clock, stats: player.statsVisible)
                 }
                 if !player.questions.isEmpty { BranchOptions(player: player, clock: player.clock) }
-                if player.controlsVisible && !player.returningFromFullScreen {
+                if player.controlsVisible && !player.changingFullScreen {
                     if player.mini { MiniTransport(player: player, clock: player.clock, library: library) }
                     else {
                         Transport(library: library, player: player, clock: player.clock, width: width)

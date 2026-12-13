@@ -163,13 +163,16 @@ import WebKit
         d.set(true, forKey: "syncProgress")
         d.set(8.5, forKey: "bulletDuration")
         d.set(false, forKey: "pullToRefresh")
+        d.set(40.0, forKey: "refreshDisplacement")
         let result = try SettingsArchive.encode(from: d)
         let body = String(decoding: result, as: UTF8.self)
         try check(!body.contains("only-local") && !body.contains("syncProgress"), "设置备份隐私")
         d.set(1, forKey: "bulletDuration")
         d.set(true, forKey: "pullToRefresh")
+        d.removeObject(forKey: "refreshDisplacement")
         try SettingsArchive.restore(result, into: d)
-        try check(!d.bool(forKey: "pullToRefresh"), "未恢复下拉刷新开关")
+        try check(!d.bool(forKey: "pullToRefresh") && d.double(forKey: "refreshDisplacement") == 40,
+                  "未恢复下拉刷新开关或指示器高度")
         try check(d.double(forKey: "bulletDuration") == 8.5 && d.bool(forKey: "incognito"), "恢复设置")
         let wrong = SettingsArchive(version: 1, toggles: [:], numbers: ["bulletDuration": -2], strings: [:])
         do {
@@ -178,12 +181,12 @@ import WebKit
         } catch let error as ClientError where error.message.contains("不兼容") {}
         try check(d.double(forKey: "bulletDuration") == 8.5, "设置不应部分写入")
         let legacy = Data(
-            #"{"setting":{"showSeekPreview":false,"showDmChart":true,"enableShowDanmaku":true,"danmakuDuration":100,"saveReply":true,"superResolutionType":2,"identity":"other","syncProgress":false},"video":{"playSpeedDefault":3.0}}"#
+            #"{"setting":{"refreshDisplacement":20,"showSeekPreview":false,"showDmChart":true,"enableShowDanmaku":true,"danmakuDuration":100,"saveReply":true,"superResolutionType":2,"identity":"other","syncProgress":false},"video":{"playSpeedDefault":3.0}}"#
                 .utf8)
         try SettingsArchive.restore(legacy, into: d)
         try check(
             d.double(forKey: "speed") == 3 && d.integer(forKey: "animeShader") == 2 && d.bool(forKey: "showEnergy")
-                && d.bool(forKey: "bullets"), "旧版配置映射")
+                && d.bool(forKey: "bullets") && d.double(forKey: "refreshDisplacement") == 20, "旧版配置映射")
         try check(
             d.string(forKey: "identity") == "only-local" && d.bool(forKey: "syncProgress")
                 && d.double(forKey: "bulletDuration") == 8.5, "导入时覆盖了不兼容的字段")

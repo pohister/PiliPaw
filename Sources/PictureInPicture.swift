@@ -11,6 +11,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     private weak var floatingWindow: NSWindow?
     private weak var handoffView: NSView?
     private var preview: AVSampleBufferDisplayLayer?
+    private var returnPanel: NSPanel?
     private var pendingRestore: ((Bool) -> Void)?
     private var transitioning = false
     private var controller: AVPictureInPictureController?
@@ -47,7 +48,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
             root.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(finishEntry),
                 name: NSWindow.didResizeNotification, object: floatingWindow)
-            NotificationCenter.default.addObserver(self, selector: #selector(resizeVideo),
+            NotificationCenter.default.addObserver(self, selector: #selector(resizeVideo(_:)),
                 name: NSView.frameDidChangeNotification, object: root)
             resizeVideo()
         } else {
@@ -57,19 +58,34 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         playback?.showingPiP = true
     }
 
-    @objc private func resizeVideo() {
-        guard !transitioning, let root = floatingWindow?.contentView, let engine else { return }
+    @objc private func resizeVideo(_ notification: Notification? = nil) {
+        guard let root = floatingWindow?.contentView, let engine else { return }
         let size = root.bounds.size
         guard size.width > 0 && size.height > 0 else { return }
+        if transitioning {
+            // The system animates its panel to the inline video rect. Keep
+            // the decoder's render size stable and scale the hosted picture
+            // with that panel, including the very first enlarged frame.
+            let render = engine.pictureInPictureSize
+            guard render.width > 0 && render.height > 0 else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            root.layer?.sublayerTransform = CATransform3DMakeScale(size.width / render.width, size.height / render.height, 1)
+            CATransaction.commit()
+            return
+        }
         engine.pictureInPictureSize = size
         if handoffView?.window === root.window { revealHandoff() }
+        // didResize may arrive only after a live resize ends. Start the
+        // handoff as soon as the panel has its actual floating bounds.
+        if notification != nil && preview?.opacity == 1 { finishEntry() }
     }
 
     private func revealHandoff() {
         guard let handoffView else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        handoffView.layer?.opacity = 1
+        handoffView.alphaValue = 1
         CATransaction.commit()
         self.handoffView = nil
     }
@@ -80,14 +96,18 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
 
     @objc private func finishEntry() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: floatingWindow)
-        // The system panel is composited separately. Fade across the first
-        // three display intervals instead of removing the inline picture early.
-        guard let preview, let screen = sourceWindow?.screen else { endPreview(); return }
+        fadePreview()
+    }
+
+    private func fadePreview() {
+        guard let preview, let screen = returnPanel?.screen ?? sourceWindow?.screen else { endPreview(); return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
         fade.duration = 3.0 / Double(max(60, screen.maximumFramesPerSecond))
-        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        fade.timingFunction = returnPanel == nil
+            ? CAMediaTimingFunction(name: .easeIn)
+            : CAMediaTimingFunction(controlPoints: 0.95, 0, 1, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self, weak preview] in
@@ -105,6 +125,8 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         preview.removeFromSuperlayer()
         engine?.mirrorVideo(to: nil)
         self.preview = nil
+        returnPanel?.close()
+        returnPanel = nil
     }
 
     private func reset() {
@@ -114,6 +136,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         pendingRestore?(false)
         pendingRestore = nil
         transitioning = false
+        floatingWindow?.contentView?.layer?.sublayerTransform = CATransform3DIdentity
         floatingWindow = nil
         sourceWindow = nil
         layer?.videoGravity = .resizeAspect
@@ -122,29 +145,16 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        // At this point AVKit has handed the live layer back at the same
-        // size as the panel. Only the inline compositor handles the zoom.
-        let initial = layer?.frame ?? .zero
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         reset()
-        if let layer, let aspect = playback?.clock.videoSize, aspect.width > 0, aspect.height > 0,
-           !initial.isEmpty, !layer.bounds.isEmpty, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let target = AVMakeRect(aspectRatio: aspect, insideRect: layer.bounds)
-            let zoom = CABasicAnimation(keyPath: "transform.scale")
-            zoom.fromValue = initial.width / target.width
-            zoom.toValue = 1
-            zoom.duration = 0.22
-            zoom.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            layer.add(zoom, forKey: "returnFromPiP")
-        }
         CATransaction.commit()
         playback?.controlsLocked = false
         playback?.reveal()
     }
 
     func toggle() {
-        guard let controller, !transitioning, playback?.returningFromFullScreen != true else { return }
+        guard let controller, !transitioning, playback?.changingFullScreen != true else { return }
         if controller.isPictureInPictureActive {
             transitioning = true
             // AVKit requests restoration for both the player and the system
@@ -160,32 +170,56 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
             // AVKit covers the inline video with its placeholder before the
             // system panel exists. Keep presenting the same decoded buffers
             // at the inline position until the panel takes its first frame.
-            let copy = AVSampleBufferDisplayLayer()
-            copy.frame = engine.view.convert(engine.view.bounds, to: host)
-            copy.zPosition = 100
-            host.layer?.addSublayer(copy)
-            preview = copy
-            NotificationCenter.default.addObserver(self, selector: #selector(previewReady),
-                name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: copy)
-            engine.mirrorVideo(to: copy)
+            mirror(engine, in: host, frame: engine.view.convert(engine.view.bounds, to: host))
         } else {
             playback?.pipError = "当前画面暂不支持画中画"
         }
     }
 
-    @objc nonisolated private func previewReady() {
-        DispatchQueue.main.async { [weak self] in self?.beginEntry() }
+    private func mirror(_ engine: VideoEngine, in host: NSView, frame: CGRect) {
+        let copy = AVSampleBufferDisplayLayer()
+        copy.frame = frame
+        copy.zPosition = 100
+        if returnPanel != nil {
+            copy.cornerCurve = .continuous
+            copy.cornerRadius = 24
+            copy.masksToBounds = true
+        }
+        host.layer?.addSublayer(copy)
+        preview = copy
+        NotificationCenter.default.addObserver(self, selector: #selector(previewReady),
+            name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: copy)
+        engine.mirrorVideo(to: copy)
     }
 
-    private func beginEntry() {
+    @objc nonisolated private func previewReady() {
+        DispatchQueue.main.async { [weak self] in self?.previewAvailable() }
+    }
+
+    private func previewAvailable() {
         guard let preview, preview.isReadyForDisplay, let host = sourceWindow?.contentView else { return }
         NotificationCenter.default.removeObserver(self, name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: preview)
+        if let returnPanel {
+            returnPanel.orderFrontRegardless()
+            returnPanel.display()
+            CATransaction.flush()
+            // Allow the window server to present this frame before either
+            // process starts resizing its half of the system panel.
+            let rate = max(60, returnPanel.screen?.maximumFramesPerSecond ?? 60)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2 / Double(rate)) { [weak self, weak returnPanel] in
+                guard let self, let returnPanel, self.returnPanel === returnPanel else { return }
+                self.finishRestore()
+            }
+            return
+        }
+        // Present the mirrored frame before AVKit hides the original.
+        CATransaction.flush()
         let existing = host.subviews
         controller?.startPictureInPicture()
         // AVKit inserts a temporary view here and moves it to its own panel.
-        // Its first layout can extend over the sidebar and title bar.
+        // Its backing layer may not exist yet on a first launch.
         handoffView = host.subviews.first { !existing.contains($0) && $0.frame.intersects(preview.frame) }
-        handoffView?.layer?.opacity = 0
+        handoffView?.alphaValue = 0
     }
 
     func invalidate() { controller?.invalidatePlaybackState() }
@@ -238,7 +272,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     }
 
     private func restore(_ completion: @escaping (Bool) -> Void) {
-        guard let window = sourceWindow, engine?.view.window === window else { completion(false); return }
+        guard let window = sourceWindow, let engine, engine.view.window === window else { completion(false); return }
         if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate()
         if window.isMiniaturized {
@@ -251,15 +285,50 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         window.makeKeyAndOrderFront(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        // Keep the current render size for AVKit's flight to the inline
-        // center. Resizing both processes during the flight can crop or
-        // shrink a frame when their Core Animation transactions differ.
+        // AVKit and the system panel commit the first enlarged frame in
+        // separate processes. Keep the current picture at the floating
+        // position across this handoff, without intercepting focus or clicks.
+        guard let floatingWindow, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            completion(true)
+            return
+        }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: floatingWindow)
+        endPreview()
+        let panel = NSPanel(contentRect: floatingWindow.frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        guard let view = panel.contentView else { completion(true); return }
+        view.wantsLayer = true
+        returnPanel = panel
+        pendingRestore = completion
+        mirror(engine, in: view, frame: view.bounds)
+    }
+
+    private func finishRestore() {
+        guard let completion = pendingRestore else { return }
+        pendingRestore = nil
+        guard let window = sourceWindow, let engine, engine.view.window === window else {
+            endPreview()
+            completion(false)
+            return
+        }
+        // Use the current video rect even if the source was moved or resized.
+        // Commit it with the restoration so AVKit moves and scales in one pass.
+        let rect = window.convertToScreen(engine.view.convert(engine.videoLayer.frame, to: nil))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.setAffineTransform(.identity)
+        completion(true)
+        floatingWindow?.setFrame(rect, display: false)
+        fadePreview()
         CATransaction.commit()
         CATransaction.flush()
-        completion(true)
     }
 
     @objc private func restored() {

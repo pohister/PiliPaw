@@ -224,7 +224,7 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var fullScreen = false {
         didSet { if !fullScreen && !theater && controlsLocked { controlsLocked = false } }
     }
-    @Published var returningFromFullScreen = false
+    @Published var changingFullScreen = false
     private var pauseOnStart = false
 
     private var releaseOnPause = false
@@ -268,7 +268,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func togglePresentation(inWindow: Bool) {
-        guard !returningFromFullScreen else { return }
+        guard !changingFullScreen else { return }
         if mini { toggleMini(); return }
         if fullScreen || window?.styleMask.contains(.fullScreen) == true {
             theater = false

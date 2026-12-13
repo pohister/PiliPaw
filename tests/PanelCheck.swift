@@ -1422,7 +1422,12 @@ extension PanelCheck {
             center.addObserver(forName: name, object: panel, queue: .main) { _ in
                 MainActor.assumeIsolated {
                     report(name.rawValue)
-                    if name == NSWindow.didEnterFullScreenNotification { entered = true }
+                    if name == NSWindow.didEnterFullScreenNotification {
+                        // The final layout and didEnter can share a run-loop
+                        // turn. Inspect that exact boundary as well as polling.
+                        covered = fillsWindow()
+                        entered = true
+                    }
                     if name == NSWindow.didExitFullScreenNotification { exited = true }
                 }
             }
@@ -1436,20 +1441,30 @@ extension PanelCheck {
         func fillsWindow() -> Bool {
             abs(surface.bounds.width - view.bounds.width) < 1 && abs(surface.bounds.height - view.bounds.height) < 1
         }
+        let entry = CommandLine.arguments.contains("--monitor-entry") ? AspectProbe() : nil
+        if let entry {
+            try await entry.start(panel)
+            try await Task.sleep(for: .milliseconds(160))
+        }
         report("before")
         f()
         report("F dispatched")
         var last = surface.bounds.size
         var enlargedPage = false
         while !entered && CACurrentMediaTime() - start < 4 {
-            if fillsWindow() { covered = true }
-            if view.bounds.width > initial.width + 5 && !player.fullScreen { enlargedPage = true }
+            if player.changingFullScreen, let page = view.subviews.first, page.frame.width > initial.width + 1 {
+                enlargedPage = true
+            }
             if last != surface.bounds.size { report("resize"); last = surface.bounds.size }
             try await Task.sleep(for: .milliseconds(4))
         }
         try check(entered, "未收到系统进入全屏通知")
         try await wait("全屏未铺满视频") { fillsWindow() }
         report("entered")
+        if let entry {
+            try await Task.sleep(for: .milliseconds(160))
+            try await entry.stop(entering: true)
+        }
         let probe = CommandLine.arguments.contains("--monitor-ratio") ? AspectProbe() : nil
         if let probe {
             try await probe.start(panel)
@@ -1474,8 +1489,9 @@ extension PanelCheck {
             try await probe.stop()
         }
         try check(splitBeforeExit && abs(surface.bounds.width - width) < 1, "退出全屏动画结束前未恢复原双栏布局")
-        try check(!player.returningFromFullScreen && panel.areCursorRectsEnabled == originalCursorRects, "退出全屏后没有恢复指针跟踪")
-        try check(covered && !enlargedPage, "进入全屏期间仍在放大整个页面")
+        try check(!player.changingFullScreen && panel.areCursorRectsEnabled == originalCursorRects, "退出全屏后没有恢复指针跟踪")
+        try check(covered, "系统完成全屏时视频尚未铺满窗口")
+        try check(!enlargedPage, "进入全屏期间仍在放大整个页面")
         try check(!player.fullScreen && surface.window === panel && player.engine?.view === surface, "全屏恢复后更换了视频层")
         if escapeExit {
             player.toggleTheater()
@@ -1717,7 +1733,7 @@ final class AspectProbe: NSObject, SCStreamOutput {
         try await s.startCapture()
         stream = s
     }
-    func stop(pip: Bool = false) async throws {
+    func stop(pip: Bool = false, entering: Bool = false) async throws {
         try await stream?.stopCapture()
         let recorded = queue.sync { samples }
         guard let base = recorded.first?.time else { throw ClientError("没有采到画面") }
@@ -1727,8 +1743,9 @@ final class AspectProbe: NSObject, SCStreamOutput {
                 return String(format: "%.3f,%d,%d,%d,%d,%d", (row.time - base) * 1000, Int(r.minX), Int(r.minY),
                               Int(r.width), Int(r.height), row.frame)
             }
+            let path = entering ? (file as NSString).deletingPathExtension + "-entry.csv" : file
             try ("ms,x,y,width,height,frame\n" + rows.joined(separator: "\n") + "\n").write(
-                toFile: file, atomically: true, encoding: .utf8)
+                toFile: path, atomically: true, encoding: .utf8)
         }
         let frames = recorded.compactMap { $0.box.isEmpty ? nil : $0.box.size }
         guard frames.count == recorded.count else {
@@ -1754,15 +1771,27 @@ final class AspectProbe: NSObject, SCStreamOutput {
             }
             return
         }
-        guard let first = frames.first, let last = frames.last, first.width > last.width + 200 else {
-            throw ClientError("未采到退出前后的测试画面")
+        guard let first = frames.first, let last = frames.last,
+              (entering ? last.width - first.width : first.width - last.width) > 200 else {
+            throw ClientError("未采到切换全屏前后的测试画面")
         }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            guard widths.count >= 6 && largestStep < (first.width - last.width) / 4 else {
-                throw ClientError("退出动画没有连续的中间画面")
+            guard widths.count >= 6 && largestStep < abs(first.width - last.width) / 4 else {
+                throw ClientError("全屏动画没有连续的中间画面")
             }
+            // At a given width, entering and leaving must put the picture
+            // at the same interpolated center. Sampling uses a 3 pt grid.
+            let a = recorded.first!.box, b = recorded.last!.box
+            let error = recorded.map { sample in
+                let p = (sample.box.width - a.width) / (b.width - a.width)
+                let dx = sample.box.midX - (a.midX + (b.midX - a.midX) * p)
+                let dy = sample.box.midY - (a.midY + (b.midY - a.midY) * p)
+                return hypot(dx, dy)
+            }.max()!
+            print("maximum center deviation", error)
+            guard error < 8 else { throw ClientError("全屏缩放时画面中心偏离窗口与全屏之间的路径") }
         }
-        guard worst < 0.02 else { throw ClientError("退出全屏时可见视频宽高比偏差超过 2%") }
+        guard worst < 0.02 else { throw ClientError("切换全屏时可见视频宽高比偏差超过 2%") }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, let img = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }

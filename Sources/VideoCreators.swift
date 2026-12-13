@@ -49,7 +49,9 @@ struct VideoCreators: View {
                             }
                         }
                     }.padding(.vertical, 2)
-                }.background(VerticalScrollRelay())
+                }
+                .scrollIndicators(.hidden)
+                .background(VerticalScrollRelay())
             }
         }
     }

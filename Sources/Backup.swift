@@ -13,7 +13,7 @@ struct SettingsArchive: Codable {
     ]
     static let addedNumbers: [String: ClosedRange<Double>] = [
         "holdSpeed": 0.5...4, "sleepMinutes": 1...240, "liveQuality": 1...100000, "dynamicCheckMinutes": 0...60,
-        "secondaryDelay": (-5)...5, "captionOpacity": 0...1,
+        "secondaryDelay": (-5)...5, "captionOpacity": 0...1, "refreshDisplacement": RefreshMetrics.heightRange,
     ]
     static let addedText = ["preferredMediaHost", "pinnedEmoji", "recommendationSource", "historyKind", "offlineSort",
                             "speedSteps"] + BrowseKey.allCases.map(\.preference)
@@ -124,6 +124,7 @@ struct SettingsArchive: Codable {
         }
         let values = [
             "fastForBackwardDuration": "jumpInterval", "subtitlePreferenceV2": "subtitlePreferenceV2",
+            "refreshDisplacement": "refreshDisplacement",
             "playerVolume": "volume", "minLikeRatioForRecommend": "recommendationLikes",
             "minDurationForRcmd": "recommendationSeconds", "minPlayForRcmd": "recommendationViews",
             "replyLengthLimit": "replyLengthLimit", "blockReplyAtCount": "blockReplyAtCount",
@@ -160,7 +161,7 @@ struct SettingsArchive: Codable {
             return "从旧版迁移了 \(count) 项兼容设置，保留其他本机偏好"
         }
         let saved = try JSONDecoder().decode(Self.self, from: data)
-        let continuous: Set<String> = ["trackpadSensitivity", "speed", "volume", "bulletOpacity", "bulletDuration",
+        let continuous: Set<String> = ["refreshDisplacement", "trackpadSensitivity", "speed", "volume", "bulletOpacity", "bulletDuration",
                                        "bulletCoverage", "captionDelay", "secondaryDelay", "holdSpeed", "captionOpacity",
                                        "bulletSize", "captionSize", "captionBottom", "articleFontSize", "bulletWeight"]
         guard [1, 2].contains(saved.version), saved.toggles.keys.allSatisfy(Self.flags.contains),
