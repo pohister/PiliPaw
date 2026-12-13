@@ -7,17 +7,17 @@ import SwiftUI
     #if CONTRACT_CHECK
         static var fixture: URLProtocol.Type?
     #endif
-    private let cache = NSCache<NSString, CGImage>()
+    private let cache = NSCache<NSString, ImageAsset>()
     // Each gallery already retains its visible photo and both neighbors.
     // Share those originals across open windows without pinning them after close.
-    private let originals = NSMapTable<NSString, CGImage>.strongToWeakObjects()
+    private let originals = NSMapTable<NSString, ImageAsset>.strongToWeakObjects()
     private let session: URLSession
     private var flights = [String: Flight]()
     private var previews = [Task<Void, Never>]()
     private final class Flight {
         var waiters = 0
-        var task: Task<CGImage, Error>
-        init(_ task: Task<CGImage, Error>) { self.task = task }
+        var task: Task<ImageAsset, Error>
+        init(_ task: Task<ImageAsset, Error>) { self.task = task }
     }
     private let decoder: OperationQueue = {
         let queue = OperationQueue()
@@ -64,11 +64,17 @@ import SwiftUI
     // Feed layers use the original decoded bitmap. Do not round-trip it through
     // NSImage on the main thread when a batch of covers arrives together.
     func cachedBitmap(_ key: String) -> CGImage? {
+        cachedAsset(key)?.poster
+    }
+    func cachedAsset(_ source: String, width: Int, use: ImageAsset.Use) -> ImageAsset? {
+        cachedAsset(source + "@\(width)" + use.rawValue)
+    }
+    private func cachedAsset(_ key: String) -> ImageAsset? {
         cache.object(forKey: key as NSString) ?? originals.object(forKey: key as NSString)
     }
     #if CONTRACT_CHECK
         func seedOriginal(_ image: CGImage, source: String, width: Int? = nil) {
-            cache.setObject(image, forKey: (source + "@" + (width.map(String.init) ?? "original")) as NSString)
+            cache.setObject(ImageAsset(image), forKey: (source + "@" + (width.map(String.init) ?? "original")) as NSString)
         }
     #endif
     // Share the visible cells' cache and downloads. Limit speculation to two
@@ -129,14 +135,20 @@ import SwiftUI
     }
     // A full-screen photo uses the source URL, without a lossy CDN thumbnail suffix.
     func loadBitmap(_ source: String, width: Int?) async throws -> CGImage {
+        try await loadAsset(source, width: width, use: width == nil ? .picture : .still).poster
+    }
+    func loadAsset(_ source: String, width: Int?, use: ImageAsset.Use = .picture) async throws -> ImageAsset {
         try Task.checkCancellation()
-        let key = source + "@" + (width.map(String.init) ?? "original")
-        if let image = cachedBitmap(key) { return image }
+        let key = source + "@" + (width.map { String($0) + use.rawValue } ?? "original")
+        if let image = cachedAsset(key) { return image }
         let group: Flight
         if let pending = flights[key] {
             group = pending
         } else {
-            let url = try Self.url(source, width: width)
+            // The CDN's single-frame WebP conversion can flatten animated PNGs and stickers.
+            let ext = use == .still ? nil : URL(string: source)?.pathExtension.lowercased()
+            let original = ext == "webp" || ext == "png"
+            let url = try Self.url(source, width: original ? nil : width)
             group = Flight(
                 Task {
                     #if SCROLL_CHECK
@@ -148,12 +160,12 @@ import SwiftUI
                     #endif
                     try Task.checkCancellation()
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ClientError("无法加载图片") }
-                    let bitmap = try await Self.thumbnail(data, width: width ?? 4096, on: decoder)
+                    let bitmap = try await Self.thumbnail(data, width: width ?? 4096, use: use, on: decoder)
                     try Task.checkCancellation()
                     if width == nil {
                         originals.setObject(bitmap, forKey: key as NSString)
                     } else {
-                        cache.setObject(bitmap, forKey: key as NSString, cost: bitmap.bytesPerRow * bitmap.height)
+                        cache.setObject(bitmap, forKey: key as NSString, cost: bitmap.cost)
                     }
                     return bitmap
                 })
@@ -176,7 +188,7 @@ import SwiftUI
             }
         }
     }
-    private static func thumbnail(_ data: Data, width: Int, on queue: OperationQueue) async throws -> CGImage {
+    private static func thumbnail(_ data: Data, width: Int, use: ImageAsset.Use, on queue: OperationQueue) async throws -> ImageAsset {
         let operation = BlockOperation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -189,18 +201,7 @@ import SwiftUI
                         let decodeStart = CACurrentMediaTime()
                         defer { ScrollTrace.event("decode", decodeStart) }
                     #endif
-                    let options: [CFString: Any] = [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: width,
-                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                    ]
-                    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                        let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                    else {
-                        continuation.resume(throwing: ClientError("无法解码图片"))
-                        return
-                    }
-                    continuation.resume(returning: bitmap)
+                    continuation.resume(with: Result { try ImageAsset.decode(data, limit: width, use: use) })
                 }
             }
         } onCancel: {

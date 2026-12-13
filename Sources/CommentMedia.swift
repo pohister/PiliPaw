@@ -25,10 +25,10 @@ extension NSMutableAttributedString {
     private let layout = NSLayoutManager()
     private let container = NSTextContainer()
     private var tasks = [Task<Void, Never>]()
-    private static let time = NSAttributedString.Key("PiliPlus.time")
-    private var times = [(String, Int)]()
+    private static let action = NSAttributedString.Key("PiliPlus.commentAction")
+    private var actions = [(String, () -> Void)]()
 
-    init(_ pieces: [Comment.Piece], duration: Double, button: NSButton?,
+    init(_ pieces: [Comment.Piece], duration: Double, button: NSButton?, library: Library? = nil,
          font: NSFont? = nil, seek: @escaping (Int) -> Void = { _ in }) {
         container.lineFragmentPadding = 0
         container.lineBreakMode = .byTruncatingTail
@@ -36,43 +36,57 @@ extension NSMutableAttributedString {
         storage.addLayoutManager(layout)
         let text = NSMutableAttributedString(string: "")
         var missing = [String: [(NSTextAttachmentCell, CGFloat, String)]]()
+        func appendAction(_ label: String, named name: String, perform: @escaping () -> Void) {
+            text.append(NSAttributedString(string: label, attributes: [
+                Self.action: actions.count, .foregroundColor: NSColor.systemBlue
+            ]))
+            actions.append((name, perform))
+        }
         for piece in pieces {
             switch piece {
             case .text(let value): text.append(NSAttributedString(string: value, attributes: [.foregroundColor: NSColor.labelColor]))
+            case .link(let link):
+                appendAction(link.label, named: "打开\(link.label)") { [weak library] in
+                    if let library { link.follow(in: library) }
+                }
             case let .timestamp(label, seconds):
-                let start = text.length
-                text.append(NSAttributedString(string: label, attributes: [.foregroundColor: NSColor.labelColor]))
                 if duration > 0, Double(seconds) <= duration {
-                    text.addAttributes([Self.time: seconds, .foregroundColor: NSColor.systemBlue],
-                        range: NSRange(location: start, length: text.length - start))
-                    times.append((label, seconds))
+                    appendAction(label, named: "跳转到 \(label)") { seek(seconds) }
+                } else {
+                    text.append(NSAttributedString(string: label, attributes: [.foregroundColor: NSColor.labelColor]))
                 }
             case let .sticker(name, url, large):
                 let side: CGFloat = large ? 36 : 18
-                let bitmap = button == nil ? nil : ImageStore.shared.cachedBitmap(url + "@96")
-                let cell = StickerCell(imageCell: Self.sticker(bitmap, side: side))
+                let asset = button == nil ? nil : ImageStore.shared.cachedAsset(url, width: 96, use: .sticker)
+                let cell = StickerCell(imageCell: Self.sticker(asset?.poster, side: side))
                 let attachment = NSTextAttachment()
                 attachment.attachmentCell = cell
                 text.append(NSAttributedString(attachment: attachment))
-                if button != nil, bitmap == nil { missing[url, default: []].append((cell, side, name)) }
+                if button != nil, asset == nil || asset?.animation != nil { missing[url, default: []].append((cell, side, name)) }
             }
         }
         text.addAttribute(.font, value: font ?? NSFont.preferredFont(forTextStyle: .body), range: .init(location: 0, length: text.length))
         storage.setAttributedString(text)
         guard let button else { return }
-        button.setAccessibilityCustomActions(times.map { label, seconds in
-            NSAccessibilityCustomAction(name: "跳转到 \(label)") { seek(seconds); return true }
+        button.setAccessibilityCustomActions(actions.map { name, perform in
+            NSAccessibilityCustomAction(name: name) { perform(); return true }
         })
         for (url, cells) in missing {
             tasks.append(Task { [weak button] in
-                let image: CGImage?
-                do { image = try await ImageStore.shared.loadBitmap(url, width: 96) }
-                catch { image = nil }
-                guard !Task.isCancelled else { return }
-                for (cell, side, label) in cells {
-                    cell.image = Self.sticker(image, side: side, fallback: label)
+                @MainActor func paint(_ image: CGImage?) {
+                    for (cell, side, label) in cells {
+                        cell.image = Self.sticker(image, side: side, fallback: label)
+                    }
+                    button?.needsDisplay = true
                 }
-                button?.needsDisplay = true
+                do {
+                    let asset = try await ImageStore.shared.loadAsset(url, width: 96, use: .sticker)
+                    guard !Task.isCancelled else { return }
+                    paint(asset.poster)
+                    await asset.animation?.play(visible: { button?.canAnimateImage == true }) { paint($0) }
+                } catch {
+                    if !Task.isCancelled { paint(nil) }
+                }
             })
         }
     }
@@ -119,50 +133,15 @@ extension NSMutableAttributedString {
         layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: container), at: .zero)
     }
 
-    func time(at point: CGPoint) -> Int? {
-        guard !times.isEmpty else { return nil }
+    func action(at point: CGPoint) -> (() -> Void)? {
+        guard !actions.isEmpty else { return nil }
         let index = layout.glyphIndex(for: point, in: container)
         guard NSLocationInRange(index, layout.glyphRange(for: container)),
               !NSLocationInRange(index, layout.truncatedGlyphRange(inLineFragmentForGlyphAt: index)),
               layout.boundingRect(forGlyphRange: .init(location: index, length: 1), in: container).contains(point)
         else { return nil }
-        return storage.attribute(Self.time, at: layout.characterIndexForGlyph(at: index), effectiveRange: nil) as? Int
-    }
-}
-
-@MainActor final class CommentPhoto: ReplyActions.Item {
-    private var load: Task<Void, Never>?
-    private let photo = CALayer()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        layer?.cornerRadius = 8
-        layer?.masksToBounds = true
-        imagePosition = .imageOnly
-        photo.frame = bounds
-        photo.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        photo.contentsGravity = .resizeAspectFill
-        photo.masksToBounds = true
-        photo.backgroundColor = NSColor.gray.withAlphaComponent(0.09).cgColor
-        photo.actions = ["contents": NSNull()]
-        layer?.addSublayer(photo)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    deinit { load?.cancel() }
-
-    func bind(_ source: String) {
-        load?.cancel()
-        image = nil
-        photo.contents = ImageStore.shared.cachedBitmap(source + "@400")
-        if photo.contents == nil {
-            load = Task { [weak self] in
-                do {
-                    let bitmap = try await ImageStore.shared.loadBitmap(source, width: 400)
-                    if !Task.isCancelled { self?.photo.contents = bitmap }
-                } catch {
-                    if !Task.isCancelled { self?.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil) }
-                }
-            }
-        }
+        guard let key = storage.attribute(Self.action, at: layout.characterIndexForGlyph(at: index),
+                                          effectiveRange: nil) as? Int else { return nil }
+        return actions[key].1
     }
 }

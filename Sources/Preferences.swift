@@ -61,6 +61,7 @@ struct ReplyPreferences: View {
 }
 
 struct ReplyBody: View {
+    let library: Library
     let entry: Comment
     var timeline: CommentTimeline?
     var limit = ReplyPreferences.defaultLineLimit
@@ -77,7 +78,7 @@ struct ReplyBody: View {
     // Text here would consume the mouse-down intended for opening that window.
     private var messageButton: some View {
         Button(action: open) {
-            CommentText(entry: entry, timeline: timeline,
+            CommentText(library: library, entry: entry, timeline: timeline,
                         probeLimit: limit > 0 && entry.text.contains(where: \.isNewline) ? limit : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

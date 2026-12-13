@@ -21,7 +21,10 @@ extension Comment {
             text: message,
             likes: row.int("like"), authorID: authorID(in: row, member: member), replies: row.int("rcount"),
             root: row.int("root"), parent: row.int("parent"), action: row.int("action"),
-            pictures: body.items("pictures").map { https($0.text("img_src")) },
+            pictures: body.items("pictures").compactMap { image in
+                guard let url = CatalogProduct.url(image.text("img_src")) else { return nil }
+                return Picture(url: url.absoluteString, width: image.int("img_width"), height: image.int("img_height"))
+            },
             mentions: body.items("members").map { $0.text("uname") }.filter { !$0.isEmpty },
             product: message.contains("https://gaoneng.bilibili.com/tetris")
                 || body.object("jump_url").values.contains { item in
@@ -29,56 +32,15 @@ extension Comment {
                     return extra.int("goods_cm_control") == 1 || extra["goods_item_id"] != nil
                         || extra["goods_prefetched_cache"] != nil
                 },
-            pieces: pieces(message, emotes: body.object("emote")), preview: preview, badges: MemberBadges(member),
+            pieces: pieces(message, body: body), preview: preview, badges: MemberBadges(member),
             byline: Byline(row, member: member, uploader: uploader), ownerID: uploader,
             pinned: row.object("reply_control")["is_up_top"] as? Bool == true || row.int("is_up_top") == 1)
     }
 
-    // Avoid extracting a valid-looking suffix from malformed times or URLs.
-    private static let timestamp = try! NSRegularExpression(
-        pattern: #"(?<![0-9A-Za-z_/.=&?])(?<![0-9][:：])(?:[0-9]{1,3}[:：][0-5][0-9]|[0-9]{1,3})[:：][0-5][0-9](?![0-9A-Za-z_]|[:：.][0-9])"#)
-
-    private static func pieces(_ message: String, emotes: Object) -> [Piece] {
-        let scanTimes = message.contains(":") || message.contains("：")
-        guard scanTimes || !emotes.isEmpty else { return [] }
-        var result = [Piece]()
-        func appendText(_ text: Substring) {
-            guard !text.isEmpty else { return }
-            let value = String(text)
-            var first = value.startIndex
-            if scanTimes {
-                for match in timestamp.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-                    guard let range = Range(match.range, in: value) else { continue }
-                    if first < range.lowerBound { result.append(.text(String(value[first..<range.lowerBound]))) }
-                    let label = value[range]
-                    let seconds = label.split { $0 == ":" || $0 == "：" }.reduce(0) { $0 * 60 + Int($1)! }
-                    result.append(.timestamp(String(label), seconds))
-                    first = range.upperBound
-                }
-            }
-            if first < value.endIndex { result.append(.text(String(value[first...]))) }
-        }
-        var start = message.startIndex
-        var opening: String.Index?
-        for i in message.indices where !emotes.isEmpty {
-            if message[i] == "[" { opening = i }
-            guard message[i] == "]", let first = opening else { continue }
-            opening = nil
-            let name = String(message[first...i])
-            guard let entry = emotes[name] as? Object else { continue }
-            let url = https(entry.text("url"))
-            guard let link = URL(string: url), link.scheme == "https", link.host != nil else { continue }
-            appendText(message[start..<first])
-            result.append(.sticker(name: name, url: url, large: entry.object("meta").int("size") == 2))
-            start = message.index(after: i)
-        }
-        appendText(message[start...])
-        if result.count == 1, case .text = result[0] { return [] }
-        return result
-    }
 }
 
 struct CommentText: View {
+    let library: Library
     let entry: Comment
     var timeline: CommentTimeline?
     var probeLimit: Int?
@@ -86,10 +48,10 @@ struct CommentText: View {
         if entry.pieces.isEmpty {
             Text(verbatim: entry.text).probeParagraphBreak(probeLimit)
         } else if let timeline, entry.pieces.contains(where: { if case .timestamp = $0 { true } else { false } }) {
-            TimedComment(player: timeline.player, aid: timeline.aid, pieces: entry.pieces, probeLimit: probeLimit)
+            TimedComment(library: library, player: timeline.player, aid: timeline.aid, pieces: entry.pieces, probeLimit: probeLimit)
                 .id(entry.pieces)
         } else {
-            StickerText(pieces: entry.pieces, probeLimit: probeLimit)
+            StickerText(library: library, pieces: entry.pieces, probeLimit: probeLimit)
                 .id(entry.pieces).accessibilityLabel(entry.text)
         }
     }
@@ -103,6 +65,7 @@ struct CommentTimeline {
 // Only rows with timestamps follow player changes. A comment window can
 // outlive its originating player or remain open after the queue advances.
 private struct TimedComment: View {
+    let library: Library
     @ObservedObject var player: Playback
     let aid: Int
     let pieces: [Comment.Piece]
@@ -113,7 +76,7 @@ private struct TimedComment: View {
         return player.clock.duration
     }
     var body: some View {
-        StickerText(pieces: pieces, probeLimit: probeLimit, duration: duration)
+        StickerText(library: library, pieces: pieces, probeLimit: probeLimit, duration: duration)
             .id(duration)
             .tint(.blue)
             .environment(\.openURL, OpenURLAction { url in
@@ -139,7 +102,9 @@ private extension Text {
 
 @MainActor private final class StickerLine: ObservableObject {
     @Published private(set) var line = Text("")
-    private let missing: Set<String>
+    private let pending: Set<String>
+    @Published private(set) var animated = false
+    weak var host: NSView?
     private let duration: Double
     private var images = [String: CGImage]()
     private var failed = Set<String>()
@@ -148,10 +113,12 @@ private extension Text {
         self.duration = duration
         var pending = Set<String>()
         for case let .sticker(_, url, _) in pieces {
-            if let bitmap = ImageStore.shared.cachedBitmap("\(url)@96") { images[url] = bitmap }
-            else { pending.insert(url) }
+            if let asset = ImageStore.shared.cachedAsset(url, width: 96, use: .sticker) {
+                images[url] = asset.poster
+                if asset.animation != nil { pending.insert(url) }
+            } else { pending.insert(url) }
         }
-        missing = pending
+        self.pending = pending
         line = Self.compose(pieces, images, failed, duration)
     }
 
@@ -160,6 +127,11 @@ private extension Text {
         pieces.reduce(Text("")) { result, piece in
             switch piece {
             case .text(let value): return Text("\(result)\(Text(verbatim: value))")
+            case .link(let link):
+                var value = AttributedString(link.label)
+                value.link = link.url
+                value.foregroundColor = .blue
+                return Text("\(result)\(Text(value))")
             case let .timestamp(label, seconds):
                 guard duration > 0, Double(seconds) <= duration else { return Text("\(result)\(Text(verbatim: label))") }
                 var link = AttributedString(label)
@@ -188,33 +160,68 @@ private extension Text {
     }
 
     func load(_ pieces: [Comment.Piece]) async {
-        guard !missing.isEmpty else { return }
-        await withTaskGroup(of: (String, CGImage?).self) { group in
-            for url in missing where images[url] == nil && !failed.contains(url) {
-                group.addTask {
-                    do { return (url, try await ImageStore.shared.loadBitmap(url, width: 96)) }
-                    catch { return (url, nil) }
+        guard !pending.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for url in pending where !failed.contains(url) {
+                group.addTask { @MainActor [self] in
+                    do {
+                        let asset = try await ImageStore.shared.loadAsset(url, width: 96, use: .sticker)
+                        guard !Task.isCancelled else { return }
+                        if images[url] !== asset.poster {
+                            images[url] = asset.poster
+                            line = Self.compose(pieces, images, failed, duration)
+                        }
+                        guard let file = asset.animation else { return }
+                        if !animated { animated = true }
+                        await file.play(visible: { host?.canAnimateImage == true }) { frame in
+                            images[url] = frame
+                            line = Self.compose(pieces, images, failed, duration)
+                        }
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        failed.insert(url)
+                        line = Self.compose(pieces, images, failed, duration)
+                    }
                 }
-            }
-            for await (url, bitmap) in group {
-                if Task.isCancelled { return }
-                if let bitmap { images[url] = bitmap } else { failed.insert(url) }
-                line = Self.compose(pieces, images, failed, duration)
             }
         }
     }
 }
 
+// Only animated stickers need a view to check clipping and window visibility.
+private struct StickerVisibility: NSViewRepresentable {
+    let model: StickerLine
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        model.host = view
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) { model.host = view }
+}
+
 private struct StickerText: View {
+    let library: Library
+    @Environment(\.openURL) private var open
     let pieces: [Comment.Piece]
     let probeLimit: Int?
     @StateObject private var model: StickerLine
-    init(pieces: [Comment.Piece], probeLimit: Int?, duration: Double = 0) {
+    init(library: Library, pieces: [Comment.Piece], probeLimit: Int?, duration: Double = 0) {
+        self.library = library
         self.pieces = pieces
         self.probeLimit = probeLimit
         _model = StateObject(wrappedValue: StickerLine(pieces, duration: duration))
     }
     var body: some View {
-        model.line.probeParagraphBreak(probeLimit).task { await model.load(pieces) }
+        model.line.probeParagraphBreak(probeLimit)
+            .environment(\.openURL, OpenURLAction { url in
+                if url.scheme == "piliplus-time" { open(url); return .handled }
+                for case .link(let link) in pieces where link.url == url {
+                    link.follow(in: library)
+                    return .handled
+                }
+                return .discarded
+            })
+            .background { if model.animated { StickerVisibility(model: model).allowsHitTesting(false) } }
+            .task { await model.load(pieces) }
     }
 }

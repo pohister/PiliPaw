@@ -24,7 +24,7 @@ private struct PointerFixture: View {
                 let entry = Comment(id: 20, author: "评论用户", avatar: "", vip: false, text: "评论正文", likes: 0, authorID: 13)
                 VStack(alignment: .leading, spacing: 8) {
                     CommentAuthor(library: library, entry: entry, original: false)
-                    ReplyBody(entry: entry) { library.show(.replies(7, entry)) }
+                    ReplyBody(library: library, entry: entry) { library.show(.replies(7, entry)) }
                 }.frame(width: 140)
             }
         }.padding(16).frame(width: 520, height: 256, alignment: .topLeading)

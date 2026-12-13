@@ -26,6 +26,7 @@ enum Route {
     case reviews(Video)
     case repliesFor(Int, Int, String)
     case dynamicDetail(String)
+    case topic(SocialTarget)
     case socialCenter, liveTools, myReplies, privacy, devices, sponsors, playbackRoutes
     case shelves(Int?)
     case reorder(Int?)
@@ -54,6 +55,7 @@ enum Route {
         case .catalog(let kind), .catalogLink(let kind, _): kind.rawValue
         case .reviews: "影视点评"
         case .dynamicDetail: "动态详情"
+        case .topic(let topic): "#" + topic.name + "#"
         case .repliesFor(_, _, let title): title
         case .socialCenter: "社区管理"
         case .liveTools: "直播互动"
@@ -145,7 +147,7 @@ struct WorkPanel: View {
         case .bullet: (550, 320)
         case .folder: (500, 365)
         case .favorite: (480, 500)
-        case .share, .article, .catalog, .catalogLink, .reviews, .dynamicDetail, .socialCenter: (875, 645)
+        case .share, .article, .catalog, .catalogLink, .reviews, .dynamicDetail, .topic, .socialCenter: (875, 645)
         case .liveTools, .sponsors, .myReplies, .repliesFor, .replies: (735, 555)
         case .localData: (680,630)
         case .web: (1050, 700)
@@ -272,6 +274,7 @@ struct WorkPanel: View {
         case .catalogLink(let kind, let input): CatalogView(library: library, kind: kind, initial: input)
         case .reviews(let video): ReviewsView(library: library, video: video)
         case .dynamicDetail(let id): DynamicView(library: library, mid: nil, initialID: id)
+        case .topic(let topic): DynamicView(library: library, mid: nil, initialTopic: topic)
         case .socialCenter: SocialCenter(library: library)
         case .liveTools: LiveTools(library: library, player: player)
         case .repliesFor(let type, let oid, _):

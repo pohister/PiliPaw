@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor struct PlainComment {
     let actions: ReplyActions
     let player: Playback
+    let display: CommentDisplay
     let highlights: [Comment]
     let limit: Int
     let expanded: Bool
@@ -12,16 +13,15 @@ import SwiftUI
     // Measure with the actual wrapping cell including paragraph breaks.
     final class TextButton: ReplyButton {
         var runs: CommentRuns?
-        var seek: ((Int) -> Void)?
         override var isFlipped: Bool { true }
         override func draw(_ dirtyRect: NSRect) {
             if let runs { runs.draw() }
             else { super.draw(dirtyRect) }
         }
         override func mouseUp(with event: NSEvent) {
-            if isEnabled, let seconds = runs?.time(at: convert(event.locationInWindow, from: nil)) {
+            if isEnabled, let perform = runs?.action(at: convert(event.locationInWindow, from: nil)) {
                 alphaValue = 1
-                seek?(seconds)
+                perform()
             } else {
                 super.mouseUp(with: event)
             }
@@ -58,7 +58,7 @@ import SwiftUI
         private var footer: PlainReplyPreview?
         private var row: PlainComment?
         private var duration: Double = 0
-        private var pictures = [CommentPhoto]()
+        private var album: CommentAlbum?
         override var isFlipped: Bool { true }
 
         override init(frame: NSRect) {
@@ -85,11 +85,10 @@ import SwiftUI
             let entry = row.actions.entry
             if sender === message { row.open(entry) }
             else if sender === disclosure { row.toggle() }
-            else if sender is CommentPhoto { PhotoGallery.open(entry.pictures, at: sender.tag, in: window) }
         }
 
         func matches(_ entry: Comment) -> Bool {
-            (footer != nil) == (entry.replyLinkTitle() != nil) && pictures.count == entry.pictures.count
+            (footer != nil) == (entry.replyLinkTitle() != nil) && (album == nil) == entry.pictures.isEmpty
         }
 
         func update(_ next: PlainComment, size: Size, enabled: Bool) {
@@ -105,7 +104,6 @@ import SwiftUI
                 message.label.isHidden = !entry.pieces.isEmpty
                 if entry.pieces.isEmpty {
                     message.runs = nil
-                    message.seek = nil
                     message.setAccessibilityCustomActions([])
                     message.label.stringValue = entry.text
                 } else {
@@ -115,31 +113,19 @@ import SwiftUI
                               Double(seconds) <= player.clock.duration else { return }
                         player.seek(Double(seconds))
                     }
-                    message.seek = seek
-                    message.runs = CommentRuns(entry.pieces, duration: duration, button: message, seek: seek)
+                    message.runs = CommentRuns(entry.pieces, duration: duration, button: message, library: next.actions.library, seek: seek)
                 }
                 message.setAccessibilityLabel(entry.text)
                 message.needsDisplay = true
             }
-            if old?.pictures != entry.pictures {
-                while pictures.count > entry.pictures.count { pictures.removeLast().removeFromSuperview() }
-                for (index, source) in entry.pictures.enumerated() {
-                    let picture: CommentPhoto
-                    if index < pictures.count { picture = pictures[index] }
-                    else {
-                        picture = CommentPhoto()
-                        pictures.append(picture)
-                        addSubview(picture)
-                    }
-                    picture.target = self
-                    picture.action = #selector(activate(_:))
-                    picture.tag = index
-                    picture.bind(source)
-                    picture.setAccessibilityLabel("查看第 \(index + 1) 张图片，共 \(entry.pictures.count) 张")
-                    picture.isEnabled = enabled
-                }
+            if !entry.pictures.isEmpty {
+                let pictures = album ?? CommentAlbum()
+                if album == nil { addSubview(pictures); album = pictures }
+                pictures.bind(entry.pictures, display: next.display, enabled: enabled)
+            } else if let album {
+                album.removeFromSuperview()
+                self.album = nil
             }
-            for picture in pictures { picture.isEnabled = enabled }
             row = next
             message.isEnabled = enabled
             disclosure.isEnabled = enabled
@@ -177,11 +163,10 @@ import SwiftUI
                 h = result.height
                 overflow = expanded || result.overflow
             }
-            let columns = max(1, Int((w + 8) / 104))
-            let photos = entry.pictures.isEmpty ? 0 : CGFloat((entry.pictures.count - 1) / columns) * 104 + 103
+            let photos = entry.pictures.isEmpty ? 0 : CommentPictureLayout(entry.pictures, width: w).height + 7
             let preview = entry.replyLinkTitle() == nil ? nil : PlainReplyPreview.measure(w, highlights: highlights)
             return Size(name: entry.byline.hasDetails ? 37 : CommentHeader.nameHeight, text: h,
-                        overflow: overflow, columns: columns, photos: photos,
+                        overflow: overflow, photos: photos,
                         actions: max(17, ceil(ReplyActions.Bar.font.pointSize * 1.6)), preview: preview)
         }
         private var size: Size?
@@ -206,10 +191,7 @@ import SwiftUI
                 let width = min(w, ceil(disclosure.attributedTitle.size().width) + 10)
                 disclosure.frame = .init(x: left - 5, y: message.frame.maxY + 2, width: width, height: 17)
             }
-            for (i, picture) in pictures.enumerated() {
-                picture.frame = .init(x: left + CGFloat(i % size.columns) * 104,
-                                      y: size.afterText + 7 + CGFloat(i / size.columns) * 104, width: 96, height: 96)
-            }
+            album?.frame = .init(x: left, y: size.afterText + 7, width: w, height: size.photos - 7)
             bar.frame = .init(x: left, y: size.afterText + size.photos + 13, width: w, height: size.actions)
             if let footer { footer.frame = .init(x: left, y: bar.frame.maxY + 7, width: w, height: size.footer - 7) }
             separator.frame = .init(x: 0, y: bounds.height - 15, width: bounds.width, height: 1)
@@ -219,7 +201,6 @@ import SwiftUI
     struct Size {
         let name, text: CGFloat
         let overflow: Bool
-        let columns: Int
         let photos, actions: CGFloat
         let preview: PlainReplyPreview.Metrics?
         var footer: CGFloat { preview.map { $0.height + 7 } ?? 0 }

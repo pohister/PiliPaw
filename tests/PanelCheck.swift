@@ -103,20 +103,21 @@ private struct BindingFixture: View {
         state.shown = true
         try await wait("未挂载关闭保护") { ReadingPanel.openWindows.last?.blockedClose != nil }
         let parent = ReadingPanel.openWindows.last!
-        func tapCommand(_ target: NSWindow) {
-            for flags: NSEvent.ModifierFlags in [.command, []] {
-                NSApp.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!)
-            }
+        func modifier(_ window: NSWindow, _ down: Bool) {
+            NSApp.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!)
         }
-        tapCommand(main)
-        tapCommand(parent)
+        modifier(main, true); modifier(main, false)
+        modifier(parent, true)
+        try await Task.sleep(for: .milliseconds(360))
         try check(!parent.shortcutGuide.visible, "跨窗口组合了两次 ⌘")
-        tapCommand(parent)
-        try check(parent.shortcutGuide.visible && !library.presentation.shortcutGuide.visible, "子窗口无法独立唤起指引")
-        escape(parent)
-        try check(parent.isVisible && !parent.shortcutGuide.visible && state.attempts == 0, "Esc 关闭了指引下方的窗口")
+        modifier(parent, false)
+        modifier(parent, true); modifier(parent, false); modifier(parent, true)
+        try await wait("子窗口无法独立唤起指引") { parent.shortcutGuide.visible }
+        try check(!library.presentation.shortcutGuide.visible, "子窗口指引影响了主窗口")
+        modifier(parent, false)
+        try check(parent.isVisible && !parent.shortcutGuide.visible && state.attempts == 0, "松开 ⌘ 关闭了指引下方的窗口")
         escape(parent)
         try check(parent.isVisible && state.attempts == 1, "Esc 绕过关闭保护")
         let config = URLSessionConfiguration.ephemeral
@@ -337,6 +338,10 @@ private struct BindingFixture: View {
     }
 
     static func run() async throws {
+        if CommandLine.arguments.contains("--comment-media") {
+            try await commentMedia()
+            return
+        }
         let photos = CommandLine.arguments.contains("--gallery-memory")
         if photos || CommandLine.arguments.contains("--comment-time") {
             let width = photos ? 3072 : 64, height = photos ? 2048 : 64
@@ -970,7 +975,9 @@ extension PanelCheck {
             .sticker(name: "[笑]", url: "https://example.org/smile", large: false),
             .timestamp("1：02：03", 3723), .text(" "), .timestamp("123:45", 7425)], "时间戳与表情分词错误")
         let invalid = "1:99 60:74:04 16:9 2:52:09:13 https://example.org/3:15 BV123:45"
-        try check(Comment.parse(["content": ["message": invalid]]).pieces.isEmpty, "错误识别时间戳")
+        try check(!Comment.parse(["content": ["message": invalid]]).pieces.contains {
+            if case .timestamp = $0 { return true }; return false
+        }, "错误识别时间戳")
         print("PASS mixed timestamps and stickers, malformed times and URL boundaries")
 
         let manager = library.presentation
@@ -1019,19 +1026,21 @@ extension PanelCheck {
         var mixed = Comment.parse(["rpid": 11, "like": 26, "member": ["uname": "FF7_REMAKE",
             "official_verify": ["type": 0], "level_info": ["current_level": 6]], "content": [
             "message": "0:24 &#34;#FF7R系列# &#34;[笑]", "emote": ["[笑]": ["url": sticker]]]])
-        try check(mixed.pieces == [.timestamp("0:24", 24), .text(" \"#FF7R系列# \""),
+        try check(mixed.pieces == [.timestamp("0:24", 24), .text(" \""), .link(Comment.Link.topic("#FF7R系列#", body: [:])!), .text(" \""),
                                    .sticker(name: "[笑]", url: sticker, large: false)], "带引号的时间戳与表情分词异常")
-        mixed.pictures = ["https://fixture.invalid/2.png", "https://fixture.invalid/3.png"]
+        mixed.pictures = [.init(url: "https://fixture.invalid/2.png"), .init(url: "https://fixture.invalid/3.png")]
         let long = Comment.parse(["rpid": 36, "member": ["uname": "折叠检查"], "content": [
             "message": String(repeating: "大图[笑]1234 演示文字1234", count: 36),
             "emote": ["[笑]": ["url": sticker, "meta": ["size": 2]]]]])
         player.comments = [mixed, long]
+        let v = panel.contentView!
+        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
         try await wait("未加载表情或图片") {
-            ImageStore.shared.cachedBitmap(sticker + "@96") != nil &&
-                mixed.pictures.allSatisfy { ImageStore.shared.cachedBitmap($0 + "@400") != nil }
+            let photos = all(v).compactMap { $0 as? CommentPhoto }
+            return ImageStore.shared.cachedAsset(sticker, width: 96, use: .sticker) != nil &&
+                photos.count == mixed.pictures.count && photos.allSatisfy { $0.displayedBitmap != nil }
         }
         try await Task.sleep(for: .milliseconds(140))
-        let v = panel.contentView!
         func capture(_ name: String) throws {
             guard let dir = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] else { return }
             let rect = NSRect(x: 718, y: 0, width: 342, height: 700)
@@ -1051,7 +1060,6 @@ extension PanelCheck {
         }
         gallery.close()
         print("PASS image click opens new gallery")
-        func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
         guard let show = all(v).compactMap({ $0 as? NSButton }).first(where: { $0.title == "显示更多" && !$0.isHidden }) else {
             throw ClientError("折叠控件缺失")
         }

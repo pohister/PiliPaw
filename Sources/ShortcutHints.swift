@@ -1,49 +1,54 @@
 import SwiftUI
 
-// Each window tracks two complete, unmodified taps. A shortcut like ⌘F
-// cancels a tap before the Command key goes up.
+// Observe the modifier without claiming key events. A short tap followed by
+// a held Command shows the guide until release, including during shortcuts.
 @MainActor final class ShortcutGuide: ObservableObject {
     @Published private(set) var visible = false
-    private var down: TimeInterval?
-    private var firstTap: TimeInterval?
+    private var pressed: TimeInterval?
+    private var tapped: TimeInterval?
+    private var hold: Task<Void, Never>?
 
     func reset() {
-        down = nil
-        firstTap = nil
+        pressed = nil
+        tapped = nil
+        hold?.cancel()
+        hold = nil
         if visible { visible = false }
     }
 
-    func handle(_ event: NSEvent) -> Bool {
-        if event.type == .keyUp { return false }
-        guard event.type == .flagsChanged else {
-            guard down != nil || firstTap != nil || visible else { return false }
-            let dismissOnly = visible && event.isBackKey
-            reset()
-            return dismissOnly
-        }
+    func handle(_ event: NSEvent) {
+        if event.type == .keyUp { return }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control, .function])
-        let time = event.timestamp
-        if event.keyCode == 54 || event.keyCode == 55 {
-            if flags == .command, down == nil {
-                down = time
-                return false
-            }
-            if flags.isEmpty, let start = down, time - start < 0.3 {
-                down = nil
-                if let last = firstTap, start - last <= NSEvent.doubleClickInterval {
-                    firstTap = nil
-                    if UserDefaults.standard.object(forKey: "showCommandHints") as? Bool != false {
-                        visible.toggle()
-                    }
-                } else {
-                    firstTap = time
-                }
-                return false
-            }
+        if visible {
+            if !flags.contains(.command) { reset() }
+            return
         }
-        down = nil
-        firstTap = nil
-        return false
+        guard event.type == .flagsChanged, event.keyCode == 54 || event.keyCode == 55 else {
+            if pressed != nil || tapped != nil || hold != nil { reset() }
+            return
+        }
+        let time = event.timestamp
+        if flags == .command, pressed == nil, hold == nil {
+            if let last = tapped, time - last <= NSEvent.doubleClickInterval {
+                tapped = nil
+                hold = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(300)) }
+                    catch is CancellationError { return }
+                    catch { assertionFailure(error.localizedDescription); return }
+                    guard !Task.isCancelled,
+                          UserDefaults.standard.object(forKey: "showCommandHints") as? Bool != false else { return }
+                    self?.visible = true
+                }
+            } else {
+                tapped = nil
+                pressed = time
+            }
+        } else if flags.isEmpty, let start = pressed, time - start < 0.3 {
+            pressed = nil
+            tapped = time
+        } else {
+            reset()
+        }
     }
 }
 

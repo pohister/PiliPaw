@@ -5,14 +5,20 @@ import SwiftUI
 struct CommentColumn: NSViewRepresentable {
     let library: Library
     let player: Playback
-    let entries: [Comment]
+    var entries: [Comment]
     let limit: Int
-    let highlights: [[Comment]]
+    var highlights: [[Comment]]
+    @StateObject private var display = CommentDisplay()
     private var unfolded = State(initialValue: Set<Int>())
 
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ view: Surface, context: Context) {
-        view.update(self, expanded: unfolded.wrappedValue, enabled: context.environment.isEnabled)
+        var rendered = self
+        if display.hasUpdates {
+            rendered.entries = entries.map(display.display)
+            rendered.highlights = highlights.map { $0.map(display.display) }
+        }
+        view.update(rendered, expanded: unfolded.wrappedValue, enabled: context.environment.isEnabled, display: display)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Surface, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 37 else { return nil }
@@ -21,6 +27,7 @@ struct CommentColumn: NSViewRepresentable {
 
     final class Surface: NSView {
         private var column: CommentColumn?
+        private var display: CommentDisplay?
         private var expanded = Set<Int>()
         private var enabled = true
         private let label = PlainComment.TextButton().label
@@ -56,7 +63,8 @@ struct CommentColumn: NSViewRepresentable {
             needsLayout = true
         }
 
-        func update(_ next: CommentColumn, expanded: Set<Int>, enabled: Bool) {
+        func update(_ next: CommentColumn, expanded: Set<Int>, enabled: Bool, display: CommentDisplay) {
+            self.display = display
             #if SCROLL_CHECK
                 let start = CACurrentMediaTime()
                 defer { ScrollTrace.event("column", start) }
@@ -134,7 +142,7 @@ struct CommentColumn: NSViewRepresentable {
         }
 
         @objc private func scrolled() {
-            guard let column, let clip, measuredWidth == bounds.width, sizes.count == column.entries.count else { return }
+            guard let column, let display, let clip, measuredWidth == bounds.width, sizes.count == column.entries.count else { return }
             // The sidebar can be pre-mounted just outside its horizontal clip.
             // Its local viewport still defines the rows needed for a swipe.
             let rect = convert(clip.bounds, from: clip).insetBy(dx: 0, dy: -220)
@@ -161,12 +169,14 @@ struct CommentColumn: NSViewRepresentable {
                 } else {
                     row = PlainComment.Row()
                 }
+                display.prepare(entry)
+                for reply in column.highlights[i] { display.prepare(reply) }
                 let id = entry.id
                 let player = column.player, library = column.library
                 let binding = column.unfolded.projectedValue
                 let aid = player.aid
                 let model = PlainComment(actions: PlainComment.actions(library: library, player: player, entry: entry),
-                    player: player, highlights: column.highlights[i], limit: column.limit, expanded: expanded.contains(id),
+                    player: player, display: display, highlights: column.highlights[i], limit: column.limit, expanded: expanded.contains(id),
                     toggle: { binding.wrappedValue.formSymmetricDifference([id]) },
                     open: { library.show(.replies(aid, $0), player: player) })
                 row.update(model, size: sizes[i], enabled: enabled)

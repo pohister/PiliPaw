@@ -439,8 +439,23 @@ struct Comment: Identifiable, Equatable {
             return stamp.isEmpty ? location : stamp + " • " + location
         }
     }
+    struct Picture: Equatable {
+        let url: String
+        var width = 0
+        var height = 0
+        var hasSize: Bool { width > 1 && height > 1 }
+        var long: Bool { width > 100 && Double(height) / Double(width) > 2.6 }
+    }
+    struct Link: Hashable {
+        var label: String
+        var url: URL
+        // An empty ID denotes a topic whose name still needs resolving.
+        var topicID: String?
+        var needsTitle = false
+    }
     enum Piece: Hashable {
         case text(String)
+        case link(Link)
         case timestamp(String, Int)
         case sticker(name: String, url: String, large: Bool)
     }
@@ -456,7 +471,7 @@ struct Comment: Identifiable, Equatable {
     var parent = 0
     var threadRoot: Int { root > 0 ? root : id }
     var action = 0
-    var pictures = [String]()
+    var pictures = [Picture]()
     var mentions = [String]()
     var product = false
     var pieces = [Piece]()

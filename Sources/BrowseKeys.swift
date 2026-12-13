@@ -153,8 +153,8 @@ struct InputPreferences: View {
                 Slider(value: $sensitivity, in: 0.5...2, step: 0.1) { Text("手势灵敏度") }
                 Text(sensitivity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }.disabled(!enabled)
-            Toggle("连按两下 ⌘ 显示窗口快捷键", isOn: $hints)
-            Text("再次连按两下或按 Esc 收起。按住 ⌘ 仍可查看侧栏数字键。").font(.caption).foregroundStyle(.secondary)
+            Toggle("连按两下 ⌘，第二下按住显示窗口快捷键", isOn: $hints)
+            Text("按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍显示侧栏数字键。").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("自定义浏览快捷键") {
                 Text("点击按键后输入新组合，Esc 取消。播放器沿用原版键位。").font(.caption)
                 ForEach(BrowseKey.allCases) { key in

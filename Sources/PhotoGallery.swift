@@ -29,9 +29,10 @@ struct PhotoGrid: View {
 @MainActor final class PhotoGallery: ObservableObject {
     let sources: [String]
     @Published private(set) var index: Int
-    @Published private(set) var images = [Int: CGImage]()
+    @Published private(set) var images = [Int: ImageAsset]()
     @Published private(set) var error: String?
-    var image: CGImage? { images[index] }
+    var asset: ImageAsset? { images[index] }
+    var image: CGImage? { asset?.poster }
 
     init(_ sources: [String], at index: Int) {
         self.sources = sources
@@ -61,7 +62,7 @@ struct PhotoGrid: View {
         error = nil
         if image == nil {
             do {
-                let result = try await ImageStore.shared.loadBitmap(sources[requested], width: nil)
+                let result = try await ImageStore.shared.loadAsset(sources[requested], width: nil)
                 guard !Task.isCancelled, index == requested else { return }
                 images[requested] = result
             } catch {
@@ -78,7 +79,7 @@ struct PhotoGrid: View {
     private func prepare(_ target: Int) async {
         guard sources.indices.contains(target), images[target] == nil else { return }
         do {
-            let result = try await ImageStore.shared.loadBitmap(sources[target], width: nil)
+            let result = try await ImageStore.shared.loadAsset(sources[target], width: nil)
             if !Task.isCancelled && abs(index - target) <= 1 { images[target] = result }
         } catch {
             // Only the selected photo can show an error in the viewer.
@@ -128,6 +129,12 @@ final class PhotoCanvas: NSView {
     private let model: PhotoGallery
     private let strip = CALayer()
     private let photo = CALayer()
+    private var displayed: ImageAsset?
+    private var playback: Task<Void, Never>?
+    deinit { playback?.cancel() }
+    #if CONTRACT_CHECK
+        var displayedBitmap: CGImage? { photo.contents.map { $0 as! CGImage } }
+    #endif
     private let neighbor = CALayer()
     private var zoom: CGFloat = 1
     private var offset = CGPoint.zero
@@ -180,7 +187,21 @@ final class PhotoCanvas: NSView {
         defer { CATransaction.commit() }
         strip.bounds = bounds
         strip.position = CGPoint(x: slide, y: 0)
-        if (photo.contents as AnyObject?) !== model.image { photo.contents = model.image }
+        if displayed !== model.asset {
+            playback?.cancel()
+            displayed = model.asset
+            photo.contents = model.image
+            if let file = displayed?.animation {
+                playback = Task { [weak self] in
+                    await file.play(visible: { self?.canAnimateImage == true }) { image in
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self?.photo.contents = image
+                        CATransaction.commit()
+                    }
+                }
+            }
+        }
         if let image = model.image {
             let size = fitted(image, zoom: zoom)
             let limit = panLimit
@@ -192,7 +213,7 @@ final class PhotoCanvas: NSView {
         }
         if slide != 0 {
             let step = slide < 0 ? 1 : -1
-            let image = model.images[model.index + step]
+            let image = model.images[model.index + step]?.poster
             if (neighbor.contents as AnyObject?) !== image { neighbor.contents = image }
             if let image {
                 let size = fitted(image)
@@ -247,17 +268,27 @@ final class PhotoCanvas: NSView {
         case .copyImage:
             guard let image = model.image else { NSSound.beep(); return true }
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
+            if let file = model.asset?.animation {
+                NSPasteboard.general.setData(file.data, forType: NSPasteboard.PasteboardType(file.type.identifier))
+            } else {
+                NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
+            }
         case .saveImage:
             guard let image = model.image, let window else { NSSound.beep(); return true }
             let dialog = NSSavePanel()
-            dialog.allowedContentTypes = [.png]
-            dialog.nameFieldStringValue = "PiliPlus-\(model.index + 1).png"
+            let file = model.asset?.animation
+            let type = file?.type ?? .png
+            dialog.allowedContentTypes = [type]
+            dialog.nameFieldStringValue = "PiliPlus-\(model.index + 1)." + (type.preferredFilenameExtension ?? "png")
             dialog.beginSheetModal(for: window) { result in
                 guard result == .OK, let destination = dialog.url else { return }
                 Task {
                     do {
                         try await Task.detached(priority: .userInitiated) {
+                            if let file {
+                                try file.data.write(to: destination, options: .atomic)
+                                return
+                            }
                             guard let writer = CGImageDestinationCreateWithURL(destination as CFURL,
                                     UTType.png.identifier as CFString, 1, nil) else { throw ClientError("无法创建图片文件") }
                             CGImageDestinationAddImage(writer, image, nil)

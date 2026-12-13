@@ -60,7 +60,7 @@ import SwiftUI
                 library.show(.author(reply.authorID))
             }
             row.body.bind(Self.message(reply), font: Self.font, color: .labelColor) { open(reply) }
-            row.body.bindRuns(reply.pieces, player: player, duration: duration)
+            row.body.bindRuns(reply.pieces, library: library, player: player, duration: duration)
         }
         thread.bind(title + " ›", font: Self.font, color: Self.accent) { open(entry) }
         needsLayout = true
@@ -161,7 +161,7 @@ import SwiftUI
             needsDisplay = true
         }
         var hasRuns: Bool { runs != nil }
-        func bindRuns(_ pieces: [Comment.Piece], player: Playback?, duration: Double) {
+        func bindRuns(_ pieces: [Comment.Piece], library: Library, player: Playback?, duration: Double) {
             if pieces.isEmpty && self.pieces.isEmpty { return }
             guard pieces != self.pieces || self.duration != duration || self.player !== player || aid != player?.aid else { return }
             self.pieces = pieces
@@ -173,7 +173,7 @@ import SwiftUI
                 runs = nil
                 setAccessibilityCustomActions([])
             } else {
-                runs = CommentRuns(pieces, duration: duration, button: self, font: PlainReplyPreview.font) { [weak self] in
+                runs = CommentRuns(pieces, duration: duration, button: self, library: library, font: PlainReplyPreview.font) { [weak self] in
                     self?.seek($0)
                 }
             }
@@ -184,9 +184,9 @@ import SwiftUI
             player.seek(Double(seconds))
         }
         override func mouseUp(with event: NSEvent) {
-            if isEnabled, let seconds = runs?.time(at: convert(event.locationInWindow, from: nil)) {
+            if isEnabled, let perform = runs?.action(at: convert(event.locationInWindow, from: nil)) {
                 alphaValue = 1
-                seek(seconds)
+                perform()
             } else {
                 super.mouseUp(with: event)
             }

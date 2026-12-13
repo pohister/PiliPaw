@@ -73,7 +73,7 @@ final class FixtureWheel: NSEvent {
                         authorID: offset + 500, root: i, parent: i)
             }
         }
-        if mixed && i.isMultiple(of: 9) { row.pictures = ["https://fixture.invalid/comment-\(i).jpg"] }
+        if mixed && i.isMultiple(of: 9) { row.pictures = [.init(url: "https://fixture.invalid/comment-\(i).jpg", width: 480, height: 320)] }
         if mixed && i.isMultiple(of: 5) {
             row.pieces = [.text(row.text), .timestamp("01:55", 115),
                           .sticker(name: "[测试]", url: "https://fixture.invalid/sticker.jpg", large: false)]

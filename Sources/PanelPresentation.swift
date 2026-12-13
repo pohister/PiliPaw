@@ -105,7 +105,7 @@ struct WorkspacePresenter: NSViewRepresentable {
         ]) { [weak anchor] event in
             guard let window = anchor?.window, (event.window ?? NSApp.keyWindow) === window,
                   window.attachedSheet == nil, let library = anchor?.library else { return event }
-            if library.presentation.shortcutGuide.handle(event) { return nil }
+            library.presentation.shortcutGuide.handle(event)
             if event.type == .flagsChanged { library.presentation.commandHeld.send(event.modifierFlags.contains(.command)) }
             guard event.type == .keyDown else { return event }
             if window.browse(event, library: library) { return nil }
@@ -143,6 +143,7 @@ extension Route {
         case .comment: "compose"
         case .replies: "thread"
         case .dynamicDetail: "dynamic"
+        case .topic: "topic"
         case .repliesFor: "comments"
         case .chat: "chat"
         case .web: "web"
@@ -240,7 +241,7 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
             .keyDown, .keyUp, .flagsChanged, .scrollWheel, .leftMouseDown, .rightMouseDown, .otherMouseDown
         ]) { [weak self] event in
             guard let self, (event.window ?? NSApp.keyWindow) === self, self.attachedSheet == nil else { return event }
-            if self.shortcutGuide.handle(event) { return nil }
+            self.shortcutGuide.handle(event)
             if event.type == .scrollWheel {
                 if self.playbackHost == nil, !self.isGallery, self.edgeReturn.finished(event) {
                     DispatchQueue.main.async { [weak self] in self?.requestBack() }

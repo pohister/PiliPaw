@@ -96,7 +96,7 @@ enum PostLinks {
         return result
     }
 
-    private static func tag(_ raw: ArticleRun, topic: Object, rich: Object) -> ArticleRun {
+    static func tag(_ raw: ArticleRun, topic: Object, rich: Object) -> ArticleRun {
         var run = raw
         let name = run.value.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespaces))
         guard !name.isEmpty else { return run }
@@ -226,7 +226,7 @@ final class ShortPostLink: NSObject, URLSessionTaskDelegate {
     }
 }
 
-@MainActor private final class PostLinkTitles: ObservableObject {
+@MainActor final class PostLinkTitles: ObservableObject {
     @Published private var enriched: (source: ArticleLine, line: ArticleLine)?
     func rendering(_ source: ArticleLine) -> ArticleLine {
         guard let enriched, enriched.source == source else { return source }
@@ -240,26 +240,30 @@ final class ShortPostLink: NSObject, URLSessionTaskDelegate {
         shortLinks[url] = request
         return try await request.value
     }
+    func resolve(_ input: ArticleRun, using api: BiliService) async throws -> ArticleRun {
+        var run = input
+        if let url = run.link, url.host == "b23.tv", PostLinks.video(url) == nil {
+            run.link = try await destination(url)
+            try Task.checkCancellation()
+            run = PostLinks.labeled(run)
+        }
+        if run.needsVideoTitle, let url = run.link, let video = PostLinks.video(url) {
+            let detail = try await video.season ? api.seriesDetail(video) : api.detail(video.id)
+            run.value = "▶ " + detail.video.title
+            run.needsVideoTitle = false
+        }
+        return run
+    }
+
     func resolve(_ source: ArticleLine) async {
         if enriched?.source == source, error == nil { return }
         if error != nil { error = nil }
         var result = source
         for i in source.runs.indices {
-            var run = source.runs[i]
-            guard let url = run.link else { continue }
+            let run = source.runs[i]
+            guard run.link != nil else { continue }
             do {
-                if url.host == "b23.tv", PostLinks.video(url) == nil {
-                    run.link = try await destination(url)
-                    try Task.checkCancellation()
-                    run = PostLinks.labeled(run)
-                    result.runs[i] = run
-                }
-                if run.needsVideoTitle, let url = run.link, let video = PostLinks.video(url) {
-                    let api = BiliService.shared
-                    let detail = try await video.season ? api.seriesDetail(video) : api.detail(video.id)
-                    run.value = "▶ " + detail.video.title
-                    result.runs[i] = run
-                }
+                result.runs[i] = try await resolve(run, using: .shared)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription

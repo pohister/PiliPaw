@@ -97,6 +97,7 @@ private final class OfflineNavigation: URLProtocol {
         try await Task.sleep(for: .milliseconds(80))
         command(false)
         try await snapshot("short-press")
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
         command(true)
         try await Task.sleep(for: .milliseconds(380))
         try await snapshot("shortcuts")
@@ -110,23 +111,41 @@ private final class OfflineNavigation: URLProtocol {
                 context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: repeated, keyCode: code)!)
         }
         window.makeFirstResponder(nil)
-        command(true); command(false)
-        guard !guide.visible else { fail("单按 ⌘ 弹出了窗口指引") }
-        command(true); command(false)
-        guard guide.visible else { fail("双按 ⌘ 未弹出窗口指引") }
-        try await snapshot("guide")
-        send("\u{1b}", 53, flags: [])
-        guard !guide.visible && library.filter == "音乐" else { fail("Esc 未单独收起指引") }
-        for expected in [true, false] {
-            for _ in 0..<2 { command(true, code: 54); command(false, code: 54) }
-            guard guide.visible == expected else { fail("右 ⌘ 无法切换指引") }
+        library.filter = "" // Exiting a nonempty filter reloads the offline fixture.
+        for code: UInt16 in [55, 54] {
+            command(true, code: code); command(false, code: code)
+            guard !guide.visible else { fail("单按 ⌘ 弹出了窗口指引") }
+            command(true, code: code); command(false, code: code)
+            try await Task.sleep(for: .milliseconds(340))
+            guard !guide.visible else { fail("快速双按 ⌘ 后弹出了窗口指引") }
+            command(true, code: code); command(false, code: code)
+            command(true, code: code)
+            try await Task.sleep(for: .milliseconds(100))
+            guard !guide.visible else { fail("第二下未达到长按时间就显示指引") }
+            try await Task.sleep(for: .milliseconds(265))
+            guard guide.visible else { fail("第二下长按 ⌘ 未弹出窗口指引") }
+            if code == 55 { try await snapshot("guide") }
+            send("=", 24)
+            guard library.columns == 2 && guide.visible else { fail("⌘+ · \(code) 指引 \(guide.visible)，卡片 \(library.columns)，数据 \(library.items.count)，编辑 \(window.editingText)") }
+            send("0", 29)
+            guard library.columns == 0 && guide.visible else { fail("指引拦截了连续的 ⌘ 组合键") }
+            send("f", 3)
+            try await Task.sleep(for: .milliseconds(180))
+            guard window.editingText && guide.visible else { fail("指引中 ⌘F 未聚焦") }
+            send("f", 3)
+            try await Task.sleep(for: .milliseconds(180))
+            guard !window.editingText && guide.visible else { fail("指引中重复 ⌘F 不能退出") }
+            command(false, code: code)
+            guard !guide.visible else { fail("松开 ⌘ 未立即收起指引") }
         }
+        library.filter = "音乐"
         command(true); command(false)
         command(true)
         send("=", 24)
-        command(false)
+        try await Task.sleep(for: .milliseconds(340))
         guard !guide.visible else { fail("普通组合键误触发指引") }
-        print("PASS single tap, hold, double left/right Command, Esc, regular shortcuts")
+        command(false)
+        print("PASS single tap, single hold, quick double tap, hold second left/right Command, consecutive shortcuts and release")
         guard library.columns == 2 else { fail("⌘+ 未放大卡片 · \(library.columns) 编辑 \(window.editingText)") }
         send("-", 27)
         send("-", 27)

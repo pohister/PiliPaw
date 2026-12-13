@@ -53,7 +53,7 @@ import SwiftUI
         guard let window = NSApp.windows.first(where: { $0.title == "设置检查" }), let root = window.contentView
         else { throw ClientError("未创建设置窗口") }
         let directory = URL(
-            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.2/ui/settings",
+            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.3/ui/settings",
             isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         print("Initial", root.bounds.size)

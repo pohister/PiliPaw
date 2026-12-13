@@ -232,7 +232,7 @@ final class PagingFixture: URLProtocol {
             "replies": [["rpid": 2, "root": 1, "content": ["message": "&lt;原文&gt; &#39; &amp;#34;"]]],
         ])
         try check(reply.text == "\"#FF7R系列# \"的蒂法[笑] 01:23 😂" && reply.pieces == [
-            .text("\"#FF7R系列# \"的蒂法"), .sticker(name: "[笑]", url: icon, large: false),
+            .text("\""), .link(Comment.Link.topic("#FF7R系列#", body: [:])!), .text(" \"的蒂法"), .sticker(name: "[笑]", url: icon, large: false),
             .text(" "), .timestamp("01:23", 83), .text(" 😂"),
         ] && reply.highlights.first?.text == "<原文> ' &#34;", "评论、表情、时间戳或楼中楼的字符实体解码错误")
         let literal = "<b>R&D</b> &test; &#xD800; &#1114112; &#0; &#-1; &#34 " + icon

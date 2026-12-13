@@ -125,7 +125,7 @@ struct ReplyEditor: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let parent { CommentText(entry: parent).lineLimit(2).foregroundStyle(.secondary) }
+            if let parent { CommentText(library: library, entry: parent).lineLimit(2).foregroundStyle(.secondary) }
             TextEditor(text: $state.message).focused($focused).pointerHighlight().font(.body).frame(minHeight: 60).padding(7)
                 .background(.background, in: .rect(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator))

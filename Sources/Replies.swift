@@ -678,6 +678,7 @@ struct ContentReplies<Original: View>: View {
     let player: Playback?
     let original: () -> Original
     @StateObject private var model: SheetState
+    @StateObject private var display = CommentDisplay()
 
     init(library: Library, type: Int, oid: Int, parent: Comment? = nil, player: Playback? = nil, revision: Int = 0,
          refreshPost: (() -> Void)? = nil, @ViewBuilder original: @escaping () -> Original) {
@@ -742,18 +743,20 @@ struct ContentReplies<Original: View>: View {
         }.padding(.horizontal, 16).padding(.vertical, 9)
     }
 
-    private func comment(_ row: Comment, original: Bool = false) -> some View {
+    private func comment(_ source: Comment, original: Bool = false) -> some View {
+        let row = display.display(source)
+        let highlights = model.parent == nil ? replyFilter.apply(source.highlights) : []
         let timeline = type == 1 ? player.map { CommentTimeline(player: $0, aid: oid) } : nil
         return VStack(alignment: .leading, spacing: 7) {
             CommentAuthor(library: library, entry: row, original: original)
             VStack(alignment: .leading, spacing: 7) {
                 if original {
-                    CommentText(entry: row, timeline: timeline).lineLimit(nil).textSelection(.enabled)
+                    CommentText(library: library, entry: row, timeline: timeline).lineLimit(nil).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ReplyBody(entry: row, timeline: timeline, limit: replyLimit) { open(row) }
+                    ReplyBody(library: library, entry: row, timeline: timeline, limit: replyLimit) { open(row) }
                 }
-                if !row.pictures.isEmpty { PhotoGrid(sources: row.pictures, tile: 96) }
+                if !row.pictures.isEmpty { CommentGrid(pictures: row.pictures, display: display) }
                 ReplyActions(library: library, type: type, oid: oid, entry: row,
                              reply: original ? nil : { write(row) }) {
                     Button("复制评论") {
@@ -774,11 +777,15 @@ struct ContentReplies<Original: View>: View {
                 }
                     .padding(.top, 6)
                 if model.parent == nil, let title = row.replyLinkTitle() {
-                    ReplyFooter(library: library, entry: row, highlights: replyFilter.apply(row.highlights),
+                    ReplyFooter(library: library, entry: row, highlights: highlights.map(display.display),
                                 title: title, timeline: timeline, open: open)
                 }
             }.padding(.leading, CommentHeader.indent)
         }.frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            display.prepare(source)
+            for reply in highlights { display.prepare(reply) }
+        }
         .background {
             if model.parent == nil {
                 Button { open(row) } label: { Color.clear.contentShape(Rectangle()) }
