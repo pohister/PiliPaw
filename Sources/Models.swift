@@ -1,0 +1,429 @@
+import Foundation
+
+typealias Object = [String: Any]
+
+extension String {
+    // Match the input once. A literal &amp;#34; must remain &#34; after decoding.
+    private static let htmlEntity = #/&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|[a-zA-Z]{2,4});/#.matchingSemantics(.unicodeScalar)
+
+    func decodingHTMLEntities() -> String {
+        guard utf8.contains(UInt8(ascii: "&")) else { return self }
+        return replacing(Self.htmlEntity) { match in
+            switch match.0 {
+            case "&amp;", "&AMP;": return "&"
+            case "&quot;", "&QUOT;": return "\""
+            case "&apos;": return "'"
+            case "&lt;", "&LT;": return "<"
+            case "&gt;", "&GT;": return ">"
+            case "&nbsp;": return " "
+            default:
+                guard let digits = match.1 ?? match.2, let code = UInt32(digits, radix: match.1 == nil ? 16 : 10),
+                      let scalar = Unicode.Scalar(code),
+                      code == 9 || code == 10 || code == 13 || code >= 32 && !(127...159).contains(code)
+                else { return String(match.0) }
+                return String(scalar)
+            }
+        }
+    }
+}
+
+extension Dictionary where Key == String, Value == Any {
+    func text(_ key: String) -> String {
+        if let value = self[key] as? String { return value }
+        return (self[key] as? NSNumber)?.stringValue ?? ""
+    }
+    func int(_ key: String) -> Int { Int(text(key)) ?? 0 }
+    func object(_ key: String) -> Object { self[key] as? Object ?? [:] }
+    func items(_ key: String) -> [Object] { self[key] as? [Object] ?? [] }
+}
+
+// Dynamic and profile APIs publish status. Replies use vipStatus.
+// A membership type can remain on the account after it has expired.
+private func vipStatus(_ user: Object) -> Int {
+    let vip = user.object("vip")
+    return Int(vip.text("status")) ?? vip.int("vipStatus")
+}
+
+func isActiveVIP(_ user: Object) -> Bool {
+    vipStatus(user) == 1
+}
+
+struct ClientError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+func https(_ source: String) -> String {
+    if source.hasPrefix("//") { return "https:" + source }
+    if source.hasPrefix("http://") { return "https://" + source.dropFirst(7) }
+    return source
+}
+
+func clockText(_ seconds: Double) -> String {
+    guard seconds.isFinite && seconds >= 0 && seconds < 1e10 else { return "00:00" }
+    let n = Int(seconds)
+    return n >= 3600
+        ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
+        : String(format: "%02d:%02d", n / 60, n % 60)
+}
+
+func countText(_ value: Int) -> String {
+    switch value {
+    case 100_000_000...: return String(format: "%.1f 亿", Double(value) / 1e8)
+    case 10_000...: return String(format: "%.1f 万", Double(value) / 1e4)
+    default: return "\(value)"
+    }
+}
+
+enum SectionID: String, CaseIterable, Identifiable {
+    case home = "推荐"
+    case hot = "热门"
+    case weekly = "每周必看"
+    case precious = "入站必刷"
+    case followingAnime = "我的追番"
+    case followingFilms = "我的追剧"
+    case cartoon = "国创"
+    case documentary = "纪录片"
+    case tv = "电视剧"
+    case variety = "综艺"
+    case ranking = "排行榜"
+    case subscriptions = "关注动态"
+    case live = "直播"
+    case series = "番剧"
+    case film = "电影"
+    case downloads = "离线缓存"
+    case history = "观看历史"
+    case later = "稍后再看"
+    case favorites = "我的收藏"
+    case saved = "本机书签"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .home: "house"
+        case .hot: "flame"
+        case .weekly: "calendar"
+        case .precious: "medal"
+        case .followingAnime, .followingFilms: "heart"
+        case .cartoon: "paintbrush"
+        case .documentary: "globe"
+        case .tv: "tv"
+        case .variety: "theatermasks"
+        case .ranking: "chart.bar"
+        case .subscriptions: "person.2"
+        case .live: "dot.radiowaves.left.and.right"
+        case .series: "tv"
+        case .film: "film"
+        case .downloads: "arrow.down.circle"
+        case .history: "clock.arrow.circlepath"
+        case .later: "clock"
+        case .favorites: "star"
+        case .saved: "bookmark"
+        }
+    }
+    var needsAccount: Bool { [.favorites, .later, .subscriptions, .followingAnime, .followingFilms].contains(self) }
+}
+
+struct SpaceVideoInfo: Codable, Hashable {
+    var published: Int?
+    var danmaku: Int?
+    var comments: Int?
+    var views: Int?
+    var badge: String?
+    var publishedText: String?
+}
+
+struct Video: Identifiable, Codable, Hashable {
+    var id: String
+    var title: String
+    var cover: String
+    var author: String
+    var views: Int
+    var duration: Int
+    var resume: Double = 0
+    var cid: Int = 0
+    var aid: Int?
+    var mid: Int?
+    var partIndex: Int?
+    var seasonType: Int?
+    var requestedEpisode: Int?
+    var recommendationViews: Int?
+    var recommendationLikes: Int?
+    var recommendationZone: String?
+    var followedCreator: Bool?
+    var spaceInfo: SpaceVideoInfo?
+
+    static func recommendation(_ row: Object) -> Video? {
+        guard var video = Video(row) else { return nil }
+        let stat = row.object("stat")
+        video.recommendationViews = Int(stat.text("view"))
+        video.recommendationLikes = Int(stat.text("like"))
+        let names = [row.text("tname"), row.text("tname_v2"), row.object("args").text("tname")]
+            .filter { !$0.isEmpty }
+        if !names.isEmpty { video.recommendationZone = names.joined(separator: " ") }
+        if let followed = Int(row.text("is_followed")) { video.followedCreator = followed == 1 }
+        return video
+    }
+
+    static func pgc(_ input: String) -> Video? {
+        let value: String
+        if let url = URL(string: input), let host = url.host {
+            guard ["www.bilibili.com", "m.bilibili.com"].contains(host), url.path.hasPrefix("/bangumi/play/") else {
+                return nil
+            }
+            value = url.lastPathComponent
+        } else {
+            value = input
+        }
+        guard let number = Int(value.dropFirst(2)), number > 0 else { return nil }
+        switch value.prefix(2) {
+        case "ss": return Video(id: value, title: "番剧")
+        case "ep":
+            var video = Video(id: value, title: "番剧分集")
+            video.requestedEpisode = number
+            return video
+        default: return nil
+        }
+    }
+
+    init(id: String, title: String, cover: String = "", author: String = "", views: Int = 0, duration: Int = 0) {
+        self.id = id
+        self.title = title
+        self.cover = cover
+        self.author = author
+        self.views = views
+        self.duration = duration
+    }
+
+    init?(_ data: Object) {
+        if data.int("type") == 12, data["cnt_info"] is Object || data["upper"] is Object, data.int("id") > 0,
+            !data.text("title").isEmpty
+        {
+            let upper = data.object("upper")
+            self.init(
+                id: "au:" + data.text("id"), title: data.text("title").decodingHTMLEntities(), cover: https(data.text("cover")),
+                author: upper.text("name"), views: data.object("cnt_info").int("play"), duration: data.int("duration")
+            )
+            if upper.int("mid") > 0 { mid = upper.int("mid") }
+            return
+        }
+        let history = data.object("history")
+        let bvid = [data.text("bvid"), data.text("bv_id"), history.text("bvid")].first { $0.hasPrefix("BV") }
+        guard let bvid, !data.text("title").isEmpty else { return nil }
+        let description = data.text("title")
+            .replacingOccurrences(of: #"</?em[^>]*>"#, with: "", options: .regularExpression)
+            .decodingHTMLEntities()
+        let author =
+            [
+                data.object("owner").text("name"), data.text("author"),
+                data.object("upper").text("name"), data.text("author_name"),
+            ].first { !$0.isEmpty } ?? ""
+        let duration = data.text("duration").split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        self.init(
+            id: bvid, title: description,
+            cover: https(data.text("pic").isEmpty ? data.text("cover") : data.text("pic")),
+            author: author,
+            views: max(data.object("stat").int("view"), data.int("play"), data.object("cnt_info").int("play")),
+            duration: duration)
+        aid = [data.int("aid"), history.int("oid"), data.int("id")].first { $0 > 0 }
+        mid = [
+            data.object("owner").int("mid"), data.int("mid"), data.object("upper").int("mid"), data.int("author_mid"),
+        ].first { $0 > 0 }
+        resume = Double(max(0, data.int("progress")))
+        cid = max(data.int("cid"), history.int("cid"))
+    }
+
+    var live: Bool { id.hasPrefix("live:") }
+    var season: Bool { id.hasPrefix("ss") || id.hasPrefix("ep") }
+    var link: URL? {
+        if live { return URL(string: "https://live.bilibili.com/" + id.dropFirst(5)) }
+        if season { return URL(string: "https://www.bilibili.com/bangumi/play/" + id) }
+        if id.hasPrefix("BV") { return URL(string: "https://www.bilibili.com/video/" + id + "/") }
+        return nil
+    }
+    static func identifier(in input: String) -> String? {
+        guard let r = input.range(of: #"(?i)\bBV[a-zA-Z0-9]{10}\b"#, options: .regularExpression) else { return nil }
+        return "BV" + input[r].dropFirst(2)
+    }
+}
+
+struct Part: Identifiable {
+    let id: Int
+    let name: String
+    let duration: Int
+    var episode: Int? = nil
+    var bvid: String? = nil
+    var aid: Int? = nil
+    var edge: Int? = nil
+    var cover = ""
+    var stats = EpisodeStats()
+}
+
+struct EpisodeStats {
+    var views: Int?
+    var danmaku: Int?
+    var scope = ""
+    var published = 0
+    var badge = ""
+}
+
+struct CollectionEntry {
+    let video: Video
+    let stats: EpisodeStats
+}
+
+struct Detail {
+    let video: Video
+    let aid: Int
+    let summary: String
+    let parts: [Part]
+    let avatar: String
+    let likes: Int
+    let comments: Int
+    var collection: [CollectionEntry] = []
+}
+
+struct Source: Identifiable {
+    let id: Int
+    let label: String
+    var video: String
+    let audio: String?
+    let codec: String
+    let frameRate: String
+    var cuts: [Cue] = []
+    var dubs = [Dubbing]()
+    var language = ""
+    var routes = [String]()
+    func usingRoute(_ url: String) -> Source {
+        var result = self
+        if routes.contains(url) { result.video = url }
+        return result
+    }
+}
+
+struct MemberBadges: Equatable {
+    enum Avatar: String {
+        case personal = "个人认证", organization = "机构认证", vip = "大会员"
+    }
+    struct Level: Hashable {
+        let value: Int
+        let senior: Bool
+    }
+    var avatar: Avatar?
+    var level: Level?
+
+    init() {}
+    init(_ member: Object) {
+        // Replies, opus authors and space cards use different spellings.
+        let official = (member["official_verify"] ?? member["official"] ?? member["Official"]) as? Object
+        switch Int(official?.text("type") ?? "") ?? -1 {
+        case 0: avatar = .personal
+        case 1: avatar = .organization
+        case ..<0 where vipStatus(member) > 0: avatar = .vip
+        default: break
+        }
+        let info = member.object("level_info")
+        if let value = Int(info.text("current_level")) ?? Int(member.text("level")), (0...6).contains(value) {
+            level = Level(value: value, senior: member.int("is_senior_member") == 1 || info.int("identity") == 2)
+        }
+    }
+}
+
+struct Comment: Identifiable, Equatable {
+    struct Byline: Equatable {
+        struct Medal: Equatable {
+            let name: String
+            let level: Int
+            let background: Int
+            let foreground: Int
+        }
+        var time = ""
+        var exactTime = ""
+        var location = ""
+        var uploader = false
+        var medal: Medal?
+        var pendant = ""
+        var card = ""
+        var number = ""
+        var numberColor = 0xffffff
+
+        var hasDetails: Bool { !time.isEmpty || !location.isEmpty || !card.isEmpty || !pendant.isEmpty }
+        func subtitle(original: Bool) -> String {
+            let stamp = original ? exactTime : time
+            if location.isEmpty { return stamp }
+            return stamp.isEmpty ? location : stamp + " • " + location
+        }
+    }
+    enum Piece: Hashable {
+        case text(String)
+        case timestamp(String, Int)
+        case sticker(name: String, url: String, large: Bool)
+    }
+    let id: Int
+    let author: String
+    let avatar: String
+    let vip: Bool
+    let text: String
+    var likes: Int
+    var authorID = 0
+    var replies = 0
+    var root = 0
+    var parent = 0
+    var threadRoot: Int { root > 0 ? root : id }
+    var action = 0
+    var pictures = [String]()
+    var mentions = [String]()
+    var product = false
+    var pieces = [Piece]()
+    var preview = [Comment]()
+    // Server previews have no cursor. Only locally opened subthreads inherit a page.
+    var previewPage = 0
+    var previewSort = 2
+    var previewMore = false
+    var badges = MemberBadges()
+    var byline = Byline()
+}
+
+struct Folder: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    var selected = false
+    var privateFolder = false
+    var intro = ""
+    var cover = ""
+}
+
+struct Page {
+    var videos: [Video]
+    var next: String?
+}
+
+struct Profile {
+    let name: String
+    let avatar: String
+    let mid: Int
+}
+
+struct Cue: Codable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+struct Subtitle: Identifiable {
+    var generated: Bool = false
+    let id: String
+    let name: String
+}
+
+struct Dubbing: Identifiable {
+    let id: String
+    let name: String
+    static func choices(_ data: Object) -> [Dubbing] {
+        data.object("language").items("items").compactMap { row in
+            guard !row.text("lang").isEmpty else { return nil }
+            return Self(
+                id: row.text("lang"), name: row.text("title") + (row.int("production_type") == 2 ? "（AI）" : ""))
+        }
+    }
+}

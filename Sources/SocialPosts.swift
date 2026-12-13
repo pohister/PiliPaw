@@ -1,0 +1,530 @@
+import Combine
+import SwiftUI
+
+// Keep the two authors' media and rich links separate. The surrounding
+// post still owns the discussion, actions, and searchable combined text.
+final class PostSegment {
+    let text: String
+    let captionLine: ArticleLine?
+    // Keep the immutable text with its post. Short links and video lookups
+    // still need the asynchronous title resolver and its error UI.
+    @MainActor lazy var preparedCaption: AttributedString? = {
+        guard let line = captionLine,
+              !line.runs.contains(where: { $0.needsVideoTitle || $0.link?.host == "b23.tv" }) else { return nil }
+        return PostLineView.caption(line)
+    }()
+    let pictures: [String]
+    let videoCard: PostVideo?
+    let accessCard: PostAccessCard?
+    let audio: CatalogAudio?
+    let attachment: SocialPostAttachment?
+
+    init(_ content: Object, owner: Object, dynamic: String, basic: Object) {
+        let major = content.object("major")
+        let opus = major.object("opus")
+        text = [
+            content.object("desc").text("text"), opus.text("title"), opus.object("summary").text("text"),
+            major.object("article").text("title"), major.object("none").text("tips"),
+        ].filter { !$0.isEmpty }.joined(separator: "\n").decodingHTMLEntities()
+        let runs = PostLinks.caption(content, dynamic: dynamic)
+        captionLine = runs.contains { $0.link != nil } ? ArticleLine(runs: runs) : nil
+        var photos = opus.items("pics").map { $0.text("url") }
+        photos += major.object("draw").items("items").map { $0.text("src") }
+        photos += major.object("article")["covers"] as? [String] ?? []
+        pictures = photos.filter { !$0.isEmpty }.map(https)
+        audio = CatalogAudio(dynamic: major.object("music"), owner: owner)
+        let exclusive = basic.int("is_only_fans") == 1
+        let blocked = major.object("blocked")
+        videoCard = blocked.isEmpty ? Post.media(major, owner: owner, exclusive: exclusive) : nil
+        accessCard = videoCard == nil ? PostAccessCard(blocked, common: major.object("upower_common"), exclusive: exclusive) : nil
+        attachment = SocialPostAttachment(content.object("additional"))
+    }
+}
+
+struct Post: Identifiable {
+    let id: String
+    let metadata: SocialPostMetadata
+    let hasOpus: Bool
+    let editable: Bool
+    var revision: SocialDraft?
+    var isPrivate: Bool
+    var pinned: Bool
+    let mid: Int
+    let name: String
+    let vip: Bool
+    let avatar: String
+    let date: String
+    let segment: PostSegment
+    let original: PostSegment?
+    var text: String { [segment.text, original?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") }
+    var pictures: [String] { segment.pictures + (original?.pictures ?? []) }
+    var videoCard: PostVideo? { segment.videoCard ?? original?.videoCard }
+    var video: Video? { videoCard?.video }
+    var audio: CatalogAudio? { segment.audio ?? original?.audio }
+    var liked: Bool
+    var likeCount: Int
+    let forwardCount: Int
+    var commentCount: Int
+    let commentType: Int
+    let commentID: Int
+    let topic: SocialTarget?
+    let tribe: SocialTarget?
+    let articleID: Int
+    var attachment: SocialPostAttachment? { segment.attachment ?? original?.attachment }
+    let originalID: String
+    let originalAuthor: String
+    let badges: MemberBadges
+    let originalBadges: MemberBadges
+    let originalVIP: Bool
+    let originalMID: Int
+    let originalAvatar: String
+    let originalDate: String
+    let voteID: Int
+    let voteTitle: String
+    let reserve: Object
+    var reserved: Bool
+    var reserveStatus: Int
+    var total: Int
+
+    init?(_ data: Object) {
+        id = data.text("id_str")
+        guard !id.isEmpty else { return nil }
+        let basic = data.object("basic")
+        commentType = basic.int("comment_type")
+        commentID = basic.int("comment_id_str")
+        originalID = data.object("orig").text("id_str")
+        let modules = data.object("modules")
+        let user = modules.object("module_author")
+        mid = user.int("mid")
+        name = user.text("name")
+        vip = isActiveVIP(user)
+        badges = MemberBadges(user)
+        avatar = https(user.text("face"))
+        date = user.text("pub_time")
+        let stats = modules.object("module_stat")
+        let like = stats.object("like")
+        liked = like.int("status") == 1 || like.text("status") == "STATE_LIKE"
+        likeCount = max(0, like.int("count"))
+        forwardCount = max(0, stats.object("forward").int("count"))
+        commentCount = max(0, stats.object("comment").int("count"))
+        isPrivate = user.object("icon_badge").text("text") == "仅自己可见"
+        pinned = user.int("is_top") == 1 || modules.object("module_tag").text("text") == "置顶"
+        let content = modules.object("module_dynamic")
+        let major = content.object("major")
+        articleID = major.object("article").int("id")
+        let tag = content.object("topic")
+        topic = tag.int("id") > 0 ? SocialTarget(id: tag.text("id"), name: tag.text("name")) : nil
+        tribe = modules.object("module_tribee").items("items").first.flatMap { item in
+            item.int("tribee_id") > 0 ? SocialTarget(id: item.text("tribee_id"), name: item.text("name")) : nil
+        }
+        let extras = content.object("additional")
+        let vote = extras.object("vote")
+        voteID = vote.int("vote_id")
+        voteTitle = vote.text("title").isEmpty ? vote.text("desc") : vote.text("title")
+        reserve = extras.object("reserve")
+        let control = reserve.object("button")
+        reserveStatus = control.int("status")
+        reserved = reserveStatus == control.int("type")
+        total = reserve.int("reserve_total")
+        hasOpus = !major.object("opus").isEmpty
+        let source = data.object("orig").object("modules")
+        let originalUser = source.object("module_author")
+        originalAuthor = originalUser.text("name")
+        originalVIP = isActiveVIP(originalUser)
+        originalBadges = MemberBadges(originalUser)
+        originalMID = originalUser.int("mid")
+        originalAvatar = https(originalUser.text("face"))
+        originalDate = originalUser.text("pub_time")
+        metadata = SocialPostMetadata(modules: modules, original: source)
+        segment = PostSegment(content, owner: user, dynamic: id, basic: basic)
+        original = source.isEmpty ? nil : PostSegment(
+            source.object("module_dynamic"), owner: originalUser, dynamic: originalID, basic: data.object("orig").object("basic"))
+        editable = ["DYNAMIC_TYPE_WORD", "DYNAMIC_TYPE_DRAW", "DYNAMIC_TYPE_FORWARD", "DYNAMIC_TYPE_COMMON_SQUARE"]
+            .contains(data.text("type"))
+        revision = nil
+    }
+
+    // Opus may include the same card both in a paragraph and in the summary.
+    // Keep this ordering specific to dynamic reading, leaving the editor untouched.
+    func readingOrder(_ parts: [ArticlePart]) -> [ArticlePart] {
+        var body = [ArticlePart]()
+        var cards = [ArticlePart]()
+        for part in parts {
+            guard case .reference(let card) = part else {
+                body.append(part)
+                continue
+            }
+            if let target = card.destination {
+                if card.kind == .vote, voteID > 0, target.lastPathComponent == String(voteID) { continue }
+                if let attachment, target.absoluteString == https(attachment.url)
+                    || (attachment.action != nil && SocialLink(target.absoluteString) == attachment.action) {
+                    continue
+                }
+            } else if let attachment, !card.image.isEmpty, attachment.cover == card.image, attachment.title == card.title {
+                continue
+            }
+            cards.append(part)
+        }
+        return body + cards
+    }
+
+    fileprivate static func media(_ major: Object, owner: Object, exclusive: Bool) -> PostVideo? {
+        guard !major.isEmpty else { return nil }
+        let name = owner.text("name")
+        for key in ["archive", "ugc_season", "upower_common"] where major[key] is Object {
+            var archive = major.object(key)
+            let charged = exclusive || key == "upower_common" || archive.int("is_charging_arc") == 1
+            if !archive.text("bvid").hasPrefix("BV") {
+                // A common card ID is not an archive ID. Only follow explicit video references.
+                if let target = URL(string: https(archive.text("jump_url"))).flatMap(PostLinks.video),
+                   target.id.hasPrefix("BV") {
+                    archive["bvid"] = target.id
+                } else if case .video(let id) = SocialLink.archive(archive.int("aid")) {
+                    archive["bvid"] = id
+                }
+            }
+            archive["owner"] = owner
+            guard let video = Video(archive) else { continue }
+            let subtitle = key == "upower_common" ? PostAccessCard.summary(archive) : ""
+            return PostVideo(video, info: archive, subtitle: subtitle, charged: charged)
+        }
+        let episode = major.object("pgc")
+        if var item = Video.pgc("ep" + episode.text("epid")) {
+            item.title = episode.text("title").decodingHTMLEntities()
+            item.cover = https(episode.text("cover"))
+            item.author = name
+            return PostVideo(item, info: episode)
+        }
+        let live = SocialMessageCard.decode(major.object("live_rcmd").text("content"))?.object("live_play_info")
+            ?? major.object("live")
+        let room = live.int("room_id") > 0 ? live.int("room_id") : live.int("id")
+        guard room > 0 else { return nil }
+        return PostVideo(Video(id: "live:\(room)", title: live.text("title").decodingHTMLEntities(),
+                              cover: https(live.text("cover")), author: name),
+                         subtitle: "直播间")
+    }
+}
+
+// Locked posts supply a notice and a site action instead of a playable archive.
+struct PostAccessCard {
+    let title: String
+    let hint: String
+    let action: String
+    let destination: URL?
+
+    static func summary(_ common: Object) -> String {
+        [common.text("desc"), common.text("desc1"), common.text("desc2")]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    init?(_ blocked: Object, common: Object, exclusive: Bool) {
+        guard !blocked.isEmpty || !common.isEmpty else { return nil }
+        let info = blocked.isEmpty ? common : blocked
+        let button = blocked.isEmpty ? common : blocked.object("button")
+        let label = info.text("title")
+        title = label.isEmpty ? (exclusive || blocked.isEmpty ? "充电专属" : "内容暂不可见") : label
+        hint = blocked.isEmpty ? Self.summary(common) : blocked.text("hint_message")
+        action = button.text("text").isEmpty ? "在哔哩哔哩查看" : button.text("text")
+        if let url = CatalogProduct.url(button.text("jump_url")), let host = url.host,
+           host == "bilibili.com" || host.hasSuffix(".bilibili.com") {
+            destination = url
+        } else {
+            destination = nil
+        }
+    }
+}
+
+// Dynamic responses include compact display strings such as "1.2万".
+// Never convert a missing or hidden count to zero, or expand a rounded count.
+struct PostVideo {
+    let video: Video
+    let plays: String?
+    let danmaku: String?
+    let badge: String?
+    let subtitle: String
+
+    init(_ source: Video, info: Object = [:], subtitle: String = "", charged: Bool = false) {
+        var video = source
+        let stat = info.object("stat")
+        let hidden = info.int("stat_hidden") != 0
+        func count(_ raw: String) -> String? {
+            guard !hidden, !raw.isEmpty, raw != "--" else { return nil }
+            if let value = Int(raw) { return value < 0 ? nil : countText(value) }
+            return raw
+        }
+        let play = stat.text("play").isEmpty ? stat.text("view") : stat.text("play")
+        plays = count(play)
+        danmaku = count(stat.text("danmaku"))
+        if hidden { video.views = 0 }
+        else if let value = Int(play), value >= 0 { video.views = value }
+        let label = info.object("badge").text("text")
+        badge = label.isEmpty || label == "投稿视频" ? (charged ? "充电专属" : nil) : label
+        let duration = info.text("duration_text").isEmpty
+            ? info.object("video_ts").text("duration_text") : info.text("duration_text")
+        if !duration.isEmpty {
+            video.duration = duration.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        }
+        if let target = URL(string: https(info.text("jump_url"))).flatMap(PostLinks.video),
+           target.id == video.id {
+            video.partIndex = target.partIndex
+            video.resume = target.resume
+        }
+        self.video = video
+        self.subtitle = hidden || plays != nil || danmaku != nil ? "" : subtitle
+    }
+}
+
+enum PostChange {
+    case publish(String, String?)
+    case delete(String)
+
+    static func likeBody(_ id: String, _ positive: Bool) throws -> Data {
+        let payload: Object = ["dyn_id_str": id, "up": positive ? 1 : 2, "spmid": "333.1365.0.0"]
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    func body(_ user: Int) throws -> (String, Data) {
+        let path: String
+        let payload: Object
+        switch self {
+        case .publish(let content, let original):
+            var draft = SocialDraft()
+            draft.text = content
+            return (
+                "/x/dynamic/feed/create/dyn",
+                try draft.payload(user: user, original: original, pictures: [], card: nil)
+            )
+        case .delete(let id):
+            path = "/x/dynamic/feed/operate/remove"
+            payload = ["dyn_id_str": id]
+        }
+        return (path, try JSONSerialization.data(withJSONObject: payload))
+    }
+}
+
+@MainActor final class PostModel: ObservableObject {
+    static let likeChanges = PassthroughSubject<(library: Library, id: String, liked: Bool), Never>()
+    private let api: BiliService
+    init(api: BiliService = .shared) {
+        self.api = api
+    }
+
+    private(set) var version = 0
+    var visiblePost: String?
+    private(set) var topRevision = 0
+    @Published var items = [Post]() { didSet { version &+= 1 } }
+    @Published var more = false
+    @Published var pageError: String?
+    @Published var cursor = ""
+    @Published var busy = false
+    @Published var error: String?
+    @Published var keyword = ""
+    @Published var commentRevision = 0
+    @Published var fullBody: PostReading?
+    @Published var fullError: String?
+    struct Editor: Identifiable {
+        let id = UUID()
+        var original: Post?
+        var editing: Post?
+    }
+    @Published var editor: Editor?
+    @Published var layoutDraft: SocialLayoutDraft?
+    @Published var change: PostControl?
+    @Published var confirmChange = false
+    @Published var removal: Post?
+    @Published var confirm = false
+    @Published var lookup = false
+    lazy var creators = SocialPeoplePage(api: api)
+    @Published private(set) var selectedCreator: CommunityRow?
+    func selectCreator(_ creator: CommunityRow?) async {
+        guard !busy, creator?.mid != selectedCreator?.mid else { return }
+        selectedCreator = creator
+        keyword = ""
+        cursor = ""
+        items = []
+        await load(mid: nil, reset: true)
+    }
+    @Published var filters = false
+    @Published var readingTopic: SocialTarget?
+    @Published var tribe: SocialTarget?
+    @Published var poll: Post?
+    @Published var topic: SocialTarget?
+    @Published var sorts = [Object]()
+    @Published var sort = 0
+    @Published var foldedTopic: String?
+    @Published var header: Object = [:]
+    @Published var tab = "all"
+    var initialID: String?
+    func unfoldTopic() async {
+        guard !busy, let topic, foldedTopic != nil else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let result = try await BiliService.shared.request(
+                "/x/topic/web/details/fold", ["topic_id": topic.id, "sort_by": String(sort)]
+            ).object("data").object("topic_card_list")
+            try Task.checkCancellation()
+            var ids = Set(items.map(\.id))
+            items += result.items("items").compactMap { Post($0.object("dynamic_card_item")) }.filter {
+                ids.insert($0.id).inserted
+            }
+            foldedTopic = nil
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+    private struct FeedRequest: Hashable {
+        let mid: Int?
+        let tab: String
+        let creator: Int?
+        let offset: String
+
+        func read(_ api: BiliService) async throws -> (Object, [Post]) {
+            let data = try await api.socialFeed(mid: mid, tab: tab, cursor: offset, creator: creator)
+            return (data, try await SocialDecode.posts(data.items("items")))
+        }
+    }
+    private let preview = PageBuffer<(Object, [Post])>()
+    func discardPreview() { preview.cancel() }
+    private func request(_ mid: Int?, reset: Bool) -> FeedRequest {
+        FeedRequest(mid: mid, tab: tab, creator: selectedCreator?.mid, offset: reset ? "" : cursor)
+    }
+
+    // Only the scrolling feed uses a cursor. Topics and full posts have
+    // separate requests, and cannot consume a feed preview.
+    @discardableResult func prepareFeed(mid: Int?, first: Bool = false) -> PageWarmup? {
+        guard !busy, initialID == nil, topic == nil, first || more else { return nil }
+        let input = request(mid, reset: first)
+        return preview.prepare(key: input) { [api] _ in try await input.read(api) }
+    }
+
+    func load(mid: Int?, reset: Bool, incremental: Bool = false, restoring: Bool = false) async {
+        guard !busy, reset || more else { return }
+        busy = true
+        error = nil
+        pageError = nil
+        defer { busy = false }
+        do {
+            if reset && !incremental {
+                more = false
+                foldedTopic = nil
+            }
+            var params = ["features": SocialFeed.features]
+            if !reset && !cursor.isEmpty { params["offset"] = cursor }
+            let data: Object
+            let decoded: [Post]
+            if let id = initialID {
+                data = try await api.socialDetail(id)
+                decoded = try await SocialDecode.posts([data.object("item")])
+            } else if let topic {
+                if reset {
+                    header = [:]
+                    do {
+                        header = try await api.request(
+                            "/x/topic/web/details/top", ["topic_id": topic.id, "source": "Web"],
+                            host: "app.bilibili.com"
+                        ).object("data").object("top_details").object("topic_item")
+                    } catch { if !Task.isCancelled { self.error = "话题资料 · " + error.localizedDescription } }
+                }
+                params["topic_id"] = topic.id
+                params["sort_by"] = String(sort)
+                params["page_size"] = "20"
+                params["source"] = "Web"
+                data = try await api.request("/x/polymer/web-dynamic/v1/feed/topic", params).object("data").object(
+                    "topic_card_list")
+                let raw = data.items("items").map { $0.object("dynamic_card_item") }
+                decoded = try await SocialDecode.posts(raw)
+                try Task.checkCancellation()
+                if let card = data.items("items").first(where: { !$0.object("fold_card_item").isEmpty }) {
+                    let label = card.object("fold_card_item").text("fold_desc")
+                    foldedTopic = label.isEmpty ? "展开折叠的讨论" : label
+                }
+                if reset {
+                    let config = data.object("topic_sort_by_conf")
+                    sorts = config.items("all_sort_by")
+                    sort = config.int("show_sort_by")
+                }
+            } else {
+                if reset, mid == nil, creators.items.isEmpty || !items.isEmpty {
+                    // Loading the people strip must not delay the first post.
+                    Task { [creators] in await creators.load(nil, reset: true, preserveTail: true) }
+                }
+                let input = request(mid, reset: reset)
+                (data, decoded) = try await preview.value(key: input) { try await input.read(api) }
+            }
+            try Task.checkCancellation()
+            if let id = initialID, decoded.first?.id != id { throw ClientError("动态不存在或不可见") }
+            var ids = reset ? Set<String>() : Set(items.map(\.id))
+            let added = decoded.filter { ids.insert($0.id).inserted }
+            // A manual refresh can return the same post IDs. Signal the
+            // scroll view explicitly, without losing a restored sidebar anchor.
+            if reset && !restoring {
+                visiblePost = nil
+                topRevision &+= 1
+            }
+            if incremental, !items.isEmpty, data.int("has_more") == 1 {
+                // The offset is for the last page already on screen. A refresh
+                // only replaces the overlapping head, never that cursor.
+                let end = items.prefix(added.count).lastIndex(where: { ids.contains($0.id) })
+                items = added + items.dropFirst(end.map { $0 + 1 } ?? 0).filter { !ids.contains($0.id) }
+                return
+            }
+            if reset {
+                items = added
+                cursor = ""
+            } else {
+                items += added
+            }
+            more = data.int("has_more") == 1 && !data.text("offset").isEmpty && data.text("offset") != cursor
+            cursor = data.text("offset")
+            if initialID != nil, let post = decoded.first {
+                fullError = nil
+                do {
+                    let article = try await api.socialArticle(post, source: data.object("item"))
+                    try Task.checkCancellation()
+                    fullBody = article
+                } catch {
+                    if !Task.isCancelled {
+                        fullBody = nil
+                        fullError = "以下为摘要，完整图文暂时不可用 · " + error.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if reset { self.error = error.localizedDescription } else { pageError = error.localizedDescription }
+        }
+    }
+
+    func applyLike(_ id: String, liked: Bool) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].liked != liked else { return }
+        var post = items[index]
+        post.liked = liked
+        post.likeCount = max(0, post.likeCount + (liked ? 1 : -1))
+        items[index] = post
+    }
+
+    func submit(_ change: PostChange, library: Library, mid: Int?) {
+        guard let user = library.account?.mid else {
+            library.showLogin = true
+            return
+        }
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                let (path, data) = try change.body(user)
+                _ = try await BiliService.shared.request(
+                    path, ["platform": "web"], referer: "https://t.bilibili.com/", user: user, json: data)
+                guard user == library.account?.mid else { return }
+                switch change {
+                case .publish:
+                    busy = false
+                    await load(mid: mid, reset: true)
+                case .delete(let id): items.removeAll { $0.id == id }
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}

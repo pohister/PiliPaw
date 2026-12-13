@@ -1,0 +1,228 @@
+import AppKit
+import SwiftUI
+
+private final class OfflineNavigation: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+}
+
+@main @MainActor struct NavigationCheck: App {
+    @StateObject private var library: Library
+    private let layout = UserDefaults.standard.bool(forKey: "layout")
+
+    init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OfflineNavigation.self]
+        let api = BiliService(session: URLSession(configuration: config))
+        let model = Library(api: api)
+        if layout {
+            model.account = Profile(name: "测试用户", avatar: "", mid: 1)
+            model.section = .favorites
+            model.folders = [Folder(id: 1, title: "默认收藏夹"), Folder(id: 2, title: "城市旅行与风景")]
+            model.folder = 1
+            model.items = (1...8).map { i in
+                var video = Video(id: "BV\(i)", title: "收藏视频 \(i)", author: "投稿人")
+                video.aid = i
+                return video
+            }
+        }
+        _library = StateObject(wrappedValue: model)
+    }
+
+    var body: some Scene {
+        Window("导航快捷键测试", id: "main") {
+            Group {
+                if layout {
+                    Shell(library: library).frame(minWidth: 860, minHeight: 550)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                } else {
+                    Sidebar(library: library).frame(width: 240, height: 510)
+                }
+            }.task {
+                let deadline = CACurrentMediaTime() + 3
+                while NSApp.mainMenu?.item(withTitle: "导航") == nil || NSApp.windows.isEmpty {
+                    if CACurrentMediaTime() >= deadline { fail("未创建导航菜单或窗口") }
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                if layout {
+                    do { try await verifyLayout() } catch { fail(error.localizedDescription) }
+                } else {
+                    await verify(NSApp.mainMenu!, window: NSApp.windows.first!)
+                }
+                exit(0)
+            }
+        }
+        .commands {
+            NavigationCommands(library: library)
+            PlaybackCommands(library: library, presentation: library.presentation)
+        }
+    }
+
+    private func verifyLayout() async throws {
+        try await Task.sleep(for: .milliseconds(500))
+        guard let window = library.presentation.main else { fail("主窗口未挂载") }
+        window.setContentSize(NSSize(width: 1100, height: 700))
+        window.makeKeyAndOrderFront(nil)
+        func snapshot(_ name: String) async throws {
+            try await Task.sleep(for: .milliseconds(220))
+            guard let directory = ProcessInfo.processInfo.environment["PILI_NAV_SNAPSHOTS"] else { return }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-l\(window.windowNumber)", directory + "/\(name).png"]
+            try process.run()
+            while process.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+            if process.terminationStatus != 0 { fail("截图失败") }
+        }
+        try await snapshot("favorites")
+        func command(_ down: Bool) {
+            let event = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!
+            NSApp.sendEvent(event)
+        }
+        library.folders[0] = Folder(id: 1, title: "很长的收藏夹名称，测试缩小窗口后右侧操作仍然可用")
+        window.setContentSize(NSSize(width: 860, height: 670))
+        library.filter = "音乐"
+        try await Task.sleep(for: .milliseconds(200))
+        command(true)
+        try await Task.sleep(for: .milliseconds(80))
+        command(false)
+        try await snapshot("short-press")
+        command(true)
+        try await Task.sleep(for: .milliseconds(380))
+        try await snapshot("shortcuts")
+        command(false)
+        try await snapshot("released")
+        func send(_ char: String, _ code: UInt16, flags: NSEvent.ModifierFlags = .command) {
+            NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code)!)
+        }
+        window.makeFirstResponder(nil)
+        send("=", 24)
+        guard library.columns == 2 else { fail("⌘+ 未放大卡片 · \(library.columns) 编辑 \(window.editingText)") }
+        send("-", 27)
+        send("-", 27)
+        guard library.columns == 1 else { fail("⌘- 未缩小卡片") }
+        send("0", 29)
+        guard library.columns == 0 else { fail("⌘0 未重置卡片") }
+        try await Task.sleep(for: .milliseconds(180))
+        send("\u{f701}", 125)
+        guard let grid = window.inputView(VideoScrollView.self), grid.contentView.bounds.minY > 0 else {
+            fail("⌘↓ 未跳转到底部")
+        }
+        send("\u{f700}", 126)
+        guard abs(grid.contentView.bounds.minY + grid.contentInsets.top) < 1 else { fail("⌘↑ 未回到顶部") }
+        print("PASS grid keyboard zoom, reset and scroll edges")
+        // The middle segment of the trailing control group opens batch selection.
+        let point = NSPoint(x: window.contentLayoutRect.maxX - 59, y: window.contentLayoutRect.maxY - 24)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            NSApp.postEvent(event, atStart: false)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        guard library.selecting else { fail("窄窗口无法点击批量选择") }
+        send("a", 0)
+        guard library.selection.count == library.items.count else { fail("未全选已加载内容") }
+        send("\u{7f}", 51, flags: [])
+        guard library.pendingRemoval == library.selection && library.items.count == 8 else { fail("删除未请求确认") }
+        library.pendingRemoval.removeAll()
+        print("PASS select all, delete requires confirmation")
+        guard let first = library.items.first else { fail("测试收藏数据未加载") }
+        library.selection = [first.id]
+        try await snapshot("selection")
+        NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)
+        guard !library.selecting, library.selection.isEmpty else { fail("Esc 未退出收藏管理") }
+        print("PASS narrow favorites batch selection and Esc")
+        try await Task.sleep(for: .milliseconds(180))
+        send("f", 3)
+        try await Task.sleep(for: .milliseconds(180))
+        guard let field = window.firstResponder as? NSTextView, field.isEditable, field.string == "音乐" else {
+            fail("⌘F 未聚焦当前收藏夹搜索")
+        }
+        send("l", 37)
+        try await Task.sleep(for: .milliseconds(180))
+        guard let global = window.firstResponder as? NSTextView, global.isEditable, global.string.isEmpty else {
+            print("toolbar", window.toolbar?.items.map { String(describing: type(of: $0)) } ?? [], "responder", String(describing: window.firstResponder), "key", window.isKeyWindow)
+            fail("⌘L 未聚焦全局搜索")
+        }
+        window.makeFirstResponder(nil)
+        print("PASS local and global search focus")
+        library.folder = nil
+        library.folders = []
+        library.items = []
+        library.filter = ""
+        try await snapshot("no-folders")
+        library.select(.saved)
+        library.select(.downloads)
+        send("[", 33)
+        guard library.section == .saved else { fail("未退回本机书签 \(library.section.rawValue) \(String(describing: window.firstResponder))") }
+        send("]", 30)
+        guard library.section == .downloads else { fail("未前进到离线缓存") }
+        print("PASS sidebar back/forward")
+        print("PASS rendered favorites, narrow window, selection and no folders")
+    }
+
+    private func verifyBindings(in window: NSWindow) {
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        func apply(_ values: [String: Any]) {
+            defaults.setVolatileDomain(values, forName: UserDefaults.argumentDomain)
+            BrowseKey.reload()
+        }
+        defer { apply(original) }
+        let keys = BrowseKey.allCases
+        guard Set(keys.map { $0.spec.1 }).count == keys.count else { fail("默认键位有冲突") }
+        func event(_ key: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+        }
+        let space = event(" ", 49, [])
+        let replacement = event("k", 40, [.command, .option])
+        var changed = original
+        changed[BrowseKey.preview.preference] = "⌥⌘K"
+        apply(changed)
+        guard BrowseKey.preview.label == "⌥⌘K", BrowseKey.match(replacement) == .preview,
+              BrowseKey.match(space) == nil, BrowseKey.preview.nativeEvent(replacement).keyCode == 49,
+              BrowseKey.match(event("+", 24, [.shift, .command])) == .larger,
+              BrowseKey.match(event("]", 30, [])) == nil else { fail("自定义键位、提示或播放器按键隔离失效") }
+        changed[BrowseKey.preview.preference] = BrowseKey.preview.spec.1
+        apply(changed)
+        guard BrowseKey.match(space) == .preview, BrowseKey.match(replacement) == nil else { fail("还原键位失效") }
+        print("PASS unique defaults, custom shortcut, matching hint, native event, reset and player isolation")
+    }
+
+    private func verify(_ menu: NSMenu, window: NSWindow) async {
+        verifyBindings(in: window)
+        let tabs: [SectionID] = [.home, .hot, .subscriptions, .live, .history, .later, .favorites, .saved, .downloads]
+        let codes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+        let navigation = menu.item(withTitle: "导航")?.submenu
+        navigation?.update()
+        guard navigation?.items.map(\.title) == tabs.map(\.rawValue) else { fail("导航顺序或展开项不符合要求") }
+        library.query = "搜索测试"
+        for (index, tab) in tabs.enumerated() {
+            let digit = String(index + 1)
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: digit, charactersIgnoringModifiers: digit, isARepeat: false, keyCode: codes[index])!
+            guard menu.performKeyEquivalent(with: event) else { fail("⌘\(digit) 未响应") }
+            await Task.yield()
+            guard library.section == tab, library.query.isEmpty else { fail("⌘\(digit) 未选中\(tab.rawValue)") }
+            print("PASS ⌘\(digit) \(tab.rawValue)")
+        }
+    }
+
+    private func fail(_ message: String) -> Never {
+        print("FAIL \(message)")
+        exit(1)
+    }
+}

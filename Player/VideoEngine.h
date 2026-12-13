@@ -1,0 +1,20 @@
+#import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
+NS_ASSUME_NONNULL_BEGIN
+
+@interface VideoEngine : NSObject
+@property (nonatomic, readonly) NSView *view;
+@property (nonatomic) BOOL live;
+@property (nonatomic, copy, nullable) void (^onUpdate)(NSDictionary<NSString *, id> *);
+- (void)openVideo:(NSString *)video audio:(nullable NSString *)audio
+            start:(double)start rate:(double)rate volume:(double)volume paused:(BOOL)paused;
+- (void)setNumber:(double)value forOption:(NSString *)option;
+- (void)setPaused:(BOOL)paused;
+- (void)seekTo:(double)position;
+- (nullable CIImage *)currentImage;
+- (void)enableVideo:(BOOL)enabled;
+- (void)applyAnimeShader:(NSInteger)level;
+- (void)close;
+@end
+
+NS_ASSUME_NONNULL_END

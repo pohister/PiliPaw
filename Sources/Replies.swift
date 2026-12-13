@@ -1,0 +1,791 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ReplyArchive: Codable, Identifiable {
+    let id: Int
+    let type: Int
+    let oid: Int
+    let root: Int
+    let message: String
+    let when: Date
+    static func key(_ user: Int) -> String { "myReplies.\(user)" }
+    static func load(user: Int) throws -> [Self] {
+        guard let data = UserDefaults.standard.data(forKey: key(user)) else { return [] }
+        return try JSONDecoder().decode([Self].self, from: data)
+    }
+    static func save(_ rows: [Self], user: Int) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(rows), forKey: key(user))
+    }
+    static func add(_ row: Self, user: Int) throws {
+        guard UserDefaults.standard.bool(forKey: "saveReply"), !UserDefaults.standard.bool(forKey: "incognito") else {
+            return
+        }
+        try save([row] + load(user: user).filter { $0.id != row.id }, user: user)
+    }
+    static func remove(_ id: Int, user: Int) throws {
+        try save(load(user: user).filter { $0.id != id }, user: user)
+    }
+    static func decode(_ data: Data, user: Int) throws -> [Self] {
+        guard data.count < 16_000_000 else { throw ClientError("文件过大") }
+        if let list = try? JSONDecoder().decode([Self].self, from: data) {
+            guard list.allSatisfy({ $0.id > 0 && $0.oid > 0 && $0.type > 0 && $0.root >= 0 }) else {
+                throw ClientError("评论编号无效")
+            }
+            return list
+        }
+        guard let list = try JSONSerialization.jsonObject(with: data) as? [Object] else {
+            throw ClientError("不支持该评论备份格式")
+        }
+        return try list.map {
+            let author = max($0.int("mid"), $0.object("member").int("mid"))
+            guard author == user, $0.int("id") > 0, $0.int("oid") > 0, $0.int("type") > 0 else {
+                throw ClientError("备份包含其他账号或无效评论")
+            }
+            return Self(
+                id: $0.int("id"), type: $0.int("type"), oid: $0.int("oid"), root: $0.int("root"),
+                message: $0.object("content").text("message"),
+                when: Date(timeIntervalSince1970: Double($0.int("ctime"))))
+        }
+    }
+}
+
+@MainActor final class SavedReplies: ObservableObject {
+    @Published var rows = [ReplyArchive]()
+    @Published var search = ""
+    @Published var problem: String?
+    @Published var deleting: ReplyArchive?
+    func read(_ uid: Int) {
+        do { rows = try ReplyArchive.load(user: uid) } catch { problem = error.localizedDescription }
+    }
+    func transfer(_ uid: Int, load: Bool) {
+        do {
+            if load {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.json]
+                guard panel.runModal() == .OK, let file = panel.url else { return }
+                let incoming = try ReplyArchive.decode(Data(contentsOf: file), user: uid)
+                var ids = Set(rows.map(\.id))
+                let merged = (rows + incoming.filter { ids.insert($0.id).inserted }).sorted { $0.when > $1.when }
+                try ReplyArchive.save(merged, user: uid)
+                rows = merged
+            } else {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.json]
+                panel.nameFieldStringValue = "我的评论.json"
+                guard panel.runModal() == .OK, let file = panel.url else { return }
+                try JSONEncoder().encode(rows).write(to: file, options: .atomic)
+            }
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+struct MyReplies: View {
+    @ObservedObject var library: Library
+    @StateObject var model = SavedReplies()
+    @AppStorage("saveReply") var enabled = false
+    var body: some View {
+        if let uid = library.account?.mid {
+            VStack {
+                HStack {
+                    Toggle("本机保存发出的评论", isOn: $enabled)
+                    Spacer()
+                    Button("合并导入") { model.transfer(uid, load: true) }
+                    Button("导出") { model.transfer(uid, load: false) }
+                }
+                TextField("搜索本机评论", text: $model.search).localSearchTarget().pointerHighlight()
+                if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+                if model.rows.isEmpty {
+                    ContentUnavailableView(
+                        "暂无本机评论", systemImage: "text.bubble", description: Text("开启后保存当前账号新发表的评论，无痕模式下暂停。"))
+                } else {
+                    List(
+                        model.rows.filter {
+                            model.search.isEmpty || $0.message.localizedCaseInsensitiveContains(model.search)
+                        }
+                    ) { row in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(row.message).textSelection(.enabled)
+                            HStack {
+                                Text(row.when.formatted()).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("查看原评论区") { library.show(.repliesFor(row.type, row.oid, "评论区")) }
+                                Button("移除本机记录") {
+                                    do {
+                                        try ReplyArchive.remove(row.id, user: uid)
+                                        model.read(uid)
+                                    } catch { model.problem = error.localizedDescription }
+                                }
+                                Button("删除公开评论", role: .destructive) { model.deleting = row }
+                            }.font(.caption)
+                        }.padding(.vertical, 6)
+                    }
+                }
+            }.padding().onAppear { model.read(uid) }
+                .confirmationDialog(
+                    "从哔哩哔哩删除这条评论？",
+                    isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
+                    presenting: model.deleting
+                ) { row in
+                    Button("确认删除", role: .destructive) {
+                        Task {
+                            do {
+                                try await BiliService.shared.submit(
+                                    .deleteReply(row.oid, row.id), user: uid, replyType: row.type)
+                                model.read(uid)
+                            } catch { model.problem = error.localizedDescription }
+                        }
+                    }
+                } message: { row in
+                    Text(row.message)
+                }
+        }
+    }
+}
+
+struct ReplyTextStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+// Keep the frequently recycled action strip independent of AppKit's
+// borderless button chrome. Only the hovered control needs a highlight.
+struct ReplyActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(minHeight: 17)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .modifier(ReplyActionHover())
+    }
+}
+
+struct ReplyActionHover: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    private var inside = State(initialValue: false)
+    func body(content: Content) -> some View {
+        content.overlay {
+            if inside.wrappedValue && enabled {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.bili.opacity(0.12))
+                    .strokeBorder(Color.bili.opacity(0.44), lineWidth: 1)
+                    .padding(-2).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }.onHover { inside.wrappedValue = $0 }
+    }
+}
+
+// Keep the list's mouse events in the normal run loop instead of entering
+// a separate tracking loop. Native keyboard and accessibility activation
+// continue to use the same target and action.
+class ReplyButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        if isEnabled { alphaValue = 0.6 }
+    }
+    override func mouseDragged(with event: NSEvent) {
+        alphaValue = isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) ? 0.6 : 1
+    }
+    override func mouseUp(with event: NSEvent) {
+        alphaValue = 1
+        if isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) {
+            sendAction(action, to: target)
+        }
+    }
+}
+
+// One fixed-height row, with standard keyboard and accessibility actions.
+// Only the activated ellipsis constructs a menu.
+struct ReplyActions: NSViewRepresentable {
+    let library: Library
+    let type: Int
+    let oid: Int
+    let entry: Comment
+    let reply: (() -> Void)?
+    let commands: () -> NSMenu
+
+    init<Commands: View>(library: Library, type: Int, oid: Int, entry: Comment, reply: (() -> Void)?,
+                         @ViewBuilder commands: @escaping () -> Commands) {
+        self.library = library
+        self.type = type
+        self.oid = oid
+        self.entry = entry
+        self.reply = reply
+        self.commands = { NSHostingMenu(rootView: commands()) }
+    }
+
+    func makeNSView(context: Context) -> Bar { Bar() }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Bar, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 150, height: max(17, ceil(Bar.font.pointSize * 1.6)))
+    }
+    func updateNSView(_ bar: Bar, context: Context) {
+        bar.update(self, enabled: context.environment.isEnabled)
+    }
+
+    class Item: ReplyButton {
+        var showMenu: (() -> Void)?
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            isBordered = false
+            title = ""
+            font = Bar.font
+            wantsLayer = true
+            layer?.cornerRadius = 5
+            layer?.borderColor = NSColor(Color.bili).withAlphaComponent(0.44).cgColor
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+                .mouseEnteredAndExited], owner: self))
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard isEnabled else { return }
+            layer?.backgroundColor = NSColor(Color.bili).withAlphaComponent(0.12).cgColor
+            layer?.borderWidth = 1
+        }
+        override func mouseExited(with event: NSEvent) {
+            layer?.backgroundColor = nil
+            layer?.borderWidth = 0
+        }
+        override func mouseDown(with event: NSEvent) {
+            if let showMenu, isEnabled { showMenu() }
+            else { super.mouseDown(with: event) }
+        }
+        override func mouseUp(with event: NSEvent) {
+            if showMenu == nil { super.mouseUp(with: event) }
+        }
+        override func accessibilityPerformShowMenu() -> Bool {
+            guard let showMenu, isEnabled else { return super.accessibilityPerformShowMenu() }
+            showMenu()
+            return true
+        }
+    }
+
+    final class Bar: NSView {
+        static let font = NSFont.preferredFont(forTextStyle: .caption1)
+        private static func symbol(_ name: String) -> NSImage? {
+            NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular))
+        }
+        private static let thumbsUp = [symbol("hand.thumbsup"), symbol("hand.thumbsup.fill")]
+        private static let thumbsDown = [symbol("hand.thumbsdown"), symbol("hand.thumbsdown.fill")]
+        private static let ellipsis = symbol("ellipsis")
+        private let like = Item(), dislike = Item(), reply = Item(), more = Item()
+        private var actions: ReplyActions?
+        private var likeWidth: CGFloat = 0
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            for item in [like, dislike, reply, more] {
+                item.target = self
+                item.action = #selector(selectItem(_:))
+                addSubview(item)
+            }
+            like.imagePosition = .imageLeading
+            dislike.imagePosition = .imageOnly
+            reply.title = "回复"
+            more.imagePosition = .imageOnly
+            more.image = Self.ellipsis
+            more.setAccessibilityLabel("更多评论操作")
+            more.showMenu = { [weak self] in self?.openMenu() }
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        func update(_ next: ReplyActions, enabled: Bool) {
+            let old = actions
+            actions = next
+            if like.isEnabled != enabled {
+                for item in [like, dislike, reply, more] { item.isEnabled = enabled }
+            }
+            reply.isHidden = next.reply == nil
+            let entry = next.entry
+            guard old?.entry.action != entry.action || old?.entry.likes != entry.likes else { return }
+            let up = entry.action == 1, down = entry.action == 2
+            like.toolTip = up ? "取消点赞" : "点赞"
+            like.setAccessibilityLabel(like.toolTip)
+            dislike.toolTip = down ? "取消点踩" : "点踩"
+            dislike.setAccessibilityLabel(dislike.toolTip)
+            like.image = Self.thumbsUp[up ? 1 : 0]
+            dislike.image = Self.thumbsDown[down ? 1 : 0]
+            like.contentTintColor = up ? .systemRed : .labelColor
+            dislike.contentTintColor = down ? .systemRed : .labelColor
+            let count = countText(entry.likes)
+            like.setAccessibilityValue(count)
+            like.attributedTitle = NSAttributedString(string: count, attributes: [
+                .font: Self.font, .foregroundColor: up ? NSColor.systemRed : NSColor.labelColor])
+            likeWidth = ceil(like.attributedTitle.size().width) + 20
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            like.frame = CGRect(x: 0, y: 0, width: likeWidth, height: bounds.height)
+            dislike.frame = CGRect(x: likeWidth + 2, y: 0, width: 19, height: bounds.height)
+            reply.frame = CGRect(x: likeWidth + 23, y: 0, width: 30, height: bounds.height)
+            more.frame = CGRect(x: bounds.width - 20, y: 0, width: 20, height: bounds.height)
+        }
+
+        private func openMenu() {
+            actions?.commands().popUp(positioning: nil, at: .zero, in: more)
+        }
+
+        @objc private func selectItem(_ sender: NSButton) {
+            guard let actions else { return }
+            if sender === more { openMenu() }
+            else if sender === reply { actions.reply?() }
+            else {
+                actions.library.vote(.comment(type: actions.type, oid: actions.oid, id: actions.entry.id),
+                                     current: actions.entry.action, like: sender === like)
+            }
+        }
+    }
+}
+
+extension Comment {
+    // Only top-level rows carry server highlights. A nested window uses
+    // preview as its paging seed and can contain the entire conversation.
+    var highlights: [Comment] { id == threadRoot && previewPage == 0 ? preview : [] }
+
+    // The detail window already renders the whole reply tree inline.
+    func replyLinkTitle() -> String? {
+        guard id == threadRoot else { return nil }
+        if replies > 0 { return "共\(replies)条回复" }
+        if !highlights.isEmpty { return "展开回复" }
+        return nil
+    }
+
+    mutating func applyVote(like: Bool, on: Bool) {
+        let next = on ? (like ? 1 : 2) : 0
+        likes = max(0, likes + (next == 1 ? 1 : 0) - (action == 1 ? 1 : 0))
+        action = next
+    }
+}
+
+struct ReplyFooter: View {
+    let library: Library
+    let entry: Comment
+    let highlights: [Comment]
+    let title: String
+    var timeline: CommentTimeline?
+    let open: (Comment) -> Void
+
+    var body: some View {
+        if let timeline, highlights.contains(where: { reply in
+            reply.pieces.contains { if case .timestamp = $0 { true } else { false } }
+        }) {
+            TimedPreview(footer: self, player: timeline.player, aid: timeline.aid)
+        } else {
+            Preview(footer: self, duration: 0)
+        }
+    }
+
+    private struct TimedPreview: View {
+        let footer: ReplyFooter
+        @ObservedObject var player: Playback
+        let aid: Int
+
+        var body: some View {
+            let active = player.ready && !player.video.live && player.window != nil && player.aid == aid
+            Preview(footer: footer, duration: active ? player.clock.duration : 0)
+        }
+    }
+
+    private struct Preview: NSViewRepresentable {
+        let footer: ReplyFooter
+        let duration: Double
+
+        func makeNSView(context: Context) -> PlainReplyPreview { PlainReplyPreview() }
+
+        func updateNSView(_ view: PlainReplyPreview, context: Context) {
+            view.update(library: footer.library, entry: footer.entry, highlights: footer.highlights,
+                        title: footer.title, player: footer.timeline?.player, duration: duration, open: footer.open)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlainReplyPreview, context: Context) -> CGSize? {
+            guard let width = proposal.width, width.isFinite else { return nil }
+            return CGSize(width: width, height: nsView.height(for: width))
+        }
+    }
+}
+
+struct ThreadReply: Identifiable {
+    let comment: Comment
+    let depth: Int
+    var id: Int { comment.id }
+
+    // Keep the most recent guides visible without squeezing deep replies.
+    var levels: Range<Int> { max(0, depth - 6)..<depth }
+}
+
+private struct ReplyGuides: View {
+    static let spacing: CGFloat = 14
+    private static let colors: [Color] = [.blue, .orange, .teal, .purple, .pink, .indigo]
+    let levels: Range<Int>
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(levels, id: \.self) { level in
+                Capsule()
+                    .fill(Self.colors[level % Self.colors.count].opacity(level == levels.last ? 0.84 : 0.28))
+                    .frame(width: 2)
+                    .frame(width: Self.spacing, alignment: .leading)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+extension Array where Element == Comment {
+    // The service pages a whole top-level thread. Parents can arrive after
+    // their children, so resolve reachability first, then retain server order.
+    func replies(below selected: Comment) -> [Comment] {
+        if selected.id == selected.threadRoot { return filter { $0.id != selected.id } }
+        var children = [Int: [Int]]()
+        for row in self where row.root == selected.threadRoot && row.id != selected.threadRoot {
+            children[row.parent, default: []].append(row.id)
+        }
+        var pending = [selected.id]
+        var visited = Set<Int>()
+        while let id = pending.popLast() {
+            guard visited.insert(id).inserted else { continue }
+            if let direct = children[id] { pending.append(contentsOf: direct) }
+        }
+        visited.remove(selected.id)
+        return filter { visited.contains($0.id) }
+    }
+
+    // Order only the visible replies. Missing or filtered parents leave their
+    // children at the first level until the parent becomes available.
+    func threadedReplies() -> [ThreadReply] {
+        let ids = Set(lazy.map(\.id))
+        let children = Dictionary(grouping: indices, by: { self[$0].parent })
+        var visited = Set<Int>()
+        var result = [ThreadReply]()
+        func appendBranch(_ first: Int) {
+            var pending = [(first, 1)]
+            while let (index, depth) = pending.popLast() {
+                let row = self[index]
+                guard visited.insert(row.id).inserted else { continue }
+                result.append(ThreadReply(comment: row, depth: depth))
+                // Push in reverse so siblings retain the selected server sort.
+                if let direct = children[row.id] {
+                    for child in direct.reversed() { pending.append((child, depth + 1)) }
+                }
+            }
+        }
+        for i in indices where !ids.contains(self[i].parent) { appendBranch(i) }
+        // A cyclic group has no first-level node. Display each row once.
+        for i in indices where !visited.contains(self[i].id) { appendBranch(i) }
+        return result
+    }
+
+    // A successful vote changes just this row and never resets the scroll position.
+    mutating func applyVote(_ id: Int, like: Bool, on: Bool) {
+        if let i = firstIndex(where: { $0.id == id }) {
+            self[i].applyVote(like: like, on: on)
+        } else {
+            for i in indices where !self[i].preview.isEmpty {
+                if let j = self[i].preview.firstIndex(where: { $0.id == id }) {
+                    self[i].preview[j].applyVote(like: like, on: on)
+                    return
+                }
+            }
+        }
+    }
+
+    /// A full response can repeat the previous page. Only advance if a new reply was inserted.
+    mutating func appendCommentPage(_ rows: [Comment]) -> Bool {
+        var ids = Set(map(\.id))
+        let fresh = rows.filter { ids.insert($0.id).inserted }
+        append(contentsOf: fresh)
+        return rows.count >= 20 && !fresh.isEmpty
+    }
+}
+
+/// A warmed page is valid only for the exact conversation, order and account.
+struct CommentPageRequest: Hashable {
+    let oid: Int
+    let type: Int
+    let root: Int
+    let sort: Int
+    let page: Int
+    let user: Int?
+
+    func read(using api: BiliService) async throws -> [Comment] {
+        try await api.comments(oid, page: page, sort: sort, root: root, type: type)
+    }
+}
+
+extension SheetState {
+    // A child window can start from the already loaded root pages. The new
+    // window owns its cursor and future changes never mutate the parent's rows.
+    func nestedComment(_ row: Comment) -> Comment {
+        guard row.root > 0, page > 0 else { return row }
+        var target = row
+        target.preview = comments
+        target.previewPage = page
+        target.previewSort = sort
+        target.previewMore = more
+        return target
+    }
+
+    func displayedComments(parent: Comment?) -> [Comment] {
+        guard let parent else { return comments }
+        let preview = page == 0 && sort == parent.previewSort && error == nil
+        return (preview ? parent.preview : comments).replies(below: parent)
+    }
+
+    func prepareComments(_ oid: Int, in library: Library, type: Int = 1, parent: Comment? = nil) -> PageWarmup? {
+        guard page > 0, more, !busy, error == nil else { return nil }
+        let request = CommentPageRequest(
+            oid: oid, type: type, root: parent?.threadRoot ?? 0, sort: sort, page: page + 1, user: library.account?.mid)
+        return commentPreview.prepare(key: request) { [api] _ in try await request.read(using: api) }
+    }
+
+    func fetchComments(_ oid: Int, in library: Library, type: Int = 1, parent: Comment? = nil, reset: Bool = false)
+        async throws
+    {
+        if reset {
+            commentPreview.cancel()
+            comments = []
+            page = 0
+            more = true
+        } else if page == 0, let parent, parent.previewPage > 0, parent.previewSort == sort {
+            comments = parent.preview
+            page = parent.previewPage
+            more = parent.previewMore
+            if !displayedComments(parent: parent).isEmpty { return }
+        }
+        // A page of siblings may contain zero matches. Skip a bounded number
+        // per scroll, retaining the raw cursor and all edges for the next page.
+        let nested = parent.map { $0.threadRoot != $0.id } ?? false
+        let previous = nested && page > 0 ? displayedComments(parent: parent).count : 0
+        for _ in 0..<(nested ? 3 : 1) {
+            guard more else { break }
+            let request = CommentPageRequest(
+                oid: oid, type: type, root: parent?.threadRoot ?? 0, sort: sort, page: page + 1, user: library.account?.mid)
+            let rows = try await commentPreview.value(key: request) { [api] in try await request.read(using: api) }
+            try Task.checkCancellation()
+            guard request.user == library.account?.mid, request.sort == sort else { return }
+            more = comments.appendCommentPage(rows)
+            page = request.page
+            if nested && displayedComments(parent: parent).count > previous { break }
+        }
+    }
+}
+
+struct CommentVote {
+    let type: Int
+    let oid: Int
+    let id: Int
+    let like: Bool
+    let on: Bool
+}
+
+extension SheetState {
+    func applyVote(_ vote: CommentVote) {
+        if parent?.id == vote.id { parent?.applyVote(like: vote.like, on: vote.on) }
+        if page == 0 { parent?.preview.applyVote(vote.id, like: vote.like, on: vote.on) }
+        comments.applyVote(vote.id, like: vote.like, on: vote.on)
+    }
+}
+
+struct CommentChange {
+    let type: Int
+    let oid: Int
+    let root: Int
+    let delta: Int
+}
+
+enum DiscussionAnchor { case top, comments }
+
+// Dynamic posts, top-level replies and deeper conversations all have one
+// scroll surface. A long original scrolls away with its images and controls.
+struct ContentReplies<Original: View>: View {
+    @Environment(\.closePanel) private var closePanel
+    @AppStorage("replyLengthLimit") private var replyLimit = ReplyPreferences.defaultLineLimit
+    private var replyFilter = ReplyFilter()
+    let library: Library
+    let type: Int
+    let oid: Int
+    let revision: Int
+    let refreshPost: (() -> Void)?
+    let player: Playback?
+    let original: () -> Original
+    @StateObject private var model: SheetState
+
+    init(library: Library, type: Int, oid: Int, parent: Comment? = nil, player: Playback? = nil, revision: Int = 0,
+         refreshPost: (() -> Void)? = nil, @ViewBuilder original: @escaping () -> Original) {
+        self.library = library
+        self.type = type
+        self.oid = oid
+        self.revision = revision
+        self.refreshPost = refreshPost
+        self.player = player
+        self.original = original
+        _model = StateObject(wrappedValue: SheetState(parent: parent))
+    }
+
+    private var enabled: Bool { type > 0 && oid > 0 }
+
+    private func fetch(reset: Bool = false) {
+        guard enabled else { return }
+        model.run {
+            try await model.fetchComments(oid, in: library, type: type, parent: model.parent, reset: reset)
+        }
+    }
+    private func delete(_ id: Int) {
+        guard let uid = library.account?.mid else {
+            library.showLogin = true
+            return
+        }
+        model.run {
+            try await model.api.submit(.deleteReply(oid, id), user: uid, replyType: type)
+            guard uid == library.account?.mid else { return }
+            model.comments.removeAll { $0.id == id }
+            library.commentsChanged.send(.init(type: type, oid: oid, root: model.parent?.threadRoot ?? 0, delta: -1))
+            if type == 1 { library.refreshComments(for: oid) }
+        }
+    }
+
+    private func write(_ parent: Comment?) {
+        library.show(.comment(oid, parent, type: type), login: true)
+    }
+    private func open(_ entry: Comment) {
+        let target = model.parent == nil ? entry : model.nestedComment(entry)
+        library.show(.replies(oid, target, type: type), player: player)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 10) {
+            if enabled {
+                Button(model.parent == nil ? "写评论" : "回复", systemImage: "square.and.pencil") {
+                    write(model.parent)
+                }
+                .help(model.parent.map { "回复 " + $0.author } ?? "写评论")
+            }
+            Spacer()
+            if model.busy { ProgressView().controlSize(.small) }
+            if enabled {
+                Picker("评论顺序", selection: $model.sort) {
+                    Text("热门").tag(2)
+                    Text("最新").tag(0)
+                }.pointerHighlight().labelsHidden().frame(width: 85).disabled(model.busy)
+            }
+            Button("关闭", action: closePanel).keyboardShortcut(.cancelAction)
+        }.padding(.horizontal, 16).padding(.vertical, 9)
+    }
+
+    private func comment(_ row: Comment, original: Bool = false) -> some View {
+        let timeline = type == 1 ? player.map { CommentTimeline(player: $0, aid: oid) } : nil
+        return VStack(alignment: .leading, spacing: 7) {
+            CommentAuthor(library: library, entry: row, original: original)
+            VStack(alignment: .leading, spacing: 7) {
+                if original {
+                    CommentText(entry: row, timeline: timeline).lineLimit(nil).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ReplyBody(entry: row, timeline: timeline, limit: replyLimit) { open(row) }
+                }
+                if !row.pictures.isEmpty { PhotoGrid(sources: row.pictures, tile: 96) }
+                ReplyActions(library: library, type: type, oid: oid, entry: row,
+                             reply: original ? nil : { write(row) }) {
+                    Button("复制评论") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(row.text, forType: .string)
+                    }
+                    if type == 1, let player, player.window != nil, oid == player.aid {
+                        Button("保存到本机笔记") {
+                            LocalNote.save(player, "\(row.author) · \(row.text)")
+                            library.flash("已保存评论")
+                        }
+                    }
+                    if !original && row.authorID == library.account?.mid {
+                        Button("删除评论", role: .destructive) {
+                            model.selected = row.id
+                            model.confirmDelete = true
+                        }.disabled(model.busy)
+                    }
+                }
+                    .padding(.top, 6)
+                if model.parent == nil, let title = row.replyLinkTitle() {
+                    ReplyFooter(library: library, entry: row, highlights: replyFilter.apply(row.highlights),
+                                title: title, timeline: timeline, open: open)
+                }
+            }.padding(.leading, CommentHeader.indent)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if model.parent == nil {
+                Button { open(row) } label: { Color.clear.contentShape(Rectangle()) }
+                    .buttonStyle(ReplyTextStyle()).accessibilityLabel("查看\(row.author)的评论详情")
+            }
+        }
+    }
+
+    @ViewBuilder private func replies(_ rows: [Comment], threaded: [ThreadReply]) -> some View {
+        Divider().id(DiscussionAnchor.comments)
+        Text(model.parent == nil ? "评论" : "回复").font(.headline)
+        if model.parent != nil {
+            ForEach(threaded) { reply in
+                VStack(alignment: .leading, spacing: 12) {
+                    comment(reply.comment)
+                        .padding(.leading, CGFloat(reply.levels.count) * ReplyGuides.spacing)
+                        .overlay(alignment: .leading) { ReplyGuides(levels: reply.levels) }
+                    Divider()
+                }
+            }
+        } else {
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 12) {
+                    comment(row)
+                    Divider()
+                }
+            }
+        }
+        if let error = model.error {
+            SocialPageFailure(message: error) { fetch(reset: model.page == 0) }
+        } else if rows.isEmpty && model.page > 0 && !model.busy {
+            Text(model.more ? "向下滚动继续查看回复" : (model.parent == nil ? "暂无评论" : "暂无回复"))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            tools
+            Divider()
+            let rows = replyFilter.apply(model.displayedComments(parent: model.parent))
+            let threaded = model.parent == nil ? [] : rows.threadedReplies()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    original()
+                    if let parent = model.parent { comment(parent, original: true) }
+                    if enabled { replies(rows, threaded: threaded) }
+                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+            }
+            .modifier(CommentSteps(entries: model.parent == nil ? rows : threaded.map(\.comment)))
+            .pullToRefresh(id: [type, oid, model.parent?.id ?? 0, model.sort],
+                           enabled: !model.busy && (enabled || refreshPost != nil)) {
+                if let refreshPost { refreshPost() } else { fetch(reset: true) }
+            }
+            .automaticPaging(id: [type, oid, model.parent?.id ?? 0, model.sort, library.account?.mid ?? 0],
+                more: enabled && model.page > 0 && model.more, busy: model.busy, error: model.error,
+                prepare: { model.prepareComments(oid, in: library, type: type, parent: model.parent) }
+            ) { fetch() }
+        }
+        .onAppear { if model.page == 0 && model.error == nil { fetch() } }
+        .onChange(of: model.sort) { _, _ in fetch(reset: true) }
+        .onChange(of: revision) { _, _ in fetch(reset: true) }
+        .onReceive(library.commentVotes) { vote in
+            if vote.type == type && vote.oid == oid { model.applyVote(vote) }
+        }
+        .onReceive(library.commentsChanged) { change in
+            guard change.type == type && change.oid == oid else { return }
+            if let parent = model.parent, change.root != parent.threadRoot { return }
+            fetch(reset: true)
+        }
+        .onDisappear { model.cancelReading() }
+        .confirmationDialog("从哔哩哔哩删除这条评论？", isPresented: $model.confirmDelete) {
+            Button("确认删除", role: .destructive) {
+                if let id = model.selected { delete(id) }
+            }
+        }
+    }
+}
