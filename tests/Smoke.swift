@@ -242,6 +242,7 @@ import WebKit
         let activity = Playback.beginPlaybackActivity()
         defer { ProcessInfo.processInfo.endActivity(activity) }
         let engine = VideoEngine()
+        engine.diagnostics = true
         var state = [String: Any]()
         var failure: String?
         var started: Date?

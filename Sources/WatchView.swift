@@ -496,17 +496,19 @@ private struct PlaybackOptions: View {
                 Button(player.showBullets ? "关闭弹幕" : "开启弹幕") { player.showBullets.toggle() }
                 if !player.local {
                     Button("发送弹幕") {
-                        library.show(.bullet(player.video, player.part, player.clock.time), login: true)
+                        library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
                     }
                 }
-                Button("弹幕列表") { library.show(.bullets) }
+                Button("弹幕列表") { library.show(.bullets, player: player) }
             }
             if library.hasNext {
                 Button("播放下一个") { library.playNext(in: player) }
-                Button("播放队列") { library.show(.queue) }
+                Button("播放队列") { library.show(.queue, player: player) }
             }
             if let next = player.nextPart { Button("下一集") { player.choose(next) } }
-            if !player.local && !player.video.live { Button("记笔记") { library.show(.notes) } }
+            if !player.video.live && (!player.local || player.offline != nil) {
+                Button("记笔记") { library.show(.notes, player: player) }
+            }
             if compact {
                 Menu("音量") {
                     ForEach([0, 25, 50, 75, 100], id: \.self) { value in

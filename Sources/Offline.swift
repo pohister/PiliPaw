@@ -82,7 +82,11 @@ struct CachedItem: Codable, Identifiable {
                         let target = destination.appendingPathComponent(item.id, isDirectory: true)
                         if FileManager.default.fileExists(atPath: target.path) {
                             let current = try OfflineTransfer.read(target)
-                            guard current.id == item.id, current.byteCount == item.byteCount, current.created == item.created else {
+                            guard current.id == item.id, current.byteCount == item.byteCount, current.created == item.created,
+                                  current.files == item.files, item.files.allSatisfy({ name in
+                                      FileManager.default.contentsEqual(atPath: item.directory.appendingPathComponent(name).path,
+                                                                        andPath: target.appendingPathComponent(name).path)
+                                  }) else {
                                 throw ClientError("目标已有不同版本，未覆盖 · " + item.video.title)
                             }
                         } else {
@@ -152,8 +156,9 @@ struct CachedItem: Codable, Identifiable {
     func enqueue(_ video: Video, parts: [Part], quality: Source) {
         add(video, parts: parts, quality: quality, immediateSource: nil)
     }
-    func download(_ video: Video, part: Part, source: Source) {
-        add(video, parts: [part], quality: source, immediateSource: source)
+    func download(_ player: Playback, part: Part, source: Source) {
+        // Media selected under a separate playback account must be authorized again for downloads.
+        add(player.video, parts: [part], quality: source, immediateSource: player.mediaAPI === player.api ? source : nil)
     }
     private func add(_ video: Video, parts: [Part], quality: Source, immediateSource: Source?) {
         guard !transferring else { return }
@@ -168,6 +173,8 @@ struct CachedItem: Codable, Identifiable {
                 media.id = bvid
                 media.aid = part.aid
             }
+            media.partIndex = part.page
+            media.requestedEpisode = part.episode
             media.cid = part.id
             media.duration = part.duration
             media.resume = 0
@@ -320,7 +327,7 @@ struct CacheButton: View {
                 if let item = cache.paused.first(where: { $0.id == id }) {
                     Button("继续缓存 · " + item.quality) { cache.resume([item]) }
                 } else if !cache.contains(id) {
-                    Button("缓存当前分集 · " + stream.label) { cache.download(player.video, part: part, source: stream) }
+                    Button("缓存当前分集 · " + stream.label) { cache.download(player, part: part, source: stream) }
                 } else if cache.waiting.contains(where: { $0.id == id }) {
                     Button("暂停下载队列") { cache.stopBatch() }
                 } else {

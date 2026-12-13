@@ -195,8 +195,11 @@ struct NotesView: View {
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let bytes = try Data(contentsOf: url)
-            _ = try LocalNote.decode(bytes)
+            let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard bytes.count <= PersonalArchive.maxSize else { throw ClientError("笔记文件大于 256 MB") }
+            let rows = try LocalNote.decode(bytes)
+            guard rows.allSatisfy({ PersonalArchive.valid($0.video) && ($0.timedLink == nil || $0.timedLink?.scheme == "https") })
+            else { throw ClientError("笔记含有无效媒体或链接，未替换原件") }
             guard exportRaw() else { return }
             data = bytes
             state.error = nil

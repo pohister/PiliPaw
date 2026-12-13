@@ -7,49 +7,37 @@ if [[ "${1:-}" == overlay-test ]]; then
         Sources/Models.swift Sources/FilterPattern.swift Sources/TimedText.swift Sources/BarrageMotion.swift Sources/BarrageBAS.swift Sources/BarrageScript.swift Sources/BulletView.swift tests/OverlayCheck.swift -o .build/overlay-test
     exec .build/overlay-test
 fi
-base="${PILIPLUS_APP:-/Applications/PiliPlus.app}/Contents"
-frameworks="$base/Frameworks"
-headers="${MPV_INCLUDE:-/opt/homebrew/opt/mpv/include}"
+if [[ "${1:-}" == lock-sdk ]]; then
+    exec python3 tools/native_sdk.py --lock
+elif [[ "${1:-}" == check-sdk ]]; then
+    exec python3 tools/native_sdk.py --check
+fi
 build="$PWD/.build"
 app="$build/PiliPlus Native.app"
 target=arm64-apple-macos26.0
 mkdir -p "$app/Contents/"{MacOS,Resources,Frameworks}
-if [[ ! -f "$headers/mpv/render_gl.h" || ! -f "$frameworks/Mpv.framework/Mpv" ]]; then
-    echo '请通过 PILIPLUS_APP 和 MPV_INCLUDE 指定 PiliPlus 应用和 libmpv 头文件目录。' >&2
-    exit 1
-fi
-python3 - "$frameworks" "$app/Contents/Frameworks" <<'PY'
-import pathlib,subprocess,sys,re,shutil
-src,dst=map(pathlib.Path,sys.argv[1:])
-todo=['Mpv']
-seen=set()
-while todo:
-    module=todo.pop()
-    if module in seen:
-        continue
-    seen.add(module)
-    name=module+'.framework'
-    old=src/name
-    new=dst/name
-    if not (new/module).exists() or (old/module).stat().st_mtime_ns!=(new/module).stat().st_mtime_ns:
-        if new.exists():
-            shutil.rmtree(new)
-        subprocess.run(['ditto',old,new],check=True)
-    deps=subprocess.check_output(['otool','-arch','arm64','-L',old/module],text=True)
-    todo.extend(re.findall(r'@rpath/(\w+)\.framework/',deps))
-PY
+headers="$(python3 tools/native_sdk.py)"
 cp Info.plist "$app/Contents/"
 mkdir -p "$app/Contents/Library/LaunchAgents"
 cp Resources/local.piliplus.native.mac.notifications.plist "$app/Contents/Library/LaunchAgents/"
 ditto Resources/Anime4K "$app/Contents/Resources/Anime4K"
-cp "$base/Resources/AppIcon.icns" "$app/Contents/Resources/"
 video_flags=(-O2 -Wall -fobjc-arc -fblocks)
-if [[ "${1:-}" == scroll-test ]]; then video_flags+=(-DSCROLL_CHECK); fi
+if [[ "${1:-}" == scroll-test || ( "${1:-}" == engine-test && "${3:-}" == --throughput ) ]]; then
+    video_flags+=(-DSCROLL_CHECK)
+fi
 xcrun clang -target "$target" "${video_flags[@]}" -I"$headers" -c Player/VideoEngine.m -o "$build/VideoEngine.o"
 flags=(-target "$target" -swift-version 5 -parse-as-library -import-objc-header Player/VideoEngine.h
        -F "$app/Contents/Frameworks" -framework Mpv -framework OpenGL -framework CoreVideo
        -framework CoreMedia -framework AVFoundation -framework QuartzCore -framework AppKit
        -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
+if [[ "${1:-}" == engine-test ]]; then
+    shift
+    xcrun clang -target "$target" -O2 -Wall -fobjc-arc -fblocks -IPlayer -F "$app/Contents/Frameworks" \
+        -framework Mpv -framework OpenGL -framework CoreVideo -framework CoreMedia -framework CoreImage \
+        -framework AVFoundation -framework QuartzCore -framework AppKit -framework Foundation \
+        -Wl,-rpath,"$app/Contents/Frameworks" tests/EngineCheck.m "$build/VideoEngine.o" -o "$build/engine-test"
+    exec "$build/engine-test" "$@"
+fi
 run_signed_check() {
     local binary="$1"
     shift

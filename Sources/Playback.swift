@@ -146,7 +146,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
     let input = PlaybackInput()
     var canUseSurface: Bool { ready && !controlsLocked && !changingVolume && trackedMenu == nil }
-    @Published var statsVisible = false
+    @Published var statsVisible = false { didSet { engine?.diagnostics = statsVisible } }
     let progress = PlaybackProgress()
     func loadPreview() {
         guard !local, let part, let bv = part.bvid ?? (video.id.hasPrefix("BV") ? video.id : nil) else { return }
@@ -795,8 +795,10 @@ enum Panel: String, CaseIterable, Identifiable {
     private func changeRoute() -> Bool {
         guard let stream = source, UserDefaults.standard.object(forKey: "autoSwitchRoute") as? Bool != false else { return false }
         attemptedRoutes.insert(stream.video)
-        guard let route = stream.routes.first(where: { !attemptedRoutes.contains($0) }) else { return false }
-        switchQuality(stream.usingRoute(route), automatic: true)
+        if let audio = stream.audio { attemptedRoutes.insert(audio) }
+        guard let next = stream.fallback(excluding: attemptedRoutes) else { return false }
+        switchQuality(next, automatic: true)
+        let route = next.video != stream.video ? next.video : next.audio ?? next.video
         announce?("已切换同画质备用线路 · " + (URL(string: route)?.host ?? ""))
         return true
     }
@@ -982,6 +984,7 @@ enum Panel: String, CaseIterable, Identifiable {
         let renderer = VideoEngine()
         engine = renderer
         renderer.live = video.live
+        renderer.diagnostics = statsVisible
         pip = PictureInPicture(playback: self, engine: renderer)
         renderer.onUpdate = { [weak self, weak renderer] state in
             guard let self, renderer === self.engine else { return }
@@ -1051,7 +1054,7 @@ enum Panel: String, CaseIterable, Identifiable {
             position: position, at: state["host"] as? Double ?? CACurrentMediaTime(),
             speed: (paused || ended || buffering) ? 0 : speed, seek: state["seek"] as? Bool == true)
         let before = clock.time
-        clock.time = position
+        if position != before { clock.time = position }
         mediaControls?.update(self, began: began)
         if state["seek"] as? Bool != true, !paused || justEnded, !buffering, clock.seeking == nil, position >= before,
             let question = questions.first(where: {
@@ -1067,7 +1070,7 @@ enum Panel: String, CaseIterable, Identifiable {
         {
             fetchBullets(at: position)
         }
-        if statsVisible {
+        if statsVisible, state["sync"] != nil {
             let sync = (state["sync"] as? Double ?? 0) * 1000
             let fps = state["fps"] as? Double ?? 0
             let render = state["renderMS"] as? Double ?? 0

@@ -48,13 +48,13 @@ struct VideoActions: View {
                 }
             }
             Button("发弹幕", systemImage: "text.bubble") {
-                library.show(.bullet(player.video, player.part, player.clock.time), login: true)
+                library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
             }
             Spacer(minLength: 0)
             Menu("更多", systemImage: "ellipsis") {
-                Button("本机笔记") { library.show(.notes) }
-                Button("弹幕列表") { library.show(.bullets) }
-                Button("播放队列") { library.show(.queue) }
+                Button("本机笔记") { library.show(.notes, player: player) }
+                Button("弹幕列表") { library.show(.bullets, player: player) }
+                Button("播放队列") { library.show(.queue, player: player) }
                 if let mid = detail.video.mid {
                     Button("私信 UP 主") { library.show(.chat(mid, detail.video.author), login: true) }
                     Button("屏蔽 UP 主") {
@@ -135,7 +135,7 @@ struct QueueView: View {
                     ForEach(Array(library.queue.enumerated()), id: \.offset) { index, item in
                         HStack {
                             Button(item.title) {
-                                library.playAt(index)
+                                library.playAt(index, in: player)
                             }
                             .buttonStyle(.plain)
                             Spacer()

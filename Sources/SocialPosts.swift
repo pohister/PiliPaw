@@ -6,6 +6,7 @@ import SwiftUI
 final class PostSegment {
     let text: String
     let captionLine: ArticleLine?
+    @MainActor lazy var feedCaption = TimelineCaption(self)
     // Keep the immutable text with its post. Short links and video lookups
     // still need the asynchronous title resolver and its error UI.
     @MainActor lazy var preparedCaption: AttributedString? = {
@@ -348,7 +349,7 @@ enum PostChange {
     func openLatest(mid: Int?) async {
         if !newIDs.isSubset(of: Set(items.map(\.id))) {
             await load(mid: mid, reset: true, incremental: true, restoring: true)
-            if error != nil { return }
+            if error != nil || Task.isCancelled { return }
         }
         revealNewPosts()
     }
@@ -361,12 +362,14 @@ enum PostChange {
         var ids: Set<String>
         var next: String
         var more: Bool
+        var countNew: Bool
     }
     private var tails = [Tail]()
     private var retainedTail: Tail? { tails.last }
-    var gapBefore: String? {
+    var gapBefore: String? { gapBefore(in: items) }
+    func gapBefore(in rows: [Post]) -> String? {
         guard let tail = retainedTail else { return nil }
-        return items.first { tail.ids.contains($0.id) }?.id
+        return rows.first { tail.ids.contains($0.id) }?.id
     }
     @Published var busy = false
     @Published var error: String?
@@ -516,23 +519,20 @@ enum PostChange {
             if let id = initialID, decoded.first?.id != id { throw ClientError("动态不存在或不可见") }
             var ids = reset ? Set<String>() : Set(items.map(\.id))
             let added = decoded.filter { ids.insert($0.id).inserted }
-            // A manual refresh can return the same post IDs. Signal the
-            // scroll view explicitly, without losing a restored sidebar anchor.
-            if reset && !restoring {
-                visiblePost = nil
-                topRevision &+= 1
-            }
-            if !searchTerm.isEmpty { searchPage = reset ? 1 : searchPage + 1 }
-            if reset && !restoring {
-                newIDs.removeAll()
-                newCount = 0
-            }
-            if reset && restoring && incremental && searchTerm.isEmpty {
-                newIDs.formUnion(Set(added.map(\.id)).subtracting(items.map(\.id)))
+            func commitHead(_ batch: [Post]) {
+                guard reset else { return }
+                if !restoring {
+                    visiblePost = nil
+                    topRevision &+= 1
+                    newIDs.removeAll()
+                } else if incremental && searchTerm.isEmpty {
+                    newIDs.formUnion(Set(batch.map(\.id)).subtracting(items.map(\.id)))
+                }
                 newCount = newIDs.count
             }
+            if !searchTerm.isEmpty { searchPage = reset ? 1 : searchPage + 1 }
             if incremental, searchTerm.isEmpty, !items.isEmpty, topic == nil, initialID == nil, data.int("has_more") == 1 {
-                let tail = Tail(ids: Set(items.map(\.id)), next: cursor, more: more)
+                let tail = Tail(ids: Set(items.map(\.id)), next: cursor, more: more, countNew: restoring)
                 var batch = added
                 var next = data.text("offset")
                 var visited = Set<String>()
@@ -548,6 +548,7 @@ enum PostChange {
                     next = page.int("has_more") == 1 ? page.text("offset") : ""
                     if !reached, visited.contains(next) { throw ClientError("动态分页位置没有前进，请重新刷新") }
                 }
+                commitHead(batch)
                 let end = items.prefix(batch.count).lastIndex { ids.contains($0.id) }
                 let old = items.dropFirst(end.map { $0 + 1 } ?? 0).filter { !ids.contains($0.id) }
                 if reached {
@@ -568,6 +569,13 @@ enum PostChange {
             if !reset, let tail = retainedTail {
                 let reached = decoded.contains { tail.ids.contains($0.id) }
                 let boundary = items.firstIndex { tail.ids.contains($0.id) } ?? items.endIndex
+                if !reached && data.int("has_more") == 1 && (data.text("offset").isEmpty || data.text("offset") == cursor) {
+                    throw ClientError("动态分页位置没有前进")
+                }
+                if tail.countNew && !newIDs.isEmpty {
+                    newIDs.formUnion(added.map(\.id))
+                    newCount = newIDs.count
+                }
                 items.insert(contentsOf: added, at: boundary)
                 if reached {
                     cursor = tail.next
@@ -576,7 +584,6 @@ enum PostChange {
                 } else {
                     let next = data.text("offset")
                     if data.int("has_more") == 1, !next.isEmpty {
-                        guard next != cursor else { throw ClientError("动态分页位置没有前进") }
                         cursor = next
                     } else {
                         items.removeAll { tail.ids.contains($0.id) }
@@ -587,15 +594,20 @@ enum PostChange {
                 }
                 return
             }
-            if reset { tails.removeAll() }
+            let continuation = data.text("offset")
+            if !reset && data.int("has_more") == 1 && (continuation.isEmpty || continuation == cursor) {
+                throw ClientError("动态分页位置没有前进，请刷新列表")
+            }
             if reset {
+                commitHead(added)
+                tails.removeAll()
                 items = added
                 cursor = ""
             } else {
                 items += added
             }
-            more = data.int("has_more") == 1 && !data.text("offset").isEmpty && data.text("offset") != cursor
-            cursor = data.text("offset")
+            more = data.int("has_more") == 1 && !continuation.isEmpty
+            cursor = continuation
             if initialID != nil, let post = decoded.first {
                 fullError = nil
                 do {

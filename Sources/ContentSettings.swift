@@ -132,7 +132,7 @@ struct SkipSettings: View {
             SettingsNote("开启后，播放普通视频会向 www.bsbsb.top 发送 BV 号与分集编号查询片段。无痕模式下不查询。")
         }
         Section("SponsorBlock 跳过类别") {
-            SponsorCategories(enabled: $categories)
+            SponsorCategories(enabled: $categories).id("categories")
         }
     }
 }

@@ -408,7 +408,7 @@ struct LiveFilterSettings: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("关键词")
-                    TextEditor(text: $blocked).pointerHighlight().frame(height: 66)
+                    TextEditor(text: $blocked).pointerHighlight().frame(height: 66).id("chatBlock")
                 }
                 VStack(alignment: .leading) {
                     Text("用户 UID")

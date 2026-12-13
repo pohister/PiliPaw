@@ -62,8 +62,8 @@ import SwiftUI
     // NSImage on the main thread when a batch of covers arrives together.
     func cachedBitmap(_ key: String) -> CGImage? { cache.object(forKey: key as NSString) }
     #if CONTRACT_CHECK
-        func seedOriginal(_ image: CGImage, source: String) {
-            cache.setObject(image, forKey: (source + "@original") as NSString)
+        func seedOriginal(_ image: CGImage, source: String, width: Int? = nil) {
+            cache.setObject(image, forKey: (source + "@" + (width.map(String.init) ?? "original")) as NSString)
         }
     #endif
     // Share the visible cells' cache and downloads. Limit speculation to two

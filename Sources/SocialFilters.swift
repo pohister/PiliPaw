@@ -15,7 +15,7 @@ struct SocialFeedPreferences: View {
                 Text("投稿").tag("video")
                 Text("番剧").tag("pgc")
                 Text("专栏").tag("article")
-            }.pointerHighlight()
+            }.id("dynamicFilters").pointerHighlight()
             Toggle("屏蔽带货动态和相关转发", isOn: $hideGoods)
             Toggle("显示动态警告和争议提示", isOn: $disputes)
             Toggle("显示动态互动内容", isOn: $interactions)

@@ -10,7 +10,8 @@ struct ReplyArchive: Codable, Identifiable {
     let when: Date
     static func key(_ user: Int) -> String { "myReplies.\(user)" }
     static func load(user: Int) throws -> [Self] {
-        guard let data = UserDefaults.standard.data(forKey: key(user)) else { return [] }
+        guard let raw = UserDefaults.standard.object(forKey: key(user)) else { return [] }
+        guard let data = raw as? Data else { throw ClientError("本机评论记录格式无效，已保留原件") }
         return try JSONDecoder().decode([Self].self, from: data)
     }
     static func save(_ rows: [Self], user: Int) throws {

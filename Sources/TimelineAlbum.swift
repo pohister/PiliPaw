@@ -13,14 +13,19 @@ struct TimelineAlbum: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Album, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
-        let columns = Self.columns(width)
-        let rows = (sources.count + columns - 1) / columns
-        return CGSize(width: width, height: CGFloat(rows) * (Self.tile + Self.spacing) - Self.spacing)
+        return CGSize(width: width, height: Self.height(width, sources.count))
+    }
+    private static func height(_ width: CGFloat, _ count: Int) -> CGFloat {
+        let n = columns(width)
+        return max(0,CGFloat((count+n-1)/n) * (tile+spacing) - spacing)
     }
 
     func makeNSView(context: Context) -> Album { Album() }
 
     func updateNSView(_ album: Album, context: Context) {
+        bind(album)
+    }
+    func bind(_ album: Album) {
         album.open = open
         guard album.sources != sources else { return }
         album.cancel()
@@ -72,11 +77,17 @@ struct TimelineAlbum: NSViewRepresentable {
 
     final class Album: NSView {
         var sources = [String]()
+        func height(_ width: CGFloat) -> CGFloat { TimelineAlbum.height(width, sources.count) }
         fileprivate var tiles = [Tile]()
         var workers = [Task<Void, Never>]()
         func cancel() {
             workers.forEach { $0.cancel() }
             workers.removeAll()
+        }
+        func reset() {
+            cancel()
+            sources = []
+            for tile in tiles { tile.reset() }
         }
         var open: ((Int) -> Void)?
         override var isFlipped: Bool { true }
@@ -121,6 +132,7 @@ struct TimelineAlbum: NSViewRepresentable {
             image = nil
         }
         func showCached(_ url: String) -> Bool {
+            photo.borderWidth = 0
             photo.contents = ImageStore.shared.cachedBitmap(url + "@400")
             image = nil
             return photo.contents != nil

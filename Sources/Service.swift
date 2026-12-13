@@ -398,11 +398,13 @@ actor BiliService {
     func detail(_ bvid: String) async throws -> Detail {
         let data = try await request("/x/web-interface/view", ["bvid": bvid]).object("data")
         guard let video = Video(data) else { throw ClientError("视频不存在或暂不可用") }
-        let parts = data.items("pages").map {
-            let frame = $0.text("first_frame")
-            return Part(id: $0.int("cid"), name: $0.text("part"), duration: $0.int("duration"),
+        let pages = data.items("pages")
+        let parts = pages.enumerated().map { index, entry in
+            let frame = entry.text("first_frame")
+            return Part(id: entry.int("cid"), name: entry.text("part"), duration: entry.int("duration"),
                         cover: frame.isEmpty ? video.cover : https(frame),
-                        stats: Self.episodeStats($0, parent: data, scope: "全稿"))
+                        stats: Self.episodeStats(entry, parent: data, scope: "全稿"),
+                        page: pages.count > 1 ? index + 1 : nil)
         }
         guard !parts.isEmpty else { throw ClientError("没有找到可用分集") }
         return Detail(

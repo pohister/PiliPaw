@@ -18,7 +18,19 @@ extension Color {
         }
     }
 #endif
+// The last player can outlive the main SwiftUI window.
+@MainActor private final class NativeDelegate: NSObject, NSApplicationDelegate {
+    weak var library: Library?
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let library else { return }
+        library.saveSession()
+        CastSession.shared.close()
+        for session in library.presentation.players { session.close() }
+    }
+}
+
 struct NativeApp: App {
+    @NSApplicationDelegateAdaptor(NativeDelegate.self) private var delegate
     @StateObject private var library = Library()
     @AppStorage("nativeTheme") var theme = "system"
     private var scheme: ColorScheme? { theme == "dark" ? .dark : theme == "light" ? .light : nil }
@@ -27,11 +39,7 @@ struct NativeApp: App {
             Shell(library: library).modifier(SocialNotificationMonitor(library: library)).preferredColorScheme(scheme)
                 .frame(minWidth: 860, minHeight: 550)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    library.saveSession()
-                    CastSession.shared.close()
-                    for session in library.presentation.players { session.close() }
-                }
+                .onAppear { delegate.library = library }
         }
         .defaultSize(width: 1260, height: 820)
         .commands {

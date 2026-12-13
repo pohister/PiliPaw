@@ -7,7 +7,7 @@ struct SettingsArchive: Codable {
     let numbers: [String: Double]
     let strings: [String: String]
     static let addedFlags = [
-        "preferAV1", "autoSwitchRoute", "autoDualCaptions", "dynamicUnread", "laterUnfinished", "laterAscending",
+        "preferAV1", "autoSwitchRoute", "decodeAhead", "autoDualCaptions", "dynamicUnread", "laterUnfinished", "laterAscending",
         "mediaKeys", "miniOnTop", "offlineResume", "temporarySpeed", "socialRefresh", "noteScreenshots",
         "checkReplyVisibility", "autoOutline", "searchSuggestions",
     ]

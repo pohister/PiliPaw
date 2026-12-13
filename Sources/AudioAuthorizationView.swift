@@ -20,6 +20,14 @@ struct MobileAuthorization: View {
     let scope: MobileScope
     @Binding var grant: MobileGrant?
     @StateObject private var flow = MobileAuthorizationFlow()
+    private var owner: Int? {
+        if case .recommendation = scope { return library.recommendationProfile?.mid }
+        return library.account?.mid
+    }
+    private var service: BiliService {
+        if case .recommendation = scope, let role = library.roles[.recommendation] { return role.api }
+        return .shared
+    }
     private let registration = MobileRegistration(info: Bundle.main.infoDictionary ?? [:])
 
     var body: some View {
@@ -51,7 +59,7 @@ struct MobileAuthorization: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .onDisappear { flow.stop() }
-        .onChange(of: library.account?.mid) { _, mid in
+        .onChange(of: owner) { _, mid in
             if mid != user {
                 flow.stop()
                 flow.notice = "账号已切换，请关闭面板后重试"
@@ -59,7 +67,7 @@ struct MobileAuthorization: View {
         }
     }
     private func start(_ registration: MobileRegistration) {
-        guard !flow.busy, library.account?.mid == user else { return }
+        guard !flow.busy, owner == user else { return }
         flow.busy = true
         flow.notice = nil
         flow.job = Task {
@@ -80,9 +88,9 @@ struct MobileAuthorization: View {
                 }
                 try Task.checkCancellation()
                 flow.image = nil
-                let web = try await BiliService.shared.account()
+                let web = try await service.account()
                 try Task.checkCancellation()
-                guard library.account?.mid == user, web?.mid == user else { throw ClientError("网页登录已失效或登录账号已切换") }
+                guard owner == user, web?.mid == user else { throw ClientError("网页登录已失效或登录账号已切换") }
                 grant = result
             } catch {
                 if !Task.isCancelled { flow.notice = error.localizedDescription }

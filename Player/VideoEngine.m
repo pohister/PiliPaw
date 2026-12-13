@@ -8,6 +8,9 @@
 #import <mpv/render_gl.h>
 #import <dlfcn.h>
 #import <stdatomic.h>
+#if SCROLL_CHECK
+#import <libproc.h>
+#endif
 
 @interface VideoSurface : NSView
 @end
@@ -63,10 +66,15 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
     CGLPixelFormatObj _format;
     CVOpenGLTextureCacheRef _cache;
     CVPixelBufferPoolRef _pool;
+    CMVideoFormatDescriptionRef _pixelFormat;
+    NSDictionary *_allocationLimit, *_streamInfo;
     AVSampleBufferVideoRenderer *_display;
     dispatch_queue_t _control;
     dispatch_queue_t _render;
-    dispatch_source_t _ticks;
+    dispatch_source_t _ticks, _events;
+    atomic_bool _diagnosticMode;
+    int _tickRate;
+    int _stablePaused;
     dispatch_source_t _frames;
     int _width, _height;
     NSInteger _animeLevel;
@@ -77,7 +85,8 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
 #if SCROLL_CHECK
     atomic_uint _startGap, _lateStart, _setupTime, _mpvTime, _flushTime, _cpuTime, _idleTime;
     CFTimeInterval _lastStart, _lastEnd;
-    atomic_uint_fast64_t _notified;
+    atomic_uint_fast64_t _notified, _previousSignal;
+    atomic_uint _callbackGap, _queueDelay, _signalToDisplay;
 #endif
     BOOL _loaded;
     BOOL _failed;
@@ -87,6 +96,7 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
     if ((self = [super init])) {
         _view = [[VideoSurface alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
         _view.wantsLayer = YES;
+        _allocationLimit = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @8};
         _display = ((AVSampleBufferDisplayLayer *)_view.layer).sampleBufferRenderer;
         _control = dispatch_queue_create("native.mpv.control", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_attr_t renderAttr = dispatch_queue_attr_make_with_qos_class(
@@ -110,7 +120,10 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
 static void requestFrame(void *context) {
     VideoEngine *engine = (__bridge VideoEngine *)context;
     uint_fast64_t empty = 0;
-    atomic_compare_exchange_strong(&engine->_notified, &empty, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+    uint_fast64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    uint_fast64_t previous = atomic_exchange(&engine->_previousSignal, now);
+    if (previous && now > previous) trackPeak(&engine->_callbackGap, (now - previous) / 1e9);
+    atomic_compare_exchange_strong(&engine->_notified, &empty, now);
     dispatch_source_merge_data(engine->_frames, 1);
 }
 #else
@@ -170,13 +183,16 @@ static void requestFrame(void *context) {
 }
 
 - (void)present:(CVPixelBufferRef)pixel {
-    CMVideoFormatDescriptionRef fmt = NULL;
+    // The buffer pool is stable for a video configuration. Reuse its description
+    // on the render queue, including the attachment check for a format change.
     CMSampleBufferRef sample = NULL;
     CMSampleTimingInfo timing = {kCMTimeInvalid, CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid};
-    if (CMVideoFormatDescriptionCreateForImageBuffer(NULL, pixel, &fmt) == noErr) {
-        CMSampleBufferCreateReadyWithImageBuffer(NULL, pixel, fmt, &timing, &sample);
-        CFRelease(fmt);
+    if (_pixelFormat && !CMVideoFormatDescriptionMatchesImageBuffer(_pixelFormat, pixel)) {
+        CFRelease(_pixelFormat);
+        _pixelFormat = NULL;
     }
+    if (_pixelFormat || CMVideoFormatDescriptionCreateForImageBuffer(NULL, pixel, &_pixelFormat) == noErr)
+        CMSampleBufferCreateReadyWithImageBuffer(NULL, pixel, _pixelFormat, &timing, &sample);
     if (!sample) {
         [self fail:@"视频帧格式转换失败"];
         return;
@@ -196,10 +212,13 @@ static void requestFrame(void *context) {
     uint_fast64_t notified = atomic_exchange(&_notified, 0);
     if (notified) {
         double lag = (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - notified) / 1e6;
-        if (lag > 5.56) fprintf(stderr, "render queue delay %.2f ms at host %.3f\n", lag, CACurrentMediaTime());
+        trackPeak(&_queueDelay, lag / 1000);
     }
 #endif
     [self drawFrameForced:NO];
+#if SCROLL_CHECK
+    if (notified) trackPeak(&_signalToDisplay, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - notified) / 1e9);
+#endif
 }
 
 - (void)drawFrameForced:(BOOL)force {
@@ -222,7 +241,7 @@ static void requestFrame(void *context) {
 #endif
         CVPixelBufferRef pixel = NULL;
         CVOpenGLTextureRef texture = NULL;
-        NSDictionary *limits = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @8};
+        NSDictionary *limits = _allocationLimit;
         CVReturn result = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
             NULL, _pool, (__bridge CFDictionaryRef)limits, &pixel);
         if (result == kCVReturnWouldExceedAllocationThreshold) {
@@ -305,6 +324,32 @@ static void requestFrame(void *context) {
     });
 }
 
+// mpv can notify from a decoder or audio thread. Drain the events on _control.
+static void wakeControl(void *context) {
+    dispatch_source_merge_data((__bridge dispatch_source_t)context, 1);
+}
+
+- (void)scheduleTicks:(int)hz {
+    if (!_ticks || _tickRate == hz || atomic_load(&_closing)) return;
+    _tickRate = hz;
+    if (hz > 0) {
+        dispatch_source_set_timer(_ticks, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / hz),
+                                  NSEC_PER_SEC / hz, 5 * NSEC_PER_MSEC);
+    } else {
+        dispatch_source_set_timer(_ticks, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    }
+}
+
+- (BOOL)diagnostics {
+    return atomic_load(&_diagnosticMode);
+}
+- (void)setDiagnostics:(BOOL)enabled {
+    if (atomic_exchange(&_diagnosticMode, enabled) == enabled) return;
+    dispatch_async(_control, ^{
+        if (self->_player && !atomic_load(&self->_closing)) [self tick];
+    });
+}
+
 - (void)tick {
     if (!_player || atomic_load(&_closing) || _failed) return;
     BOOL sought = NO;
@@ -312,6 +357,11 @@ static void requestFrame(void *context) {
     while ((event = mpv_wait_event(_player, 0))->event_id != MPV_EVENT_NONE) {
         if (event->event_id == MPV_EVENT_SEEK) sought = YES;
         if (event->event_id == MPV_EVENT_FILE_LOADED) _loaded = YES;
+        if (event->event_id == MPV_EVENT_VIDEO_RECONFIG || event->event_id == MPV_EVENT_AUDIO_RECONFIG ||
+            event->event_id == MPV_EVENT_FILE_LOADED || event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+            _streamInfo = nil;
+            _stablePaused = 0;
+        }
         if (event->event_id == MPV_EVENT_VIDEO_RECONFIG || event->event_id == MPV_EVENT_FILE_LOADED) {
             [self resizeOutput];
         }
@@ -325,19 +375,52 @@ static void requestFrame(void *context) {
         }
     }
     if (!_loaded) return;
+    BOOL detailed = atomic_load(&_diagnosticMode);
+    BOOL paused = flag(_player, "pause"), ended = flag(_player, "eof-reached");
+    BOOL buffering = flag(_player, "paused-for-cache");
+    if (!_streamInfo || detailed) {
+        _streamInfo = @{@"width": @(number(_player, "width")), @"height": @(number(_player, "height")),
+                        @"codec": stringValue(_player, "video-format"), @"audio": stringValue(_player, "audio-codec-name")};
+    }
+    unsigned frames = atomic_load(&_rendered);
+    BOOL ready = frames > 0 || ([_streamInfo[@"width"] intValue] == 0 && [_streamInfo[@"audio"] length] > 0);
+    if (!ready) _streamInfo = nil;
+    if (ready && (paused || ended) && !buffering && !sought) {
+        if (_stablePaused < 3) ++_stablePaused;
+    } else {
+        _stablePaused = 0;
+    }
+    [self scheduleTicks:_stablePaused >= 3 ? (detailed ? 2 : 0) : 8];
     double mediaTime = number(_player, "time-pos");
     CFTimeInterval sampledAt = CACurrentMediaTime();
-    [self send:@{@"time": @(mediaTime), @"seek": @(sought), @"host": @(sampledAt), @"duration": @(number(_player, "duration")),
-        @"paused": @(flag(_player, "pause")), @"buffering": @(flag(_player, "paused-for-cache")),
-        @"ended": @(flag(_player, "eof-reached")), @"rate": @(number(_player, "speed")),
-        @"width": @(number(_player, "width")), @"height": @(number(_player, "height")),
+    NSMutableDictionary *state = [@{
+        @"time": @(mediaTime), @"seek": @(sought), @"host": @(sampledAt),
+        @"duration": @(number(_player, "duration")), @"rate": @(number(_player, "speed")),
+        @"paused": @(paused), @"buffering": @(buffering), @"ended": @(ended), @"frames": @(frames)
+    } mutableCopy];
+    if (_streamInfo) [state addEntriesFromDictionary:_streamInfo];
+#if SCROLL_CHECK
+    if (detailed) {
+        state[@"mpvUS"] = @(mpv_get_time_us(_player));
+        struct rusage_info_v6 info = {};
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&info) == 0) {
+            state[@"energyNJ"] = @(info.ri_energy_nj);
+            state[@"footprint"] = @(info.ri_phys_footprint);
+        }
+    }
+#endif
+    if (detailed) [state addEntriesFromDictionary:@{
         @"fps": @(number(_player, "container-fps")), @"sync": @(number(_player, "avsync")),
-        @"drops": @(number(_player, "frame-drop-count")), @"frames": @(atomic_load(&_rendered)),
+        @"drops": @(number(_player, "frame-drop-count")),
         @"decoderDrops": @(number(_player, "decoder-frame-drop-count")),
         @"cached": @(number(_player, "demuxer-cache-duration")), @"readBPS": @(number(_player, "cache-speed")),
         @"shader": @(_animeLevel),
         @"poolSkips": @(atomic_load(&_poolSkips)),
 #if SCROLL_CHECK
+        @"callbackGapMS": @(atomic_exchange(&_callbackGap, 0) / 1000.0),
+        @"queueMS": @(atomic_exchange(&_queueDelay, 0) / 1000.0),
+        @"callbackEndMS": @(atomic_exchange(&_signalToDisplay, 0) / 1000.0),
+        @"audioPTS": @(number(_player, "audio-pts")),
         @"gapMS": @(atomic_exchange(&_startGap, 0) / 1000.0),
         @"startLateMS": @(atomic_exchange(&_lateStart, 0) / 1000.0),
         @"deliveryMS": @(atomic_exchange(&_idleTime, 0) / 1000.0),
@@ -348,8 +431,9 @@ static void requestFrame(void *context) {
 #endif
         @"renderMS": @(atomic_exchange(&_renderUS, 0) / 1000.0),
         @"enqueueMS": @(atomic_exchange(&_enqueueUS, 0) / 1000.0),
-        @"codec": stringValue(_player, "video-format"), @"hw": stringValue(_player, "hwdec-current"),
-        @"audio": stringValue(_player, "audio-codec-name")}];
+        @"hw": stringValue(_player, "hwdec-current")
+    }];
+    [self send:state];
 }
 
 - (void)openVideo:(NSString *)video audio:(NSString *)audio start:(double)start
@@ -373,6 +457,17 @@ static void requestFrame(void *context) {
             @"speed": @(rate).stringValue, @"volume": @(volume).stringValue,
             @"start": @(start).stringValue, @"pause": paused ? @"yes" : @"no"
         };
+        // Bound decoder lookahead independently of the user's network cache.
+        // Live playback keeps its existing low-latency pipeline.
+        BOOL decodeAhead = ![prefs objectForKey:@"decodeAhead"] || [prefs boolForKey:@"decodeAhead"];
+        if (!self.live && decodeAhead) {
+            if (mpv_set_option_string(p, "ad-queue-enable", "yes") < 0 ||
+                mpv_set_option_string(p, "vd-queue-enable", "yes") < 0 ||
+                mpv_set_option_string(p, "vd-queue-max-samples", "6") < 0) {
+                [self fail:@"独立解码队列不可用，请在“线路与缓冲”中关闭后重试"];
+                return;
+            }
+        }
 #if SCROLL_CHECK
         NSString *stats = NSProcessInfo.processInfo.environment[@"PILI_MPV_STATS"];
         if (stats.length && mpv_set_option_string(p, "dump-stats", stats.fileSystemRepresentation) < 0) {
@@ -403,10 +498,17 @@ static void requestFrame(void *context) {
             [self fail:@"无法打开该视频"]; return;
         }
         self->_ticks = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self->_control);
-        dispatch_source_set_timer(self->_ticks, DISPATCH_TIME_NOW, NSEC_PER_SEC / 8, 5 * NSEC_PER_MSEC);
+        [self scheduleTicks:8];
         __weak VideoEngine *weak = self;
         dispatch_source_set_event_handler(self->_ticks, ^{ [weak tick]; });
         dispatch_resume(self->_ticks);
+        self->_events = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, self->_control);
+        dispatch_source_set_event_handler(self->_events, ^{
+            VideoEngine *engine = weak;
+            if (engine && engine->_tickRate < 8) [engine tick];
+        });
+        dispatch_resume(self->_events);
+        mpv_set_wakeup_callback(p, wakeControl, (__bridge void *)self->_events);
     });
 }
 
@@ -462,6 +564,8 @@ static void requestFrame(void *context) {
     if (atomic_exchange(&_closing, true)) return;
     self.onUpdate = nil;
     dispatch_async(_control, ^{
+        if (self->_player) mpv_set_wakeup_callback(self->_player, NULL, NULL);
+        if (self->_events) dispatch_source_cancel(self->_events);
         if (self->_ticks) dispatch_source_cancel(self->_ticks);
         dispatch_sync(self->_render, ^{
             if (self->_gl) CGLSetCurrentContext(self->_gl);
@@ -474,6 +578,7 @@ static void requestFrame(void *context) {
             if (self->_fbo) glDeleteFramebuffers(1, &self->_fbo);
             if (self->_cache) CFRelease(self->_cache);
             if (self->_pool) CVPixelBufferPoolRelease(self->_pool);
+            if (self->_pixelFormat) CFRelease(self->_pixelFormat);
             CGLSetCurrentContext(NULL);
             if (self->_gl) CGLReleaseContext(self->_gl);
             if (self->_format) CGLReleasePixelFormat(self->_format);

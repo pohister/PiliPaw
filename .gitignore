@@ -1,3 +1,4 @@
 .build/
+.native-sdk/
 test-results/
 .DS_Store

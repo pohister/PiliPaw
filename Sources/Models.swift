@@ -151,6 +151,7 @@ struct Video: Identifiable, Codable, Hashable {
     var aid: Int?
     var mid: Int?
     var partIndex: Int?
+    var explicitStart: Bool?
     var seasonType: Int?
     var requestedEpisode: Int?
     var recommendationViews: Int?
@@ -269,6 +270,7 @@ struct Part: Identifiable {
     var edge: Int? = nil
     var cover = ""
     var stats = EpisodeStats()
+    var page: Int?
 }
 
 struct EpisodeStats {
@@ -340,7 +342,8 @@ struct Source: Identifiable {
     func selecting(videoID: Int? = nil, audioID: Int? = nil) -> Source {
         var result = self
         if let id = audioID, let track = audioTracks.first(where: { $0.id == id }) {
-            result.audio = track.routes.first
+            let host = URL(string: result.video)?.host
+            result.audio = track.routes.first { URL(string: $0)?.host == host } ?? track.routes.first
         }
         if let id = videoID, let track = videoTracks.first(where: { $0.id == id }), let primary = track.routes.first {
             result.routes = track.routes
@@ -353,8 +356,22 @@ struct Source: Identifiable {
     }
     func usingRoute(_ url: String) -> Source {
         var result = self
-        if routes.contains(url) { result.video = url }
+        guard routes.contains(url) else { return self }
+        result.video = url
+        if let host = URL(string:url)?.host,
+           let audio = selectedAudio?.routes.first(where: { URL(string:$0)?.host == host }) {
+            result.audio = audio
+        }
         return result
+    }
+
+    func fallback(excluding used: Set<String>) -> Source? {
+        let picture = routes.first { !used.contains($0) }
+        let sound = selectedAudio?.routes.first { !used.contains($0) }
+        guard picture != nil || sound != nil else { return nil }
+        var next = picture.map(usingRoute) ?? self
+        if let sound, next.audio.map(used.contains) != false { next.audio = sound }
+        return next
     }
 }
 

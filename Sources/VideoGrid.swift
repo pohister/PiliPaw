@@ -440,7 +440,12 @@ final class VideoScrollView: NSScrollView {
             library.scrollTarget = lastTop
             library.scrollOffset = offset
         }
-        let viewport = PageViewport(y: rect.minY, content: metrics.height, height: rect.height)
+        var endOfPage = metrics.height
+        if space == nil, let count = library.freshCount, count < videos.count {
+            let row = metrics.slot(for: count) / metrics.columns
+            endOfPage = metrics.rows[row]
+        }
+        let viewport = PageViewport(y: rect.minY, content: endOfPage, height: rect.height)
         var prepare: PageTrigger.Prepare?
         if space == nil { prepare = { [weak self] in self?.prepareNextPage() } }
         pager.update(viewport, ready: ready, prepare: prepare) {

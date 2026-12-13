@@ -7,7 +7,7 @@ import SwiftUI
 // a separate heartbeat so scheduling gaps are not attributed to ImageIO.
 enum ScrollTrace {
     private static let names = ["network", "decode", "publish", "column", "measure", "bind", "row",
-                                "scroll", "layout", "heartbeat", "main"]
+                                "scroll", "layout", "heartbeat", "main", "createPost"]
     private static let lock = NSLock()
     private static var events = [(Double, String, Double)]()
     static func event(_ name: String, _ start: Double = 0) {
@@ -172,6 +172,17 @@ private final class ScrollWindow: NSWindow {
             "rate \(String(format:"%.2f",Double(values.count)/(last-began))) ticks \(values.count) p50 \(pct(0.5)) p95 \(pct(0.95)) p99 \(pct(0.99)) max \(pct(1)) ms >16.7 \(values.filter{$0>16.7}.count) >25 \(values.filter{$0>25}.count) >50 \(values.filter{$0>50}.count) distance \(Int(extent))"
     }
 }
+enum ScrollRowMode: String, CaseIterable {
+    case original, text, albums
+    func includes(_ post: Post) -> Bool {
+        switch self {
+        case .original: return false
+        case .text: return post.segment.pictures.isEmpty
+        case .albums: return true
+        }
+    }
+}
+
 @main struct ScrollCheck {
     @MainActor static func find(_ view: NSView) -> [NSScrollView] {
         var result = [NSScrollView]()
@@ -318,7 +329,7 @@ private final class ScrollWindow: NSWindow {
             return
         }
         if CommandLine.arguments.contains("--stationary"), let movie {
-            for pass in 1...4 {
+            for pass in 1...(CommandLine.arguments.contains("--long") ? 8 : 4) {
                 movie.beginPass()
                 try await Task.sleep(for: .milliseconds(2500))
                 try movie.endPass()
@@ -326,9 +337,39 @@ private final class ScrollWindow: NSWindow {
             }
             return
         }
-        for pass in 1...(CommandLine.arguments.contains("--long") ? 8 : 2) {
+        // A single in-memory feed for the entire forward/reverse comparison.
+        // Recreate the host content each pass, keeping playback and image caches warm.
+        let compare = timeline && CommandLine.arguments.contains("--compare-rows")
+        var order = ScrollRowMode.allCases
+        if CommandLine.arguments.contains("--reverse") { order.reverse() }
+        order += order.reversed()
+        let count = compare ? order.count : (CommandLine.arguments.contains("--long") ? 8 : 2)
+        let snapshot = posts.items
+        for pass in 1...count {
+            var target = view
+            if compare {
+                let fixed = PostModel()
+                fixed.items = snapshot
+                fixed.more = false
+                var feed = DynamicView(library: library, mid: nil, following: fixed)
+                let mode = order[pass - 1]
+                feed.rowMode = mode
+                let selected = snapshot.filter {
+                    mode.includes($0) && TimelineCard.supports($0, owner: library.account?.mid, disputes: false)
+                }
+                host.rootView = AnyView(feed.pointerControls().id(pass)).frame(width: frame.width, height: frame.height)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(260))
+                guard let list = find(host).max(by: {
+                    ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+                }), let height = list.documentView?.bounds.height, height > 15000,
+                    list.contentView.bounds.minY <= 1
+                else { throw ClientError("对照列表未从顶部加载完整样本") }
+                target = list
+                print("row mode", mode.rawValue, "native", selected.count, "height", height)
+            }
             changes = 0
-            let m = ScrollMeter(view)
+            let m = ScrollMeter(target)
             if (comments && !CommandLine.arguments.contains("--regular")) || CommandLine.arguments.contains("--fast") {
                 m.speed = 11520
                 m.duration = 2.5

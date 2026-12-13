@@ -521,8 +521,11 @@ extension PagingCheck {
         try check(player.panel == .parts, "第二次独立手势没有切到分集")
         wheel(-70, 0, .began)
         wheel(0, 0, .ended)
-        try check(player.panel == .parts, "最后一个选项越界")
-        for expected in [Panel.comments, .related] {
+        try check(player.panel == .transcript, "分集之后没有切到文稿")
+        wheel(-70, 0, .began)
+        wheel(0, 0, .ended)
+        try check(player.panel == .transcript, "最后一个选项越界")
+        for expected in [Panel.parts, .comments, .related] {
             wheel(26, 0, .began)
             wheel(28, 1, .changed)
             wheel(0, 0, .ended)

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import QuartzCore
 import SwiftUI
 import WebKit
@@ -19,6 +20,9 @@ import WebKit
         var args = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         args["speed"] = CommandLine.arguments.contains("--triple") ? 3.0 : 1.0
         if CommandLine.arguments.contains("--live-data") { args["bullets"] = true }
+        if CommandLine.arguments.contains("--prebuffer") { args["cacheLimit"] = 512 }
+        args["preferAV1"] = false
+        args["audioFormat"] = 30280
         args["volume"] = 0.0
         args["incognito"] = true
         args["autoFullScreen"] = false
@@ -37,6 +41,13 @@ import WebKit
             if let error = posts.error ?? posts.pageError { throw ClientError(error) }
             if posts.items.count >= 80 || !posts.more { break }
         }
+        let cards = posts.items.filter { TimelineCard.supports($0, owner: profile.mid, disputes: false) }
+        let rows = posts.items.map { post in
+            [post.id, post.segment.text, post.original?.text ?? "", post.video?.title ?? "",
+             post.metadata.interactions.map(\.text).joined()].joined(separator: "\n")
+        }.joined(separator: "\n")
+        let sample = SHA256.hash(data: Data(rows.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        print("native feed rows", cards.count, "albums", cards.filter { !$0.pictures.isEmpty }.count, "sample", sample)
         print("online posts", posts.items.count, "albums", posts.items.filter { !$0.pictures.isEmpty }.count,
               "linked", posts.items.filter { $0.segment.captionLine != nil || $0.original?.captionLine != nil }.count,
               "reposts", posts.items.filter { $0.original != nil }.count,
@@ -58,7 +69,11 @@ import WebKit
             if hevc && !(stream.codec.hasPrefix("hev1") || stream.codec.hasPrefix("hvc1")) {
                 throw ClientError("未取得 4K HEVC 片源")
             }
-            source = stream
+            let route = UserDefaults.standard.integer(forKey: "route")
+            guard stream.routes.indices.contains(route) else { throw ClientError("测试线路不存在") }
+            source = stream.usingRoute(stream.routes[route])
+            print("routes", stream.routes.count, "selected", route, "audio", stream.selectedAudio?.id ?? 0,
+                  "bitrate", stream.selectedVideo?.bandwidth ?? 0)
             if CommandLine.arguments.contains("--live-data") {
                 player.report = nil
                 player.record = nil
@@ -95,9 +110,11 @@ import WebKit
             if player.detail == nil { player.video = Video(id: "BV0000000001", title: "4K 同时播放") }
             player.theater = true
         }
+        if CommandLine.arguments.contains("--prebuffer") { player.clock.paused = true }
         player.switchQuality(source)
         if player.part != nil { player.fetchBullets(at: 0) }
         guard let engine = player.engine else { throw ClientError("未创建播放器") }
+        engine.diagnostics = true
         let handler = engine.onUpdate
         engine.onUpdate = { [weak self] state in
             handler?(state)
@@ -122,6 +139,25 @@ import WebKit
     }
 
     func waitUntilReady() async throws {
+        if CommandLine.arguments.contains("--prebuffer") {
+            let target = Double(UserDefaults.standard.string(forKey: "reserve") ?? "") ?? 80.0
+            let begin = CACurrentMediaTime()
+            var next = 0.0
+            while true {
+                let elapsed = CACurrentMediaTime() - begin
+                if let error = player.failed { throw ClientError(error) }
+                let cached = last["cached"] as? Double ?? 0
+                if elapsed >= next || cached >= target {
+                    print(String(format:"reserve wall %.1f s buffer %.2f s, current read %.1f MiB/s", elapsed, cached,
+                                 (last["readBPS"] as? Double ?? 0) / 1048576))
+                    next += 5
+                }
+                if cached >= target && player.ready { break }
+                guard elapsed < 150 else { throw ClientError("未达到目标缓存量") }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            player.engine?.setPaused(false)
+        }
         let deadline = CACurrentMediaTime() + 32
         while !player.ready || player.clock.buffering || player.clock.time < 1.5 || last.int("frames") < 30 {
             if let error = player.failed { throw ClientError(error) }
@@ -155,14 +191,31 @@ import WebKit
         let wall = seconds("host")
         guard player.engine?.view.window?.occlusionState.contains(.visible) == true else { throw ClientError("播放窗口被遮挡") }
         var previous = initial
-        let keys = ["renderMS", "enqueueMS", "gapMS", "startLateMS", "setupMS", "mpvMS", "flushMS", "cpuMS", "deliveryMS"]
+        let keys = ["callbackGapMS", "queueMS", "callbackEndMS", "renderMS", "enqueueMS", "gapMS", "startLateMS", "setupMS", "mpvMS", "flushMS", "cpuMS", "deliveryMS"]
         func number(_ row: Object, _ key: String) -> Double { row[key] as? Double ?? 0 }
         func values(_ row: Object) -> String {
             keys.compactMap { key in row[key] == nil ? nil : key + "=" + String(format: "%.2f", number(row, key)) }.joined(separator: " ")
         }
+        var burst = 0, maximum = 0
+        var firstDrop: Double?
+        var recovery = 0.0
         for row in samples {
             let dropped = row.int("drops") - previous.int("drops")
+            if dropped > 0 {
+                burst += dropped
+                maximum = max(maximum, burst)
+                if firstDrop == nil { firstDrop = number(row, "host") }
+            } else {
+                burst = 0
+                if let began = firstDrop, abs(number(row, "sync")) < 0.020 {
+                    recovery = max(recovery, number(row, "host") - began)
+                    firstDrop = nil
+                }
+            }
             if dropped > 0 || number(row, "gapMS") > 16 {
+                print(String(format: "clock sample audioPTS=%.4f audioStep=%.4f mediaStep=%.4f hostStep=%.4f",
+                             number(row, "audioPTS"), number(row,"audioPTS") - number(previous,"audioPTS"),
+                             number(row,"time") - number(previous,"time"), number(row,"host") - number(previous,"host")))
                 print(String(format: "video gap t=%.3f drops=%d frames=%d avMS=%.2f cacheSec=%.2f",
                       number(row, "time"), dropped, row.int("frames") - previous.int("frames"),
                       number(row, "sync") * 1000, number(row, "cached")), values(row))
@@ -173,7 +226,16 @@ import WebKit
         for key in keys where last[key] != nil {
             peaks[key] = samples.map { number($0, key) }.max()
         }
+        if last["mpvUS"] != nil {
+            print("mpv window", initial.int("mpvUS"), last.int("mpvUS"))
+        }
+        if last["energyNJ"] != nil && initial["energyNJ"] != nil {
+            print(String(format: "process joules %.3f, peak footprint %.1f MiB",
+                         Double(delta("energyNJ")) / 1e9, Double(samples.map { $0.int("footprint") }.max() ?? 0) / 1048576))
+        }
         print("video peaks", values(peaks), "bullets", player.bullets.count)
+        print(String(format:"cache minimum %.2f seconds", samples.map { number($0, "cached") }.min() ?? 0))
+        print(String(format:"sampled burst %d recoveryTo20ms %.1f ms", maximum, recovery * 1000), "pending", firstDrop != nil)
         print(String(format: "play wall %.3f time %.3f frames %d submitHz %.2f drops %d decoderDrops %d poolSkips %d peakAVms %.2f",
                      wall, seconds("time"), delta("frames"), Double(delta("frames")) / wall,
                      delta("drops"), delta("decoderDrops"), delta("poolSkips"), 1000 * peakSync), "interrupted", interrupted)

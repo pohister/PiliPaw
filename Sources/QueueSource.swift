@@ -46,4 +46,6 @@ struct SavedWindow: Codable {
     var offline: Bool
     var frame: String?
     var mini: Bool?
+    var collection: Bool?
+    var ownsQueue: Bool?
 }

@@ -42,7 +42,7 @@ struct GeneralSettings: View {
             Slider(value: $font, in: 13...30, step: 1) { Text("专栏字号 \(Int(font))") }
         }
         Section("视频详情") {
-            Toggle("默认展开视频简介", isOn: $intro)
+            Toggle("默认展开视频简介", isOn: $intro).id("intro")
             Toggle("显示相关推荐", isOn: $related)
         }
         Section("启动") {

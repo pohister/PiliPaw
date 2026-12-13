@@ -186,7 +186,10 @@ enum PostLinks {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         if let p = query?.first(where: { $0.name == "p" })?.value.flatMap(Int.init), p > 0 { video.partIndex = p }
         if let t = query?.first(where: { $0.name == "t" })?.value.flatMap(Double.init),
-           t.isFinite, t > 0, t < Double(Int.max) { video.resume = t }
+           t.isFinite, t >= 0, t < Double(Int.max) {
+            video.resume = t
+            video.explicitStart = true
+        }
         return video
     }
 
@@ -297,48 +300,55 @@ struct PostLineView: View {
         }
         .tint(.blue)
         .environment(\.openURL, OpenURLAction { url in
-            let run = rendered.runs.first { $0.link == url }
-            if let topic = run?.postTopic, let openTopic {
-                if topic.id.isEmpty {
-                    Task {
-                        do {
-                            let items = try await BiliService.shared.socialTopics(keyword: topic.name).items("topic_items")
-                            if let match = items.first(where: { $0.text("name") == topic.name && $0.int("id") > 0 }) {
-                                openTopic(SocialTarget(id: match.text("id"), name: topic.name))
-                            } else {
-                                library.show(.web(topic.name, url))
-                            }
-                        } catch {
-                            library.flash(error.localizedDescription)
-                            library.show(.web(topic.name, url))
-                        }
-                    }
-                } else { openTopic(topic) }
-            } else if var video = PostLinks.video(url) {
-                if let label = run?.value, label.hasPrefix("▶ ") { video.title = String(label.dropFirst(2)) }
-                library.open(video)
-            } else if url.host == "b23.tv" {
-                // A click before the preview finishes joins the same lookup.
+            Self.follow(url, on: rendered, library: library, openTopic: openTopic, open: open, resolve: titles.destination)
+                ? .handled : .systemAction
+        })
+    }
+
+    static func follow(_ url: URL, on rendered: ArticleLine, library: Library,
+                       openTopic: ((SocialTarget) -> Void)?, open: OpenURLAction,
+                       resolve: ((URL) async throws -> URL)? = nil) -> Bool {
+        let run = rendered.runs.first { $0.link == url }
+        if let topic = run?.postTopic, let openTopic {
+            if topic.id.isEmpty {
                 Task {
                     do {
-                        let target = try await titles.destination(url)
-                        if let video = PostLinks.video(target) { library.open(video) }
-                        else { open(target) }
+                        let items = try await BiliService.shared.socialTopics(keyword: topic.name).items("topic_items")
+                        if let match = items.first(where: { $0.text("name") == topic.name && $0.int("id") > 0 }) {
+                            openTopic(SocialTarget(id: match.text("id"), name: topic.name))
+                        } else {
+                            library.show(.web(topic.name, url))
+                        }
                     } catch {
                         library.flash(error.localizedDescription)
-                        NSWorkspace.shared.open(url)
+                        library.show(.web(topic.name, url))
                     }
                 }
-            } else if url.host == "www.bilibili.com", url.path == "/h5/lottery/result" {
-                library.show(.web("互动抽奖", url))
-            } else if url.scheme == "https", let host = url.host, host != "bilibili.com",
-                      !host.hasSuffix(".bilibili.com") {
-                return .systemAction
-            } else {
-                open(url)
+            } else { openTopic(topic) }
+        } else if var video = PostLinks.video(url) {
+            if let label = run?.value, label.hasPrefix("▶ ") { video.title = String(label.dropFirst(2)) }
+            library.open(video)
+        } else if url.host == "b23.tv", let resolve {
+            // A click before the preview finishes joins the same lookup.
+            Task {
+                do {
+                    let target = try await resolve(url)
+                    if let video = PostLinks.video(target) { library.open(video) }
+                    else { open(target) }
+                } catch {
+                    library.flash(error.localizedDescription)
+                    NSWorkspace.shared.open(url)
+                }
             }
-            return .handled
-        })
+        } else if url.host == "www.bilibili.com", url.path == "/h5/lottery/result" {
+            library.show(.web("互动抽奖", url))
+        } else if url.scheme == "https", let host = url.host, host != "bilibili.com",
+                  !host.hasSuffix(".bilibili.com") {
+            return false
+        } else {
+            open(url)
+        }
+        return true
     }
 
     static func caption(_ line: ArticleLine) -> AttributedString {

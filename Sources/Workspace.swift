@@ -256,7 +256,8 @@ struct WorkPanel: View {
         case .cast(let video, let part, let quality):
             CastView(player: player, video: video, part: part, quality: quality)
         case .bullets: BulletList(library: library, player: player)
-        case .feedback(let video): RecommendationFeedback(library: library, video: video)
+        case .feedback(let video):
+            RecommendationFeedback(library: library, video: video).id(library.recommendationProfile?.mid)
         case .transcript: TranscriptPanel(library: library, player: player).padding()
         case .notes: NotesView(library: library, player: player)
         case .queue: QueueView(library: library, player: player)

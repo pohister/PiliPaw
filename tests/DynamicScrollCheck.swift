@@ -64,6 +64,28 @@ extension PagingCheck {
         print("dynamic position", initial, "max change", movement, "points")
         try check(initial > 100 && movement < 2, "改变焦点、加载状态或续页时动态跳动")
         print("PASS dynamic feed focus, loading and append")
+        let anchor = posts.visiblePost
+        func visibleAlbums(_ view: NSView) -> [String: CGFloat] {
+            var result = [String: CGFloat]()
+            if let album = view as? TimelineAlbum.Album, !album.visibleRect.isEmpty, let id = album.sources.first {
+                result[id] = album.convert(album.bounds,to:nil).minY
+            }
+            for child in view.subviews { result.merge(visibleAlbums(child)) { first, _ in first } }
+            return result
+        }
+        let before = visibleAlbums(content)
+        posts.items.insert(contentsOf: (100..<103).map(row), at:0)
+        try await Task.sleep(for: .milliseconds(450))
+        let delta = scroll.contentView.bounds.minY - initial
+        let after = visibleAlbums(content)
+        let shifts = before.compactMap { key, y in after[key].map { abs($0-y) } }
+        print("prepend anchor",anchor ?? "-",posts.visiblePost ?? "-","scroll change",delta,"album shifts",shifts)
+        try check(anchor != nil && anchor == posts.visiblePost && !shifts.isEmpty && shifts.allSatisfy { $0 < 2 },
+                  "新增动态后原来的位置丢失")
+        posts.revealNewPosts()
+        try await Task.sleep(for: .milliseconds(300))
+        try check(posts.visiblePost == "100", "点击新动态后未返回首行")
+        print("PASS prepending preserves the same dynamic and offset, explicit jump to latest")
     }
 }
 
@@ -203,7 +225,15 @@ extension PagingCheck {
         }
         print("PASS avatar, name, caption, gallery, whitespace and comment icon isolated")
         window.makeKeyAndOrderFront(nil)
-        let archive: Object = ["bvid": "BV0000000000", "title": "视频标题测试", "duration_text": "0:32",
+        let cover = "https://fixture.invalid/timeline.jpg"
+        let bitmap = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        bitmap.setFillColor(red: 0.2, green: 0.36, blue: 0.72, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+        bitmap.setFillColor(red: 0.02, green: 0.63, blue: 0.55, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 320, height: 90))
+        ImageStore.shared.seedOriginal(bitmap.makeImage()!, source: cover, width: 320)
+        let archive: Object = ["bvid": "BV0000000000", "title": "视频标题测试", "duration_text": "0:32", "pic": cover,
                                "stat": ["play": "4.2万", "danmaku": "987"], "badge": ["text": "充电专属"]]
         posts.items = [Post(["id_str": "138", "modules": ["module_author": ["mid": 32, "name": "作者"],
             "module_dynamic": ["desc": ["text": "视频配文"], "major": ["archive": archive]]]])!]
@@ -218,6 +248,10 @@ extension PagingCheck {
             try image.representation(using: .png, properties: [:])!.write(
                 to: URL(fileURLWithPath: directory).appendingPathComponent("dynamic-video.png"))
         }
+        try check(!TimelineCard.supports(item, owner: nil, disputes: false), "视频应沿用完整的播放卡片")
+        try check(item.video?.cover == cover, "封面未保留")
+        guard case nil = try await clickRow(690, 148) else { throw ClientError("点击视频右侧留白误触播放") }
+        print("PASS video metadata and whitespace")
         guard case .dynamicDetail("138")? = try await clickRow(35, 104) else { throw ClientError("视频配文未打开详情") }
         guard case .playback(let selected, nil)? = try await clickRow(179, 148), selected.id == item.video?.id else {
             throw ClientError("点击视频标题没有打开对应视频")
@@ -311,6 +345,18 @@ extension PagingCheck {
             try image.representation(using: .png, properties: [:])!.write(
                 to: URL(fileURLWithPath: directory).appendingPathComponent(file + ".png"))
         }
+        var featuredModules = modules
+        featuredModules["module_dynamic"] = ["desc":["text":"周末沿江散步，欢迎大家分享路线。"], "topic":["id":77,"name":"周末旅行"] as Object] as Object
+        let compact = Post(["id_str":"148","modules":featuredModules])!
+        try check(TimelineCard.supports(compact, owner:nil, disputes:false), "图文没有使用原生布局")
+        posts.items = [compact]
+        try await Task.sleep(for:.milliseconds(180))
+        try snapshot(window, "topic-interaction")
+        guard case .author(43)? = try await click(40, 130),
+              case .dynamicDetail("148")? = try await click(119, 130)
+        else { throw ClientError("图文精华评论昵称或正文点击目标有误") }
+        posts.items = [row]
+        try await Task.sleep(for:.milliseconds(180))
         try snapshot(window, "repost")
         guard case .author(41)? = try await click(91, 142),
               case .dynamicDetail("147")? = try await click(101, 171),
@@ -361,29 +407,39 @@ extension PagingCheck {
         try check(PostLinks.video(URL(string: "https://example.com/video/" + bv)!) == nil, "外链被误判为站内视频")
         let library = Library()
         var topic: SocialTarget?
-        let window = host(PostLineView(library: library, line: line, openTopic: { topic = $0 }, detail: "73")
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(20)
+        let native = CommandLine.arguments.contains("--native-card")
+        let view: AnyView
+        if native {
+            let row = Post(original)!
+            try check(TimelineCard.supports(row, owner:nil,disputes:false),"链接未使用复用卡片")
+            view = AnyView(TimelineCard(library: library, post: row, busy:false, interactions:true,
+                                        repost:{}, openTopic:{ topic = $0 }))
+        } else {
+            view = AnyView(PostLineView(library: library, line: line, openTopic: { topic = $0 }, detail: "73"))
+        }
+        let window = host(view.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(20)
             .background(Color.white).environment(\.colorScheme, .light))
         window.makeKeyAndOrderFront(nil)
         defer { library.presentation.closeAll(); window.orderOut(nil) }
         try await Task.sleep(for: .milliseconds(220))
         if let dir = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"], let root = window.contentView {
-            let rect = NSRect(x: 0, y: root.isFlipped ? 0 : 680, width: 400, height: 60)
+            let rect = NSRect(x: 0, y: root.isFlipped ? 0 : 610, width: 500, height: 130)
             let bitmap = root.bitmapImageRepForCachingDisplay(in: rect)!
             root.cacheDisplay(in: rect, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(
-                to: URL(fileURLWithPath: dir).appendingPathComponent("dynamic-links.png"))
+                to: URL(fileURLWithPath: dir).appendingPathComponent(native ? "dynamic-links-native.png" : "dynamic-links.png"))
         }
         func click(_ x: CGFloat) async throws {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 712), modifierFlags: [],
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: native ? 671 : 712), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
             }
             try await Task.sleep(for: .milliseconds(130))
         }
         try await click(33)
-        guard case .dynamicDetail("73")? = library.presentation.spaces.last?.route else {
+        guard case .dynamicDetail(let post)? = library.presentation.spaces.last?.route,
+              post == (native ? "72" : "73") else {
             throw ClientError("普通正文未打开详情")
         }
         try await click(97)

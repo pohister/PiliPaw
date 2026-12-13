@@ -6,20 +6,20 @@ struct SharedPlayback {
     let time: Int
     @MainActor init(_ player: Playback) {
         var snapshot = player.video
-        if let episode = player.part?.episode { snapshot.requestedEpisode = episode }
+        if let episode = player.part?.episode ?? player.offline?.episode { snapshot.requestedEpisode = episode }
         video = snapshot
         if let part = player.part, let detail = player.detail, detail.parts.count > 1, !snapshot.season,
             let index = detail.parts.firstIndex(where: { $0.id == part.id })
         {
             page = index + 1
         } else {
-            page = nil
+            page = player.offline?.video.partIndex
         }
         time = max(0, Int(player.clock.time))
     }
     func link(timed: Bool) -> URL? {
         var url = video.link
-        if let ep = video.requestedEpisode, video.season {
+        if let ep = video.requestedEpisode {
             url = URL(string: "https://www.bilibili.com/bangumi/play/ep\(ep)")
         }
         if let page { url?.append(queryItems: [URLQueryItem(name: "p", value: String(page))]) }

@@ -45,7 +45,7 @@ struct DownloadSettings: View {
         }
         Section("离线文件") {
             HStack {
-                Button("导入缓存…") { cache.transfer() }
+                Button("导入缓存…") { cache.transfer() }.id("files")
                 Button("导出全部缓存…") { cache.transfer(export: cache.items) }.disabled(cache.items.isEmpty)
                 Button("重新扫描") { cache.refreshIndex() }
             }.disabled(cache.busy)

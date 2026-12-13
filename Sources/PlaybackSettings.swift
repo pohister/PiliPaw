@@ -125,6 +125,7 @@ struct NetworkSettings: View {
     @AppStorage("liveCacheLimit") private var liveLimit = 128
     @AppStorage("liveCacheDuration") private var liveDuration = 1
     @AppStorage("autoSwitchRoute") private var automatic = true
+    @AppStorage("decodeAhead") private var decodeAhead = true
     @AppStorage("preferredMediaHost") private var host = ""
     var body: some View {
         Section("播放线路") {
@@ -138,6 +139,8 @@ struct NetworkSettings: View {
         Section("点播缓冲") {
             Stepper("缓存上限 \(limit) MiB", value: $limit, in: 32...512, step: 32).id("vodBuffer")
             Stepper("恢复前缓存 \(duration) 秒", value: $duration, in: 1...15)
+            Toggle("点播使用独立音视频解码队列", isOn: $decodeAhead).id("decode")
+            SettingsNote("可缓解高倍速下的画面停顿，会额外占用内存。最多预解码 6 帧视频，下次载入生效。直播不受影响。")
         }
         Section("直播缓冲") {
             Stepper("缓存上限 \(liveLimit) MiB", value: $liveLimit, in: 32...512, step: 32).id("liveBuffer")

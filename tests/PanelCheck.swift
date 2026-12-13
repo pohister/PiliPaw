@@ -215,6 +215,87 @@ private struct BindingFixture: View {
         print("PASS gallery selection, independent pictures, outside click and scoped cmd+w")
     }
 
+    // Isolated preferences and a generated silent movie. No network source or account.
+    static func offlineSession(_ library: Library, path: String) async throws {
+        precondition(Bundle.main.bundleIdentifier != NativeRelease.bundleID)
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let tag = UUID().uuidString
+        let defaults = UserDefaults.standard
+        library.identity = tag
+        let old = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var prefs = old
+        prefs.merge(["restoreWindows": true, "restoreQueue": true, "miniOnTop": true, "offlineResume": true,
+                     "incognito": false, "autoFullScreen": false, "autoPlayEnable": true, "speed": 1.0,
+                     "mediaKeys": false]) { _, new in new }
+        defaults.setVolatileDomain(prefs, forName: UserDefaults.argumentDomain)
+        var video = Video(id: "BV0000000012", title: "离线续播与文稿", duration: 90)
+        video.cid = Int.random(in: 10_000_000...99_999_999)
+        video.partIndex = 3
+        var item = CachedItem(video: video, part: "C", quality: "测试", separateAudio: false, created: Date(), base: folder)
+        try FileManager.default.createDirectory(at: item.directory, withIntermediateDirectories: true)
+        defer {
+            library.presentation.closeAll()
+            library.forgetSession("windows")
+            library.forgetSession("queue")
+            defaults.removeObject(forKey: "offlineProgress." + item.id + library.localSuffix)
+            defaults.setVolatileDomain(old, forName: UserDefaults.argumentDomain)
+            do { try FileManager.default.removeItem(at: folder) } catch { preconditionFailure(error.localizedDescription) }
+        }
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: item.videoFile)
+        let store = library.cache
+        try await wait("离线索引未就绪") { !store.indexing && library.presentation.main != nil }
+        store.items = [item]
+        let manager = library.presentation
+        library.openOffline(item, at: 11)
+        guard let player = manager.recentPlayer, let window = player.window as? ReadingPanel else {
+            throw ClientError("未打开离线窗口")
+        }
+        try await wait("离线首帧未就绪") { player.ready && player.clock.time >= 11 && !player.clock.paused }
+        player.setPauseDeadline(Date().addingTimeInterval(0.24))
+        try await wait("定时未暂停") { player.pauseDeadline == nil && player.clock.paused }
+        let step = player.clock.time
+        let note = LocalNote(player, text: "测试")
+        try check(note.timedLink?.query?.hasPrefix("p=3&t=") == true && note.video.cid == video.cid, "丢失分 P")
+        let primary = folder.appendingPathComponent("甲.srt")
+        let second = folder.appendingPathComponent("乙.vtt")
+        try "1\n00:00:01,000 --> 00:00:39,500\n第一轨\n".write(to: primary, atomically: true, encoding: .utf8)
+        try "WEBVTT\n\n00:01.000 --> 00:39.500\n第二轨\n".write(to: second, atomically: true, encoding: .utf8)
+        player.importTrack(primary, secondary: false)
+        try await wait("第一字幕未就绪") { player.captions.first?.text == "第一轨" }
+        player.importTrack(second, secondary: true)
+        try await wait("第二字幕未就绪") { player.secondaryText.rows.first?.text == "第二轨" }
+        try check(player.captions.first?.text == "第一轨" && player.secondaryID != player.subtitleID, "字幕被覆盖")
+        library.show(.transcript, player: player)
+        guard let space = manager.spaces.last, space.player === player, let panel = manager.panel(for: space.id) else {
+            throw ClientError("离线文稿窗口丢失播放来源")
+        }
+        try await close(panel)
+        player.toggleMini()
+        try check(player.mini && window.level == .floating, "迷你播放未浮动")
+        library.enqueue(Video(id:"BV0000000034", title: "下一条"))
+        library.saveSession()
+        try await close(window)
+        try check(abs(item.resumePosition(suffix: library.localSuffix) - step) < 0.3, "关窗未保存离线进度")
+        library.clearQueue()
+        library.restoreSession()
+        try await wait("会话未恢复") { manager.players.count == 1 && manager.recentPlayer?.ready == true }
+        let resumed = manager.players[0]
+        try check(resumed.mini && resumed.clock.paused && abs(resumed.clock.time - step) < 0.3
+                    && library.queue.first?.id == "BV0000000034", "离线会话位置、队列或迷你窗口状态有误")
+        resumed.toggleMini()
+        try check(!resumed.mini && resumed.window?.level == .normal, "窗口未恢复")
+        try await close(resumed.window as! ReadingPanel)
+        print("PASS offline window, timed pause, two imported captions, transcript ownership, note part/time and paused mini + queue restore")
+        item.episode = 4321
+        library.openOffline(item)
+        try await wait("未重新载入离线进度") { manager.recentPlayer?.ready == true }
+        let episode = manager.players[0]
+        let epNote = LocalNote(episode, text: "番剧")
+        try check(epNote.timedLink?.path == "/bangumi/play/ep4321" && epNote.video.requestedEpisode == 4321,
+                  "缓存分集笔记链接错误")
+        print("PASS cached episode note links to the correct episode")
+    }
+
     static func main() {
         _ = NSApplication.shared
         Task { @MainActor in
@@ -278,6 +359,10 @@ private struct BindingFixture: View {
             try await photoGestures(main)
             let parent = try await open(.queue)
             try await gallery(on: parent.panel, main: main)
+            return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--offline-session") {
+            try await offlineSession(library, path: CommandLine.arguments[index + 1])
             return
         }
         if let index = CommandLine.arguments.firstIndex(of: "--comment-time") {
@@ -867,19 +952,31 @@ extension PanelCheck {
         try await wait("移出未隐藏") { !player.controlsVisible }
         mouse(.mouseMoved, inside)
         try await wait("移回未显示") { player.controlsVisible }
-        try await Task.sleep(for: .milliseconds(1800))
-        mouse(.mouseMoved, NSPoint(x: inside.x + 20, y: inside.y))
-        try await Task.sleep(for: .milliseconds(1550))
-        try check(player.controlsVisible, "指针移动后未重置计时")
-        try await wait("静止后仍显示控件") { !player.controlsVisible }
-        mouse(.mouseMoved, inside)
-        try await wait("静止后移动无法唤起控件") { player.controlsVisible }
         player.scrub(true)
         mouse(.mouseMoved, outside)
         try check(player.controlsVisible, "拖动时控件消失")
         player.scrub(false)
         try check(!player.controlsVisible, "结束拖动仍未隐藏")
-        print("PASS actual hover, exit, refreshed idle timeout while paused, re-entry and scrub protection")
+        print("PASS window hover, exit, re-entry and scrub protection")
+
+        // OS hover events follow the real cursor. Hide this window before
+        // timing an idle interval so they cannot reset or cancel the timer.
+        panel.orderOut(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        try check(player.ready && player.clock.paused, "计时前应保持载入且暂停")
+        player.pointerChanged(inside: true)
+        try await Task.sleep(for: .milliseconds(1800))
+        try check(player.controlsVisible, "静止不到 3 秒就隐藏了控件")
+        let refreshed = CACurrentMediaTime()
+        player.pointerChanged(inside: true)
+        try await Task.sleep(for: .milliseconds(1550))
+        try check(player.controlsVisible, "指针移动后未重置计时")
+        try await wait("静止后仍显示控件") { !player.controlsVisible }
+        let elapsed = CACurrentMediaTime() - refreshed
+        try check((2.95...3.50).contains(elapsed), "静止隐藏控件的时间错误")
+        player.pointerChanged(inside: true)
+        try check(player.controlsVisible, "静止后移动无法唤起控件")
+        print("PASS isolated paused player timer after second motion", elapsed, "seconds")
         try await close(panel)
     }
 }

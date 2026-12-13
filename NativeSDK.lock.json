@@ -1,0 +1,195 @@
+{
+  "application": "2.2.1",
+  "architecture": "arm64",
+  "build": "5655",
+  "files": {
+    "AppIcon.icns": "4c4e188099b199b61c58a06086d10f6421d9c01a6b54c06dcc0eb76ba931a178",
+    "Frameworks/Ass.framework/Ass": "link:Versions/Current/Ass",
+    "Frameworks/Ass.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Ass.framework/Versions/A/Ass": "8221f95a4353f11c37f78d00d0c48e63efd26432c679406ac64ae8d4486917b8",
+    "Frameworks/Ass.framework/Versions/A/Resources/Info.plist": "4b13959c5526496ee4d09ae7b5fd1ee3284ec407f677af9efe752fbaf67405f5",
+    "Frameworks/Ass.framework/Versions/A/_CodeSignature/CodeResources": "32477bd6b228f429670e2c95feca0ac875558c764180017c898764bd08813bbb",
+    "Frameworks/Ass.framework/Versions/Current": "link:A",
+    "Frameworks/Avcodec.framework/Avcodec": "link:Versions/Current/Avcodec",
+    "Frameworks/Avcodec.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Avcodec.framework/Versions/A/Avcodec": "f9d12e679fd7670d92f41dbe7865479cd0d258389770f277ca286ea5300c68b9",
+    "Frameworks/Avcodec.framework/Versions/A/Resources/Info.plist": "03184cf1a27bbed7bdedafc22cfaaf5b6dec7a74820cf634da988f027df7930a",
+    "Frameworks/Avcodec.framework/Versions/A/_CodeSignature/CodeResources": "d9352517c647ea3a47e40916d1ed17709e60a7028ea61baa50e1e02d4cc8ed49",
+    "Frameworks/Avcodec.framework/Versions/Current": "link:A",
+    "Frameworks/Avfilter.framework/Avfilter": "link:Versions/Current/Avfilter",
+    "Frameworks/Avfilter.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Avfilter.framework/Versions/A/Avfilter": "851ffc1bc9d379f785fa6878a9d2b66a7dd7c86611a5b2c482676f39855abd3a",
+    "Frameworks/Avfilter.framework/Versions/A/Resources/Info.plist": "4b93144b9a6240c9a3f41b168b5fc9ec4f6c53c3bc70e3294c623cb8d596fb3f",
+    "Frameworks/Avfilter.framework/Versions/A/_CodeSignature/CodeResources": "47262500632c63b0071715885a5aabf1c631ff1b887c65374cad1071bda4d221",
+    "Frameworks/Avfilter.framework/Versions/Current": "link:A",
+    "Frameworks/Avformat.framework/Avformat": "link:Versions/Current/Avformat",
+    "Frameworks/Avformat.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Avformat.framework/Versions/A/Avformat": "f545b8c2c1f86465c7c09056ff6152df27fd310cd1664e203070124a97c04341",
+    "Frameworks/Avformat.framework/Versions/A/Resources/Info.plist": "d413bb8c994673348341f9a6172293fe99ad65d3adfcfbfbcdcc5851aa30312b",
+    "Frameworks/Avformat.framework/Versions/A/_CodeSignature/CodeResources": "8f170dab2215b1ab2af6b00876594e484c236dc603f1b0a11233b1bf4cd1d1fb",
+    "Frameworks/Avformat.framework/Versions/Current": "link:A",
+    "Frameworks/Avutil.framework/Avutil": "link:Versions/Current/Avutil",
+    "Frameworks/Avutil.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Avutil.framework/Versions/A/Avutil": "1f66612728aa9628ca3d9c00c550a7c434146b6b94cec858cdf281a03308c041",
+    "Frameworks/Avutil.framework/Versions/A/Resources/Info.plist": "c5a9822dce7ab923126755dc67d044abc8c790c56b439e41d3f2775b35b86b43",
+    "Frameworks/Avutil.framework/Versions/A/_CodeSignature/CodeResources": "395fc5a54ee68e30c7e5d3db6d5767ca6451e1825cbd4f872cd1bc74082671ce",
+    "Frameworks/Avutil.framework/Versions/Current": "link:A",
+    "Frameworks/Dav1d.framework/Dav1d": "link:Versions/Current/Dav1d",
+    "Frameworks/Dav1d.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Dav1d.framework/Versions/A/Dav1d": "052529beab2728c90f9b7094c9b6b5437d3034c483a3cd29dfa1d4b18cea1774",
+    "Frameworks/Dav1d.framework/Versions/A/Resources/Info.plist": "a6fceaf252007e11714a5a05791b791f7c10f62df93394ad4a99df0f620bfbf7",
+    "Frameworks/Dav1d.framework/Versions/A/_CodeSignature/CodeResources": "9cacf6111183f1525de0d8241d52ed11b59742793862d4ea9fae769eb8922d15",
+    "Frameworks/Dav1d.framework/Versions/Current": "link:A",
+    "Frameworks/Freetype.framework/Freetype": "link:Versions/Current/Freetype",
+    "Frameworks/Freetype.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Freetype.framework/Versions/A/Freetype": "03c947c9a379cb19102eb583e018df5d527a136c21be12e08a1997cc1a4e5cb7",
+    "Frameworks/Freetype.framework/Versions/A/Resources/Info.plist": "0ff9b062cb793b1c43e933d3726db417f485e37fb20a3ffd094003a56f994066",
+    "Frameworks/Freetype.framework/Versions/A/_CodeSignature/CodeResources": "4c6aacf7adf8ae644e4a2ddd9dfa91bfafe9d7fca853245a1771b89a5abafd9d",
+    "Frameworks/Freetype.framework/Versions/Current": "link:A",
+    "Frameworks/Fribidi.framework/Fribidi": "link:Versions/Current/Fribidi",
+    "Frameworks/Fribidi.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Fribidi.framework/Versions/A/Fribidi": "a032b836b8b9e511ff6f413fd33ef4fff06ba4a1a94360ff8d9cb926ce027711",
+    "Frameworks/Fribidi.framework/Versions/A/Resources/Info.plist": "b1c85d51e02c34dc73cc755a66376fb33f00c1e9083cc012cce4b78c5e22e834",
+    "Frameworks/Fribidi.framework/Versions/A/_CodeSignature/CodeResources": "1a3b300957fc626fea0b7c0f57394edffbc84b774cd2e7892ba8b1e98509af0f",
+    "Frameworks/Fribidi.framework/Versions/Current": "link:A",
+    "Frameworks/Harfbuzz.framework/Harfbuzz": "link:Versions/Current/Harfbuzz",
+    "Frameworks/Harfbuzz.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Harfbuzz.framework/Versions/A/Harfbuzz": "2dff8a12416c90f4f0dc71ff989baa0b8659abf86d72b4863b8e5134396ced70",
+    "Frameworks/Harfbuzz.framework/Versions/A/Resources/Info.plist": "f1366f16746a9057ac4bcbc7da43a5c1ea726fbb87a81230a2909cab362d4f73",
+    "Frameworks/Harfbuzz.framework/Versions/A/_CodeSignature/CodeResources": "6b31d510a54c1ddda24c585be0dbdd4562f62d037af84feafb745d821b5b1ad0",
+    "Frameworks/Harfbuzz.framework/Versions/Current": "link:A",
+    "Frameworks/Mbedcrypto.framework/Mbedcrypto": "link:Versions/Current/Mbedcrypto",
+    "Frameworks/Mbedcrypto.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Mbedcrypto.framework/Versions/A/Mbedcrypto": "c341e730f36f07dcdd256cee79fed83f85bea7bdd987a9003d6f912da8e75916",
+    "Frameworks/Mbedcrypto.framework/Versions/A/Resources/Info.plist": "a461c875379af98399f1b3b7a1cd0888dab49e80f0fa711a0e3d021177f93a3e",
+    "Frameworks/Mbedcrypto.framework/Versions/A/_CodeSignature/CodeResources": "95f3c2b896ea093b02a63d45ad599ac80f1cbac90b57299e1faf4000a9533b4b",
+    "Frameworks/Mbedcrypto.framework/Versions/Current": "link:A",
+    "Frameworks/Mbedtls.framework/Mbedtls": "link:Versions/Current/Mbedtls",
+    "Frameworks/Mbedtls.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Mbedtls.framework/Versions/A/Mbedtls": "1ffb96ecb01ad041fcd94e0a3912a4b1755c187888c8d70256129ac26fa3a53a",
+    "Frameworks/Mbedtls.framework/Versions/A/Resources/Info.plist": "9c420615e42bfd5517591a5474f8544583cbc7cc0c4132d8b97a601a2fa166fc",
+    "Frameworks/Mbedtls.framework/Versions/A/_CodeSignature/CodeResources": "73184ee8b1173819623e177b9d7a7e7d78247454643419e52a5023afb77d08fe",
+    "Frameworks/Mbedtls.framework/Versions/Current": "link:A",
+    "Frameworks/Mbedx509.framework/Mbedx509": "link:Versions/Current/Mbedx509",
+    "Frameworks/Mbedx509.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Mbedx509.framework/Versions/A/Mbedx509": "6c5f53cfc276f5255b2fd72cc8ffff238107204b874422ddaa1006cd0e9c336a",
+    "Frameworks/Mbedx509.framework/Versions/A/Resources/Info.plist": "189988bce57068631f87039f972a524db060059106173951969c2af05ce532f6",
+    "Frameworks/Mbedx509.framework/Versions/A/_CodeSignature/CodeResources": "a6a9d5a0276281e9f6c9ae3d38e8602b56f52aacc95081accc77edb7dc111e97",
+    "Frameworks/Mbedx509.framework/Versions/Current": "link:A",
+    "Frameworks/Mpv.framework/Mpv": "link:Versions/Current/Mpv",
+    "Frameworks/Mpv.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Mpv.framework/Versions/A/Mpv": "521aa640a754ed3a10d6f2e70998df8bcebdea9efbbcd0484373a1de2f773304",
+    "Frameworks/Mpv.framework/Versions/A/Resources/Info.plist": "da9207b6fabdb31b1721deaf31d9ce50b80673013d1ece072c82e1415ea0ae48",
+    "Frameworks/Mpv.framework/Versions/A/_CodeSignature/CodeResources": "fd3ddcdba4ec250f940c57a4a00af8450efe25546d493059eacbbc0834596d8a",
+    "Frameworks/Mpv.framework/Versions/Current": "link:A",
+    "Frameworks/Png16.framework/Png16": "link:Versions/Current/Png16",
+    "Frameworks/Png16.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Png16.framework/Versions/A/Png16": "70693f0b11d4aeeedcc08bd3045d612becaad751f9a397c055ed03b3414b697d",
+    "Frameworks/Png16.framework/Versions/A/Resources/Info.plist": "412989f0873d1944889f28587cf08a932b280f47b25a51b4941aeaa8198be720",
+    "Frameworks/Png16.framework/Versions/A/_CodeSignature/CodeResources": "a6259b33e6ea5e53b5ccad93ad15a008e798e00547750e5147251e29ff7963f9",
+    "Frameworks/Png16.framework/Versions/Current": "link:A",
+    "Frameworks/Swresample.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Swresample.framework/Swresample": "link:Versions/Current/Swresample",
+    "Frameworks/Swresample.framework/Versions/A/Resources/Info.plist": "bdd465d2c10a61e0eb90f95b8351a372e21526a3461e63b1af9f999ebf635ae9",
+    "Frameworks/Swresample.framework/Versions/A/Swresample": "0257a989872bc8aa072212a24831a8ca945c3ab4c59203123f1753fdf8743721",
+    "Frameworks/Swresample.framework/Versions/A/_CodeSignature/CodeResources": "3efd03cbc21a56225180fdf1c4f5ecef6b7ddc5ebed0ac8966ab21758665347b",
+    "Frameworks/Swresample.framework/Versions/Current": "link:A",
+    "Frameworks/Swscale.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Swscale.framework/Swscale": "link:Versions/Current/Swscale",
+    "Frameworks/Swscale.framework/Versions/A/Resources/Info.plist": "dd5a28bd7e6f76d2b4b3dab52a2866db37528b869904a17ed8ea4098739d85a3",
+    "Frameworks/Swscale.framework/Versions/A/Swscale": "f13ecfb263e09ed4af7fbe020a5cb1c030ba67287c7bef14d04f18952c92ad9f",
+    "Frameworks/Swscale.framework/Versions/A/_CodeSignature/CodeResources": "06b1c5121a0fb8b020a16f0a76f7f47da53b9dceb5b72a397d2be564d16a5d32",
+    "Frameworks/Swscale.framework/Versions/Current": "link:A",
+    "Frameworks/Uchardet.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Uchardet.framework/Uchardet": "link:Versions/Current/Uchardet",
+    "Frameworks/Uchardet.framework/Versions/A/Resources/Info.plist": "f0d99a8df7d27143e1b2cb0163f4d118855a6cf36dc664651d576a44c43b58ed",
+    "Frameworks/Uchardet.framework/Versions/A/Uchardet": "615c17da564f89543b917c28c8eee64056d2ab267d03d1cca25e304cdbd3e625",
+    "Frameworks/Uchardet.framework/Versions/A/_CodeSignature/CodeResources": "889254268bc7b474c8c9da19c47f8288a0402c84559aca470908ea6d26798723",
+    "Frameworks/Uchardet.framework/Versions/Current": "link:A",
+    "Frameworks/Xml2.framework/Resources": "link:Versions/Current/Resources",
+    "Frameworks/Xml2.framework/Versions/A/Resources/Info.plist": "e4e8be4060cbe2ddbff1df90f59bb3e3a425876e47c9fe43b11c3c93efc245fe",
+    "Frameworks/Xml2.framework/Versions/A/Xml2": "3acc0b5a572c03d1d3a72343e71775c98b0472afdf82d5e13c60120cc82475e9",
+    "Frameworks/Xml2.framework/Versions/A/_CodeSignature/CodeResources": "9b0ed9f166884f1a2b5558f084627c5987313155ccb0ea638325fa99c688a8d4",
+    "Frameworks/Xml2.framework/Versions/Current": "link:A",
+    "Frameworks/Xml2.framework/Xml2": "link:Versions/Current/Xml2",
+    "include/mpv/client.h": "3c073236a09cb456c6e80587d5523c8771c32fb22ca014e0f99cc3d43905b75c",
+    "include/mpv/render.h": "192691941602052f00df0587f126246c48785a1cf21de68d22a92ea1908d1c55",
+    "include/mpv/render_gl.h": "48662c0ed9872a14dd9e1684105c97f69f94a0414709c254c5d372adc41d2e69",
+    "include/mpv/stream_cb.h": "188e58b6d14383e15a5dffdc4ecebbdfbf2e412b9c099ff21b571f747a8ce32d"
+  },
+  "frameworks": {
+    "Ass": {
+      "sha256": "8221f95a4353f11c37f78d00d0c48e63efd26432c679406ac64ae8d4486917b8",
+      "version": "1.0"
+    },
+    "Avcodec": {
+      "sha256": "f9d12e679fd7670d92f41dbe7865479cd0d258389770f277ca286ea5300c68b9",
+      "version": "1.0"
+    },
+    "Avfilter": {
+      "sha256": "851ffc1bc9d379f785fa6878a9d2b66a7dd7c86611a5b2c482676f39855abd3a",
+      "version": "1.0"
+    },
+    "Avformat": {
+      "sha256": "f545b8c2c1f86465c7c09056ff6152df27fd310cd1664e203070124a97c04341",
+      "version": "1.0"
+    },
+    "Avutil": {
+      "sha256": "1f66612728aa9628ca3d9c00c550a7c434146b6b94cec858cdf281a03308c041",
+      "version": "1.0"
+    },
+    "Dav1d": {
+      "sha256": "052529beab2728c90f9b7094c9b6b5437d3034c483a3cd29dfa1d4b18cea1774",
+      "version": "1.0"
+    },
+    "Freetype": {
+      "sha256": "03c947c9a379cb19102eb583e018df5d527a136c21be12e08a1997cc1a4e5cb7",
+      "version": "1.0"
+    },
+    "Fribidi": {
+      "sha256": "a032b836b8b9e511ff6f413fd33ef4fff06ba4a1a94360ff8d9cb926ce027711",
+      "version": "1.0"
+    },
+    "Harfbuzz": {
+      "sha256": "2dff8a12416c90f4f0dc71ff989baa0b8659abf86d72b4863b8e5134396ced70",
+      "version": "1.0"
+    },
+    "Mbedcrypto": {
+      "sha256": "c341e730f36f07dcdd256cee79fed83f85bea7bdd987a9003d6f912da8e75916",
+      "version": "1.0"
+    },
+    "Mbedtls": {
+      "sha256": "1ffb96ecb01ad041fcd94e0a3912a4b1755c187888c8d70256129ac26fa3a53a",
+      "version": "1.0"
+    },
+    "Mbedx509": {
+      "sha256": "6c5f53cfc276f5255b2fd72cc8ffff238107204b874422ddaa1006cd0e9c336a",
+      "version": "1.0"
+    },
+    "Mpv": {
+      "sha256": "521aa640a754ed3a10d6f2e70998df8bcebdea9efbbcd0484373a1de2f773304",
+      "version": "1.0"
+    },
+    "Png16": {
+      "sha256": "70693f0b11d4aeeedcc08bd3045d612becaad751f9a397c055ed03b3414b697d",
+      "version": "1.0"
+    },
+    "Swresample": {
+      "sha256": "0257a989872bc8aa072212a24831a8ca945c3ab4c59203123f1753fdf8743721",
+      "version": "1.0"
+    },
+    "Swscale": {
+      "sha256": "f13ecfb263e09ed4af7fbe020a5cb1c030ba67287c7bef14d04f18952c92ad9f",
+      "version": "1.0"
+    },
+    "Uchardet": {
+      "sha256": "615c17da564f89543b917c28c8eee64056d2ab267d03d1cca25e304cdbd3e625",
+      "version": "1.0"
+    },
+    "Xml2": {
+      "sha256": "3acc0b5a572c03d1d3a72343e71775c98b0472afdf82d5e13c60120cc82475e9",
+      "version": "1.0"
+    }
+  },
+  "mpv": "0.36.0"
+}

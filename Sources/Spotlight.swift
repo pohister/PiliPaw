@@ -96,6 +96,7 @@ extension Library {
             openOffline(item, at: note.position)
         } else {
             var video = note.video
+            if let episode = video.requestedEpisode { video.id = "ep" + String(episode) }
             video.resume = note.position
             openWindow(video)
         }

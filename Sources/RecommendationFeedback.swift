@@ -44,7 +44,7 @@ struct RecommendationFeedback: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(video.title).font(.headline)
-            if let uid = library.account?.mid, let aid = video.aid {
+            if let uid = library.recommendationProfile?.mid, let aid = video.aid {
                 if let grant = model.grant {
                     if let reason = model.submitted {
                         Text("已反馈 · " + reason.name)
@@ -69,8 +69,8 @@ struct RecommendationFeedback: View {
         Task {
             defer { model.busy = false }
             do {
-                try await grant.feedback(reason, undo: undo, current: library.account?.mid)
-                if grant.mid == library.account?.mid { model.submitted = undo ? nil : reason }
+                try await grant.feedback(reason, undo: undo, current: library.recommendationProfile?.mid)
+                if grant.mid == library.recommendationProfile?.mid { model.submitted = undo ? nil : reason }
             } catch { model.error = error.localizedDescription }
         }
     }

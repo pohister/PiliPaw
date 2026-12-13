@@ -227,6 +227,17 @@ struct DynamicView: View {
         return { model.prepareFeed(mid: mid) }
     }
 
+    #if SCROLL_CHECK
+        var rowMode: ScrollRowMode = CommandLine.arguments.contains("--original-rows") ? .original : .albums
+    #endif
+
+    private func useNative(_ row: Post) -> Bool {
+        #if SCROLL_CHECK
+            if !rowMode.includes(row) { return false }
+        #endif
+        return TimelineCard.supports(row, owner: library.account?.mid, disputes: disputes)
+    }
+
     private var postList: some View {
         ScrollView {
             // One stable, nonselectable row per post. A List can recalculate
@@ -236,9 +247,16 @@ struct DynamicView: View {
                 if !model.items.isEmpty && entries.isEmpty && projection.ready(criteria) {
                     Text("已加载的动态均被筛选隐藏").foregroundStyle(.secondary)
                 }
-                let gap = model.gapBefore
+                let gap = model.gapBefore(in: entries)
                 ForEach(entries) { post in
-                    feedRow(post, beforeGap: gap == post.id)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if isFollowingFeed && post.id != gap && useNative(post) {
+                            TimelineCard(library: library, post: post, busy: model.busy, interactions: interactions,
+                                         repost: { forward(post) }, openTopic: { model.readingTopic = $0 })
+                        } else {
+                            feedRow(post, beforeGap: gap == post.id)
+                        }
+                    }
                 }
                 if let error = model.pageError {
                     SocialPageFailure(message: error) { Task { await model.load(mid: mid, reset: false) } }
@@ -645,6 +663,10 @@ struct DynamicView: View {
         }
     }
 
+    private func forward(_ post: Post) {
+        if library.account == nil { library.showLogin = true }
+        else { model.editor = .init(original: post) }
+    }
     private func postActions(_ post: Post, showComments: (() -> Void)?) -> some View {
         HStack(spacing: 16) {
             action(post.liked ? "取消赞" : "赞", icon: post.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
@@ -652,11 +674,7 @@ struct DynamicView: View {
                 library.vote(.post(post.id), current: post.liked ? 1 : 0)
             }
             action("转发", icon: "arrowshape.turn.up.right", count: post.forwardCount) {
-                if library.account == nil {
-                    library.showLogin = true
-                } else {
-                    model.editor = .init(original: post)
-                }
+                forward(post)
             }
             if post.commentType > 0 && post.commentID > 0 {
                 action("评论", icon: "bubble.left", count: post.commentCount) {
@@ -688,7 +706,7 @@ struct DynamicView: View {
         return cache
     }()
 
-    private static func counter(_ icon: String, _ count: Int) -> NSImage {
+    static func counter(_ icon: String, _ count: Int) -> NSImage {
         let text = countText(count)
         let key = "\(icon)-\(text)" as NSString
         if let image = counterCache.object(forKey: key) { return image }

@@ -27,15 +27,33 @@ import SwiftUI
     private func run() async throws {
         precondition(Bundle.main.bundleIdentifier != NativeRelease.bundleID)
         precondition(SettingsPage.groups.flatMap { $0.1 } == SettingsPage.allCases)
-        for (query, page) in ["倍速": SettingsPage.playback, "4k": .streams, "hdr": .streams, "直播 勋章": .live,
-                              "时间戳": .subtitles, "UID": .bookmarks, "触控板": .input, "赞助": .skipping,
-                              "Spotlight": .privacy, "下载目录": .downloads, "关键词": .posts, "WebDAV": .backups] {
+        for (query, page) in [
+            "倍速": SettingsPage.playback, "4k": .streams, "hdr": .streams, "直播 勋章": .live,
+            "时间戳": .subtitles, "字幕延迟": .subtitles, "自定义倍速": .playback, "下载位置": .downloads, "H.265": .streams,
+            "文稿": .subtitles, "A-B": .playback, "WebVTT": .subtitles, "预解码": .network, "UID": .bookmarks, "触控板": .input, "赞助": .skipping,
+            "Spotlight": .privacy, "下载目录": .downloads, "关键词": .posts, "WebDAV": .backups,
+        ] {
             if !page.matches(query) { throw ClientError("搜索无结果 · " + query) }
+        }
+        for (query, page, block) in [
+            ("无痕播放与搜索", SettingsPage.privacy, nil as String?),
+            ("显示相关推荐", .general, "intro"), ("还原档位", .playback, "speed"),
+            ("WebDAV 密码", .backups, "webdav"), ("直播 恢复前缓存", .network, "liveBuffer"),
+            ("触控板 灵敏度", .input, "keys"), ("屏蔽复制视频简介的评论", .replies, "suppress"),
+            ("自动载入可用的第二字幕", .subtitles, nil), ("重新扫描", .downloads, "files"),
+            ("按账号分开保存资料", .privacy, "isolation"), ("播放结束时退出全屏", .playback, "window"),
+            ("打开字幕全文时读取站点 AI 摘要与大纲", .subtitles, "notes")
+        ] {
+            guard page.matches(query), page.anchor(query) == block else {
+                throw ClientError("设置未定位到目标区块 · " + query)
+            }
         }
         try await Task.sleep(for: .milliseconds(380))
         guard let window = NSApp.windows.first(where: { $0.title == "设置检查" }), let root = window.contentView
         else { throw ClientError("未创建设置窗口") }
-        let directory = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.0/settings", isDirectory: true)
+        let directory = URL(
+            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.0/settings",
+            isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         print("Initial", root.bounds.size)
         func snapshot(_ name: String) async throws {
@@ -53,22 +71,60 @@ import SwiftUI
             guard process.terminationStatus == 0, NSImage(contentsOf: file) != nil else { throw ClientError("无法保存截图") }
             print(name, root.bounds.size)
         }
+        window.setContentSize(NSSize(width: 894, height: 678))
         for (i, page) in SettingsPage.allCases.enumerated() {
             library.settingsPage = page
-            try await snapshot(String(format: "%02d", i+1))
+            try await snapshot(String(format: "%02d", i + 1))
         }
-        search.keyword = "倍速"
+        func send(_ text: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) async throws {
+            guard window.isKeyWindow, let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)
+            else { throw ClientError("设置检查窗口没有键盘焦点") }
+            NSApp.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        func enterQuery(_ value: String) async throws {
+            try await send("f", code: 3, modifiers: .command)
+            guard let editor = window.firstResponder as? NSTextView else {
+                throw ClientError("⌘F 未聚焦到搜索框")
+            }
+            editor.selectAll(nil)
+            editor.insertText(value, replacementRange: editor.selectedRange())
+            try await Task.sleep(for: .milliseconds(120))
+            guard search.keyword == value else { throw ClientError("搜索词未进入设置搜索框") }
+        }
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<100 {
+            if NSApp.isActive && window.isKeyWindow { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        print("Keyboard target", NSApp.isActive, window.isKeyWindow)
+        window.makeFirstResponder(nil)
+        try await enterQuery("倍速")
+        try await send("\r", code: 36)
+        guard library.settingsPage == .playback else { throw ClientError("回车没有选中播放设置") }
         try await snapshot("search-speed")
-        search.keyword = "WebDAV"
+        try await enterQuery("WebDAV")
+        try await send("\r", code: 36)
+        guard library.settingsPage == .backups else { throw ClientError("回车没有选中备份设置") }
         try await snapshot("search-webdav")
-        search.keyword = ""
+        print("PASS keyboard focus, entering Chinese and English, Return selects matching settings")
+        library.settingsPage = .bookmarks
+        await Task.yield()
+        guard search.keyword.isEmpty else { throw ClientError("外部设置入口被上次搜索挡住") }
         window.setContentSize(NSSize(width: 790, height: 500))
         style.scheme = .dark
         for page in [SettingsPage.input, .bookmarks, .backups, .downloads] {
             library.settingsPage = page
             try await snapshot("compact-\(SettingsPage.allCases.firstIndex(of: page)! + 1)")
         }
-        guard window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua else { throw ClientError("未切换到深色外观") }
+        guard window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua else {
+            throw ClientError("未切换到深色外观")
+        }
         print("PASS 19 settings pages, search aliases, compact layout and dark appearance")
     }
 }

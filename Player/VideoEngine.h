@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface VideoEngine : NSObject
 @property (nonatomic, readonly) NSView *view;
 @property (nonatomic) BOOL live;
+@property (nonatomic) BOOL diagnostics;
 @property (nonatomic, copy, nullable) void (^onUpdate)(NSDictionary<NSString *, id> *);
 - (void)openVideo:(NSString *)video audio:(nullable NSString *)audio
             start:(double)start rate:(double)rate volume:(double)volume paused:(BOOL)paused;

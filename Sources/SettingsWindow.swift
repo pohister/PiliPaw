@@ -5,13 +5,13 @@ struct Preferences: View {
     @StateObject var search = SheetState()
     @FocusState private var finding: Bool
 
-    private var matches: [SettingsPage] { search.keyword.isEmpty ? SettingsPage.allCases : SettingsPage.allCases.filter { $0.matches(search.keyword) } }
-    private var selected: SettingsPage? { matches.contains(library.settingsPage) ? library.settingsPage : matches.first }
-
     var body: some View {
+        let terms = SettingsPage.terms(search.keyword)
+        let matches = terms.isEmpty ? SettingsPage.allCases : SettingsPage.allCases.filter { $0.matches(terms: terms) }
+        let selected = matches.contains(library.settingsPage) ? library.settingsPage : matches.first
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                searchBar
+                searchBar(selected)
                 ScrollViewReader { proxy in
                     let filtered = Set(matches)
                     ScrollView {
@@ -61,9 +61,12 @@ struct Preferences: View {
             }
         }
         .frame(minWidth: 790, idealWidth: 894, maxWidth: 1160, minHeight: 500, idealHeight: 678, maxHeight: 1050)
+        .onReceive(library.$settingsPage) { page in
+            if !search.keyword.isEmpty && !page.matches(search.keyword) { search.keyword = "" }
+        }
     }
 
-    private var searchBar: some View {
+    private func searchBar(_ selected: SettingsPage?) -> some View {
         HStack(spacing: 6) {
             Button { finding = true } label: { Image(systemName: "magnifyingglass") }
                 .buttonStyle(.plain).keyboardShortcut("f", modifiers: .command).help("搜索设置 ⌘F")
@@ -93,12 +96,12 @@ struct Preferences: View {
         switch page {
         case .general: Form { GeneralSettings(library: library) }
         case .input: Form { PlayerInputSettings(); InputPreferences() }
-        case .accounts: Form { ProfileSettings(library: library); AccountRoleSettings(library: library) }
+        case .accounts: Form { ProfileSettings(library: library); AccountRoleSettings(library: library).id("roles") }
         case .privacy: Form { PrivacySettings(library: library, cache: library.cache, index: library.localIndex) }
         case .recommendations: Form { DiscoverySettings(library: library); RecommendationPreferences() }
         case .posts: Form { DynamicSettings(); Section("动态显示与过滤") { SocialFeedPreferences() } }
         case .replies: Form { PostingSettings(); ReplyPreferences() }
-        case .messages: Form { LocalMessageSettings(library: library); SocialNotificationSettings(library: library) }
+        case .messages: Form { LocalMessageSettings(library: library); SocialNotificationSettings(library: library).id("notices") }
         case .playback: Form { PlaybackSettings(library: library); SpeedSettings(library: library) }
         case .streams: Form { StreamSettings(library: library) }
         case .network: Form { NetworkSettings() }
