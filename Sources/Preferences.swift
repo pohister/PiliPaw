@@ -101,8 +101,11 @@ private struct ExpandableMessage<Message: View>: View {
                     if overLimit.wrappedValue != overflow { overLimit.wrappedValue = overflow }
                 }
             if overLimit.wrappedValue {
-                Button(expanded.wrappedValue ? "收起" : "显示更多") { expanded.wrappedValue.toggle() }
-                    .hoverButtons(.link).font(.caption)
+                Button { expanded.wrappedValue.toggle() } label: {
+                    Text(expanded.wrappedValue ? "收起" : "显示更多")
+                        .font(.caption).foregroundStyle(Color(nsColor: .linkColor))
+                        .padding(.horizontal, 5).frame(height: 17).contentShape(Rectangle())
+                }.hoverButtons(.plain).padding(.leading, -5)
             }
         }
     }

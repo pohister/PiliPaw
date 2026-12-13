@@ -83,13 +83,130 @@ static int throughput(NSString *file) {
     return 0;
 }
 
+// Exercise the same pause frame through an idle seek, a second release
+// and a playing resume. This also covers DASH-style separate audio.
+static int releaseCheck(NSString *file, NSString *audio) {
+    VideoEngine *engine = [VideoEngine new];
+    __block NSDictionary *latest;
+    __block int reopened = 0;
+    engine.diagnostics = YES;
+    engine.onUpdate = ^(NSDictionary *update) {
+        require(!update[@"error"] && !update[@"shaderError"], update[@"error"] ?: update[@"shaderError"]);
+        if (update[@"reopening"]) ++reopened;
+        if (update[@"time"]) latest = update;
+    };
+    [engine openVideo:file audio:audio start:2.25 rate:1 volume:0 paused:YES];
+    waitFor(1.5);
+    require([latest[@"paused"] boolValue] && [latest[@"audio"] length], @"missing paused audio");
+    for (int pass = 1; pass <= 2; pass++) {
+        CIImage *frame = engine.currentImage;
+        require(frame.pixelBuffer != nil, @"missing pause picture");
+        double position = [latest[@"time"] doubleValue];
+        [engine releasePausedMedia];
+        waitFor(0.7);
+        require(engine.currentImage.pixelBuffer == frame.pixelBuffer, @"pause frame changed during release");
+        require([latest[@"time"] doubleValue] == position, @"idle window lost its position");
+        [engine setPaused:YES];
+        [engine setNumber:1.5 forOption:@"speed"];
+        if (pass == 1) [engine seekTo:6.25];
+        else [engine setPaused:NO];
+        waitFor(1.25);
+        printf("pass %d reopens %d position %.2f paused %d audio %s rate %.2f\n", pass, reopened,
+               [latest[@"time"] doubleValue], [latest[@"paused"] boolValue], [latest[@"audio"] UTF8String],
+               [latest[@"rate"] doubleValue]);
+        require(reopened == pass && engine.currentImage.pixelBuffer != frame.pixelBuffer, @"did not redraw after release");
+        require([latest[@"audio"] length] && [latest[@"rate"] doubleValue] == 1.5, @"lost audio or speed");
+        if (pass == 1) {
+            require([latest[@"paused"] boolValue] && fabs([latest[@"time"] doubleValue] - 6.25) < .25, @"idle seek");
+            [engine setLoopStart:6.2 end:7.2];
+        } else {
+            require(![latest[@"paused"] boolValue] && [latest[@"time"] doubleValue] > 6.2
+                    && [latest[@"time"] doubleValue] < 7.3, @"resume outside loop");
+        }
+    }
+    [engine setLoopStart:-1 end:-1];
+    [engine releasePausedMedia];
+    waitFor(1.1);
+    require([latest[@"time"] doubleValue] > 7.3, @"running media released");
+    [engine setPaused:YES];
+    waitFor(0.75);
+    [engine releasePausedMedia];
+    waitFor(0.5);
+    require(engine.isResting, @"engine still holds the paused stream");
+    [engine setPaused:NO];
+    [engine seekTo:3.25];
+    [engine seekTo:12.5];
+    [engine setPaused:YES];
+    waitFor(1.4);
+    require(reopened == 3 && !engine.isResting && [latest[@"paused"] boolValue]
+            && fabs([latest[@"time"] doubleValue] - 12.5) < .25, @"rapid pause and seek during resume");
+    [engine releasePausedMedia];
+    waitFor(0.55);
+    require(engine.isResting, @"could not release after rapid seek");
+    [engine close];
+    waitFor(0.25);
+    require(!engine.currentImage, @"held pause frame after close");
+    puts("PASS idle seek, resume, coalesced seeks, external audio, speed, loop, playing exclusion and closing idle engine");
+    return 0;
+}
+
+// Isolate the transport buffer, pixel pool and shutdown phases from SwiftUI.
+static int idleMemory(NSString *stream) {
+    NSMutableArray<VideoEngine *> *engines = [NSMutableArray array];
+    __block double cached = 0, firstCache = 0;
+    for (int i=0; i<5; ++i) {
+        VideoEngine *engine = [VideoEngine new];
+        [engines addObject:engine];
+        engine.diagnostics = YES;
+        engine.onUpdate = ^(NSDictionary *state) {
+            require(!state[@"error"], state[@"error"]);
+            if (i == 4 && state[@"cached"]) cached = [state[@"cached"] doubleValue];
+            if (i == 0 && state[@"cached"]) firstCache = [state[@"cached"] doubleValue];
+        };
+        [engine openVideo:stream audio:nil start:0 rate:1 volume:0 paused:NO];
+        waitFor(1.3);
+        @autoreleasepool {
+            require(engine.currentImage != nil, @"no frame");
+        }
+        if (i < 4) [engine setPaused:YES];
+    }
+    void (^sample)(NSString *) = ^(NSString *label) {
+        printf("%s %.1f MiB last cached %.1fs\n", label.UTF8String,
+               usage().ri_phys_footprint / 1048576., cached);
+        fflush(stdout);
+    };
+    sample(@"open");
+    for (int i = 0; i < 4; ++i) [engines[i] releasePausedMedia];
+    waitFor(4.0);
+    sample(@"resting");
+    [engines.lastObject setPaused:YES];
+    [engines.firstObject setPaused:NO];
+    waitFor(1.1);
+    printf("resumed first cached %.1fs\n", firstCache);
+    double initial = firstCache;
+    waitFor(4);
+    printf("continued first cached %.1fs\n", firstCache);
+    require(initial > 0 && firstCache > initial && !engines.firstObject.isResting, @"resume cache did not expand");
+    for (int i = 0; i < 4; ++i) [engines[i] close];
+    waitFor(2.0);
+    sample(@"closed 4");
+    [engines.lastObject close];
+    waitFor(1.0);
+    sample(@"closed 5");
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         require(argc >= 2, @"expected a local test file");
         [NSApplication sharedApplication];
         NSString *file = [NSString stringWithUTF8String:argv[1]];
+        NSString *stream = NSProcessInfo.processInfo.environment[@"PILI_MEMORY_STREAM"];
+        if (stream.length && [file isEqualToString:@"--memory"]) return idleMemory(stream);
         require([NSFileManager.defaultManager isReadableFileAtPath:file], @"file unavailable");
         if (argc >= 3 && !strcmp(argv[2], "--throughput")) return throughput(file);
+        if (argc >= 3 && !strcmp(argv[2], "--release"))
+            return releaseCheck(file, argc > 3 ? [NSString stringWithUTF8String:argv[3]] : nil);
         NSMutableArray<VideoEngine *> *engines = [NSMutableArray array];
         NSMutableArray<NSWindow *> *windows = [NSMutableArray array];
         BOOL loopCheck = NSProcessInfo.processInfo.arguments.count > 2 && !strcmp(argv[2], "--loop");

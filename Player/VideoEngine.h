@@ -11,6 +11,8 @@ NS_ASSUME_NONNULL_BEGIN
             start:(double)start rate:(double)rate volume:(double)volume paused:(BOOL)paused;
 - (void)setNumber:(double)value forOption:(NSString *)option;
 - (void)setPaused:(BOOL)paused;
+@property (nonatomic, readonly, getter=isResting) BOOL resting;
+- (void)releasePausedMedia;
 - (void)setLoopStart:(double)start end:(double)end;
 - (void)seekTo:(double)position;
 - (nullable CIImage *)currentImage;

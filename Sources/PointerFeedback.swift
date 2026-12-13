@@ -2,19 +2,19 @@ import SwiftUI
 
 // Keep hover local to the control. A highlight must not change its layout,
 // swallow a click, or turn a swipe over a card into a different gesture.
-private struct PointerFeedback: ViewModifier {
+private struct PointerFeedback<Outline: InsettableShape>: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var inside = State(initialValue: false)
+    let shape: Outline
     let outlineOnly: Bool
 
     func body(content: Content) -> some View {
         content.overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            shape
                 .fill(Color.bili.opacity(outlineOnly ? 0 : scheme == .dark ? 0.18 : 0.10))
                 .strokeBorder(Color.bili.opacity(0.44), lineWidth: 1)
-                .padding(outlineOnly ? 1 : -2)
                 .opacity(enabled && inside.wrappedValue ? 1 : 0)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: inside.wrappedValue)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -50,7 +50,11 @@ private struct PointerToggle<Base: ToggleStyle>: ToggleStyle {
 
 extension View {
     func pointerHighlight(outlineOnly: Bool = false) -> some View {
-        modifier(PointerFeedback(outlineOnly: outlineOnly))
+        pointerHighlight(in: RoundedRectangle(cornerRadius: 5, style: .continuous), outlineOnly: outlineOnly)
+    }
+
+    func pointerHighlight<S: InsettableShape>(in shape: S, outlineOnly: Bool = false) -> some View {
+        modifier(PointerFeedback(shape: shape, outlineOnly: outlineOnly))
     }
 
     func hoverButtons<S: PrimitiveButtonStyle>(_ style: S) -> some View {

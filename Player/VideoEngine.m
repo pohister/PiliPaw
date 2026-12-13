@@ -90,6 +90,13 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
 #endif
     BOOL _loaded;
     BOOL _failed;
+    NSString *_path;
+    double _resumeTime;
+    atomic_bool _resting;
+    BOOL _reopening;
+    NSNumber *_pendingSeek;
+    double _initialReadAhead, _fullReadAhead;
+    CFTimeInterval _expandAfter;
 }
 
 - (instancetype)init {
@@ -278,7 +285,7 @@ static void requestFrame(void *context) {
             trackPeak(&_flushTime, readyTime - submitted);
 #endif
             trackPeak(&_renderUS, readyTime - start);
-            [self present:pixel];
+            if (!atomic_load(&_resting)) [self present:pixel];
             trackPeak(&_enqueueUS, CACurrentMediaTime() - readyTime);
         } else if (result == kCVReturnWouldExceedAllocationThreshold) {
             atomic_fetch_add(&_poolSkips, 1);
@@ -350,13 +357,45 @@ static void wakeControl(void *context) {
     });
 }
 
+// Once presentation has settled, free unused full-resolution surfaces.
+// lastPixel and the display renderer retain the actual pause frame.
+- (void)trimPausedSurfaces {
+    dispatch_async(_render, ^{
+        if (atomic_load(&self->_closing) || !self->_pool) return;
+        CGLSetCurrentContext(self->_gl);
+        glBindFramebuffer(GL_FRAMEBUFFER, self->_fbo);
+        glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        CVOpenGLTextureCacheFlush(self->_cache, 0);
+        CVPixelBufferPoolFlush(self->_pool, kCVPixelBufferPoolFlushExcessBuffers);
+        CGLSetCurrentContext(NULL);
+    });
+}
+
 - (void)tick {
     if (!_player || atomic_load(&_closing) || _failed) return;
     BOOL sought = NO;
     mpv_event *event;
     while ((event = mpv_wait_event(_player, 0))->event_id != MPV_EVENT_NONE) {
         if (event->event_id == MPV_EVENT_SEEK) sought = YES;
-        if (event->event_id == MPV_EVENT_FILE_LOADED) _loaded = YES;
+        if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            _loaded = YES;
+            atomic_store(&_resting, false);
+        }
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && _reopening) {
+            if (_pendingSeek) {
+                // A seek issued while opening has no timeline yet. Only the
+                // most recent target matters when the user is scrubbing.
+                const char *command[] = {"seek", _pendingSeek.stringValue.UTF8String, "absolute+exact", NULL};
+                _pendingSeek = nil;
+                if (mpv_command(_player, command) < 0) {
+                    [self fail:@"恢复播放时无法跳转到指定位置"];
+                    return;
+                }
+            } else {
+                _reopening = NO;
+            }
+        }
         if (event->event_id == MPV_EVENT_VIDEO_RECONFIG || event->event_id == MPV_EVENT_AUDIO_RECONFIG ||
             event->event_id == MPV_EVENT_FILE_LOADED || event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
             _streamInfo = nil;
@@ -367,6 +406,9 @@ static void wakeControl(void *context) {
         }
         if (event->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *end = event->data;
+            if (end->reason == MPV_END_FILE_REASON_STOP && atomic_load(&_resting) && !_reopening) {
+                [self disposeRenderer];
+            }
             if (end->reason == MPV_END_FILE_REASON_ERROR) {
                 _failed = YES;
                 [self fail:[NSString stringWithFormat:@"载入视频失败 · %s", mpv_error_string(end->error)]];
@@ -374,10 +416,12 @@ static void wakeControl(void *context) {
             }
         }
     }
-    if (!_loaded) return;
+    if (!_loaded || _reopening) return;
     BOOL detailed = atomic_load(&_diagnosticMode);
     BOOL paused = flag(_player, "pause"), ended = flag(_player, "eof-reached");
     BOOL buffering = flag(_player, "paused-for-cache");
+    if (_fullReadAhead > 0 && !paused && !ended && !buffering && CACurrentMediaTime() >= _expandAfter)
+        [self restoreReadAhead];
     if (!_streamInfo || detailed) {
         _streamInfo = @{@"width": @(number(_player, "width")), @"height": @(number(_player, "height")),
                         @"codec": stringValue(_player, "video-format"), @"audio": stringValue(_player, "audio-codec-name")};
@@ -386,7 +430,7 @@ static void wakeControl(void *context) {
     BOOL ready = frames > 0 || ([_streamInfo[@"width"] intValue] == 0 && [_streamInfo[@"audio"] length] > 0);
     if (!ready) _streamInfo = nil;
     if (ready && (paused || ended) && !buffering && !sought) {
-        if (_stablePaused < 3) ++_stablePaused;
+        if (_stablePaused < 3 && ++_stablePaused == 3) [self trimPausedSurfaces];
     } else {
         _stablePaused = 0;
     }
@@ -440,17 +484,21 @@ static void wakeControl(void *context) {
              rate:(double)rate volume:(double)volume paused:(BOOL)paused {
     dispatch_async(_control, ^{
         if (atomic_load(&self->_closing)) return;
+        self->_path = [video copy];
         mpv_handle *p = self->_player = mpv_create();
         if (!p) { [self fail:@"无法创建 mpv 实例"]; return; }
         NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-        NSNumber *memory = [prefs objectForKey:self.live ? @"liveCacheLimit" : @"cacheLimit"] ?: @128;
-        NSNumber *wait = [prefs objectForKey:self.live ? @"liveCacheDuration" : @"cacheDuration"] ?: (self.live ? @1 : @5);
+        NSInteger memory = [prefs integerForKey:self.live ? @"liveCacheLimit" : @"cacheLimit"] ?: 128;
+        NSInteger wait = [prefs integerForKey:self.live ? @"liveCacheDuration" : @"cacheDuration"] ?: (self.live ? 1 : 5);
+        BOOL local = video.isAbsolutePath && (!audio.length || audio.isAbsolutePath);
         NSDictionary *options = @{
             @"vo": @"libmpv", @"hwdec": @"videotoolbox", @"config": @"no",
             @"input-default-bindings": @"no",
-            @"keep-open": @"yes", @"network-timeout": @"16", @"cache": @"yes",
-            @"demuxer-max-bytes": [memory.stringValue stringByAppendingString:@"MiB"],
-            @"cache-pause-wait": wait.stringValue, @"audio-pitch-correction": @"yes",
+            @"keep-open": @"yes", @"network-timeout": @"16",
+            // Seekable local clips already use the system file cache.
+            @"cache": local ? @"no" : @"yes",
+            @"demuxer-max-bytes": [@(memory).stringValue stringByAppendingString:@"MiB"],
+            @"cache-pause-wait": @(wait).stringValue, @"audio-pitch-correction": @"yes",
             @"referrer": self.live
                 ? @"https://live.bilibili.com/" : @"https://www.bilibili.com/",
             @"user-agent": @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
@@ -493,6 +541,13 @@ static void wakeControl(void *context) {
         if (mpv_initialize(p) < 0 || ![self setupRenderer]) {
             [self fail:@"播放器或硬件渲染器初始化失败"]; return;
         }
+        // Do not fill the entire demuxer cache for every short visit. Always
+        // allow the configured startup wait and leave fast playback untouched.
+        if (!local && !self.live &&
+            (![prefs objectForKey:@"releasePausedVideo"] || [prefs boolForKey:@"releasePausedVideo"])) {
+            self->_initialReadAhead = MAX(6, wait + 1);
+            if (rate <= 1 && !paused) [self limitInitialReadAhead];
+        }
         const char *command[] = {"loadfile", video.UTF8String, "replace", NULL};
         if (mpv_command_async(p, 0, command) < 0) {
             [self fail:@"无法打开该视频"]; return;
@@ -512,10 +567,34 @@ static void wakeControl(void *context) {
     });
 }
 
+- (void)limitInitialReadAhead {
+    // The previous stream may have been paused before its cache expanded.
+    // Give the next visit its own grace period, keeping the original limit.
+    if (_fullReadAhead == 0) {
+        double original = number(_player, "cache-secs");
+        if (original <= _initialReadAhead) return;
+        if (mpv_set_property(_player, "cache-secs", MPV_FORMAT_DOUBLE, &_initialReadAhead) < 0) {
+            [self send:@{@"shaderError": @"无法缩短预读，已保留原缓冲时长"}];
+            return;
+        }
+        _fullReadAhead = original;
+    }
+    _expandAfter = CACurrentMediaTime() + 4;
+}
+
+- (void)restoreReadAhead {
+    if (mpv_set_property(_player, "cache-secs", MPV_FORMAT_DOUBLE, &_fullReadAhead) < 0)
+        [self send:@{@"shaderError": @"无法恢复播放缓存时长"}];
+    _fullReadAhead = 0;
+}
+
 - (void)setNumber:(double)value forOption:(NSString *)option {
     dispatch_async(_control, ^{
         double v = value;
-        if (self->_player) mpv_set_property_async(self->_player, 0, option.UTF8String, MPV_FORMAT_DOUBLE, &v);
+        if (!self->_player || atomic_load(&self->_closing)) return;
+        if (self->_fullReadAhead > 0 && value > 1 && [option isEqualToString:@"speed"])
+            [self restoreReadAhead];
+        mpv_set_property_async(self->_player, 0, option.UTF8String, MPV_FORMAT_DOUBLE, &v);
     });
 }
 
@@ -532,17 +611,75 @@ static void wakeControl(void *context) {
     });
 }
 
+- (BOOL)isResting { return atomic_load(&_resting); }
+
+// Release idle decoding, demux and GL resources. Keep the display layer,
+// its last frame and the mpv instance with its audio and loop options.
+- (void)releasePausedMedia {
+    dispatch_async(_control, ^{
+        mpv_handle *p = self->_player;
+        if (!p || atomic_load(&self->_closing) || self.live || self->_failed || !self->_loaded ||
+            self->_reopening || self->_stablePaused < 3 || !flag(p, "pause") || flag(p, "eof-reached") ||
+            !flag(p, "seekable") || !self.lastPixel) return;
+        self->_resumeTime = number(p, "time-pos");
+        atomic_store(&self->_resting, true);
+        const char *command[] = {"stop", NULL};
+        int result = mpv_command(p, command);
+        if (result < 0) {
+            atomic_store(&self->_resting, false);
+            NSLog(@"暂停窗口释放失败: %s", mpv_error_string(result));
+            return;
+        }
+        self->_loaded = NO;
+        self->_streamInfo = nil;
+        self->_stablePaused = 0;
+        [self scheduleTicks:0];
+    });
+}
+
+// Runs on _control. Reopen at the requested position, without letting the
+// transient empty player publish a zero timestamp or advance the play queue.
+- (void)reopenAt:(double)time paused:(BOOL)paused {
+    _reopening = YES;
+    [self send:@{@"reopening": @YES, @"paused": @(paused)}];
+    int value = paused;
+    if (_initialReadAhead > 0 && number(_player, "speed") <= 1) [self limitInitialReadAhead];
+    const char *command[] = {"loadfile", _path.UTF8String, "replace", NULL};
+    if ((!_renderer && ![self setupRenderer]) ||
+        mpv_set_property_string(_player, "start", @(time).stringValue.UTF8String) < 0 ||
+        mpv_set_property(_player, "pause", MPV_FORMAT_FLAG, &value) < 0 ||
+        mpv_command(_player, command) < 0) {
+        [self fail:@"无法恢复播放，请重新加载视频"];
+        return;
+    }
+    [self scheduleTicks:8];
+}
+
 - (void)setPaused:(BOOL)paused {
     dispatch_async(_control, ^{
+        if (!self->_player || atomic_load(&self->_closing)) return;
+        if (atomic_load(&self->_resting) && !self->_reopening) {
+            if (!paused) [self reopenAt:self->_resumeTime paused:NO];
+            return;
+        }
         int v = paused;
-        if (self->_player) mpv_set_property_async(self->_player, 0, "pause", MPV_FORMAT_FLAG, &v);
+        mpv_set_property_async(self->_player, 0, "pause", MPV_FORMAT_FLAG, &v);
     });
 }
 
 - (void)seekTo:(double)position {
     dispatch_async(_control, ^{
+        if (!self->_player || atomic_load(&self->_closing)) return;
+        if (atomic_load(&self->_resting) && !self->_reopening) {
+            [self reopenAt:position paused:YES];
+            return;
+        }
+        if (self->_reopening) {
+            self->_pendingSeek = @(position);
+            return;
+        }
         const char *command[] = {"seek", @(position).stringValue.UTF8String, "absolute+exact", NULL};
-        if (self->_player) mpv_command_async(self->_player, 0, command);
+        mpv_command_async(self->_player, 0, command);
     });
 }
 
@@ -560,6 +697,35 @@ static void wakeControl(void *context) {
     });
 }
 
+// Called from _control. The render queue must have finished its last
+// draw before any GL names, pixel storage or callback sources are freed.
+- (void)disposeRenderer {
+    dispatch_sync(_render, ^{
+        if (self->_gl) CGLSetCurrentContext(self->_gl);
+        if (self->_renderer) {
+            mpv_render_context_set_update_callback(self->_renderer, NULL, NULL);
+            mpv_render_context_free(self->_renderer);
+            self->_renderer = NULL;
+        }
+        if (self->_frames) dispatch_source_cancel(self->_frames);
+        self->_frames = nil;
+        if (self->_fbo) glDeleteFramebuffers(1, &self->_fbo);
+        self->_fbo = 0;
+        if (self->_cache) CFRelease(self->_cache);
+        self->_cache = NULL;
+        if (self->_pool) CVPixelBufferPoolRelease(self->_pool);
+        self->_pool = NULL;
+        if (self->_pixelFormat) CFRelease(self->_pixelFormat);
+        self->_pixelFormat = NULL;
+        CGLSetCurrentContext(NULL);
+        if (self->_gl) CGLReleaseContext(self->_gl);
+        self->_gl = NULL;
+        if (self->_format) CGLReleasePixelFormat(self->_format);
+        self->_format = NULL;
+        self->_width = self->_height = 0;
+    });
+}
+
 - (void)close {
     if (atomic_exchange(&_closing, true)) return;
     self.onUpdate = nil;
@@ -567,24 +733,9 @@ static void wakeControl(void *context) {
         if (self->_player) mpv_set_wakeup_callback(self->_player, NULL, NULL);
         if (self->_events) dispatch_source_cancel(self->_events);
         if (self->_ticks) dispatch_source_cancel(self->_ticks);
-        dispatch_sync(self->_render, ^{
-            if (self->_gl) CGLSetCurrentContext(self->_gl);
-            if (self->_renderer) {
-                mpv_render_context_set_update_callback(self->_renderer, NULL, NULL);
-                mpv_render_context_free(self->_renderer);
-                self->_renderer = NULL;
-            }
-            if (self->_frames) dispatch_source_cancel(self->_frames);
-            if (self->_fbo) glDeleteFramebuffers(1, &self->_fbo);
-            if (self->_cache) CFRelease(self->_cache);
-            if (self->_pool) CVPixelBufferPoolRelease(self->_pool);
-            if (self->_pixelFormat) CFRelease(self->_pixelFormat);
-            CGLSetCurrentContext(NULL);
-            if (self->_gl) CGLReleaseContext(self->_gl);
-            if (self->_format) CGLReleasePixelFormat(self->_format);
-            [self->_display flush];
-            self.lastPixel = nil;
-        });
+        [self disposeRenderer];
+        [self->_display flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+        self.lastPixel = nil;
         if (self->_player) mpv_terminate_destroy(self->_player);
         self->_player = NULL;
         dispatch_async(dispatch_get_main_queue(), ^{ (void)self.view; });

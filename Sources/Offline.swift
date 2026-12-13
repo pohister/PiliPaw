@@ -354,7 +354,7 @@ struct OfflineSortPicker: View {
             Text("最近缓存").tag("recent")
             Text("占用从大到小").tag("size")
             Text("标题顺序").tag("title")
-        }
+        }.pointerHighlight()
     }
 }
 
@@ -428,7 +428,7 @@ struct OfflineView: View {
                             } label: {
                                 HStack(spacing: 14) {
                                     Cover(url: item.video.cover, width: 320).frame(width: 144, height: 81).clipShape(
-                                        .rect(cornerRadius: 9)).pointerHighlight()
+                                        .rect(cornerRadius: 9))
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(item.video.title).font(.headline).lineLimit(2)
                                         let position = item.resumePosition(suffix: cache.suffix)
@@ -438,7 +438,7 @@ struct OfflineView: View {
                                     }
                                     Spacer()
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.plain).pointerHighlight(in: RoundedRectangle(cornerRadius: 9))
                             Button("更新弹幕与字幕", systemImage: "text.bubble") { cache.refreshText(item) }
                                 .hoverButtons(.borderless).disabled(cache.transferring || !cache.waiting.isEmpty)
                             exportMenu([item], title: "导出").labelStyle(.iconOnly).hoverMenus(.borderlessButton)

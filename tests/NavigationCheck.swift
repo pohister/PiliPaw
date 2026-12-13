@@ -12,6 +12,10 @@ private final class OfflineNavigation: URLProtocol {
 
 @main @MainActor struct NavigationCheck: App {
     @StateObject private var library: Library
+    @StateObject private var palette = Palette()
+    private final class Palette: ObservableObject {
+        @Published var dark = false
+    }
     private let layout = UserDefaults.standard.bool(forKey: "layout")
 
     init() {
@@ -38,6 +42,7 @@ private final class OfflineNavigation: URLProtocol {
             Group {
                 if layout {
                     Shell(library: library).frame(minWidth: 860, minHeight: 550)
+                        .preferredColorScheme(palette.dark ? .dark : .light)
                         .environment(\.locale, Locale(identifier: "zh_CN"))
                 } else {
                     Sidebar(library: library).frame(width: 240, height: 510)
@@ -169,6 +174,41 @@ private final class OfflineNavigation: URLProtocol {
         guard library.section == .downloads else { fail("未前进到离线缓存") }
         print("PASS sidebar back/forward")
         print("PASS rendered favorites, narrow window, selection and no folders")
+
+        library.section = .history
+        library.category = "all"
+        let samples = (1...8).map { i in
+            var video = Video(id: "BV\(i)", title: "推荐视频 \(i)", author: "示例投稿人 \(i)")
+            if i == 1 || i == 3 { video.followedCreator = true }
+            if i == 2 || i == 3 { video.recommendationReason = "点赞飙升" }
+            if i == 4 { video.recommendationReason = "站点给出的一条很长的推荐理由" }
+            return video
+        }
+        library.items = samples
+        try await snapshot("history")
+        guard library.cloudHistory else { fail("登录后历史未默认显示云端") }
+        for (x, cloud): (CGFloat, Bool) in [(298, false), (245, true)] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let point = NSPoint(x: x, y: window.contentLayoutRect.maxY - 22)
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(180))
+            guard library.cloudHistory == cloud else { fail("云端和本机的选中区域失效") }
+        }
+        print("PASS cloud left, local right, both buttons switch history")
+        library.error = nil
+        library.section = .home
+        library.items = samples
+        window.setContentSize(NSSize(width: 1040, height: 700))
+        try await snapshot("home")
+        library.columns = 1
+        try await snapshot("home-compact")
+        palette.dark = true
+        try await Task.sleep(for: .milliseconds(350))
+        try await snapshot("home-compact-dark")
+        library.columns = 0
     }
 
     private func verifyBindings(in window: NSWindow) {

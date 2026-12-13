@@ -323,6 +323,8 @@ extension PagingCheck {
             Comment(id: 101, author: "林间", avatar: "", vip: true, text: "日落前十分钟，站在桥上刚好能看见。", likes: 4, authorID: 654, root: 1, parent: 1),
             Comment(id: 102, author: "栗子", avatar: "", vip: false, text: "原来是在这里拍的！", likes: 2, authorID: 655, root: 1, parent: 1)
         ]
+        player.comments[0].preview[1].byline.uploader = true
+        player.comments[0].byline.uploader = true
         player.comments[1] = Comment(id: 2, author: "长评用户", avatar: "", vip: false,
                                      text: (1...8).map { "第 \($0) 行评论" }.joined(separator: "\n"), likes: 10, authorID: 790)
         player.comments[1].badges = MemberBadges(["official_verify": ["type": 1], "level": 4])

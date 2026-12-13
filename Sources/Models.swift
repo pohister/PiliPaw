@@ -158,6 +158,7 @@ struct Video: Identifiable, Codable, Hashable {
     var recommendationLikes: Int?
     var recommendationZone: String?
     var followedCreator: Bool?
+    var recommendationReason: String?
     var spaceInfo: SpaceVideoInfo?
     var historyKey: String?
     var reasons: [FeedbackReason]?
@@ -172,8 +173,18 @@ struct Video: Identifiable, Codable, Hashable {
         let names = [row.text("tname"), row.text("tname_v2"), row.object("args").text("tname")]
             .filter { !$0.isEmpty }
         if !names.isEmpty { video.recommendationZone = names.joined(separator: " ") }
-        if let followed = Int(row.text("is_followed")) { video.followedCreator = followed == 1 }
+        video.applyRecommendationLabels(row)
         return video
+    }
+
+    // App cards return a string. Web and desktop cards carry content and
+    // follow state separately, so both labels can be present at once.
+    mutating func applyRecommendationLabels(_ row: Object) {
+        let raw = row["rcmd_reason"] as? String ?? row.object("rcmd_reason").text("content")
+        let reason = raw.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
+        let follow = reason == "已关注" || reason == "新关注"
+        followedCreator = follow ? true : Int(row.text("is_followed")).map { $0 == 1 }
+        recommendationReason = follow || reason.isEmpty || reason == "竖屏" ? nil : reason
     }
 
     static func pgc(_ input: String) -> Video? {

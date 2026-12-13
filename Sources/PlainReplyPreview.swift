@@ -4,7 +4,11 @@ import SwiftUI
 // visible buttons attach actions and load missing sticker images.
 @MainActor final class PlainReplyPreview: NSView {
     private static let font = NSFont.systemFont(ofSize: 12)
-    private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+    private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let badgeSpace = UploaderBadge.size.width + 4
+    private static func nickname(_ reply: Comment) -> String {
+        reply.byline.uploader ? reply.author : reply.author + "："
+    }
     private static let accent = NSColor(Color.bili)
     private static let line = ceil(font.ascender - font.descender)
     private static let nameBaseline = NSLayoutManager().defaultBaselineOffset(for: nameFont)
@@ -21,6 +25,7 @@ import SwiftUI
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        thread.isLink = true
         addSubview(thread)
         thread.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
             .mouseEnteredAndExited], owner: thread))
@@ -50,7 +55,8 @@ import SwiftUI
             }
             let row = rows[i]
             row.name.isEnabled = reply.authorID > 0
-            row.name.bind(reply.author + "：", font: Self.nameFont, color: reply.vip ? .systemRed : .labelColor) {
+            row.name.bind(Self.nickname(reply), font: Self.nameFont, color: reply.vip ? .systemRed : .linkColor,
+                          uploader: reply.byline.uploader) {
                 library.show(.author(reply.authorID))
             }
             row.body.bind(Self.message(reply), font: Self.font, color: .labelColor) { open(reply) }
@@ -68,8 +74,8 @@ import SwiftUI
         let usable = max(1, width - 18)
         var metrics = Metrics()
         for reply in highlights {
-            let name = NSAttributedString(string: reply.author + "：", attributes: [.font: nameFont])
-            let nameWidth = min(ceil(name.size().width), floor(usable * 0.5))
+            let name = NSAttributedString(string: nickname(reply), attributes: [.font: nameFont])
+            let nameWidth = min(ceil(name.size().width) + (reply.byline.uploader ? badgeSpace : 0), floor(usable * 0.5))
             let indent = nameWidth + 3
             let top, height: CGFloat
             if reply.pieces.isEmpty {
@@ -115,7 +121,7 @@ import SwiftUI
             row.body.frame = NSRect(x: 9 + leading, y: y, width: max(1, usable - leading), height: height)
             y += height + 7
         }
-        thread.frame = NSRect(x: 9, y: y, width: usable, height: 17)
+        thread.frame = NSRect(x: 5, y: y, width: min(usable + 8, thread.linkWidth), height: 17)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -127,6 +133,9 @@ import SwiftUI
         private var label = NSMutableAttributedString()
         private var indent: CGFloat = 0
         private var textColor: NSColor?
+        private var uploader = false
+        var isLink = false
+        var linkWidth: CGFloat { ceil(label.size().width) + 8 }
         private var activate: (() -> Void)?
         private var pieces = [Comment.Piece]()
         private var runs: CommentRuns?
@@ -136,14 +145,15 @@ import SwiftUI
         private var hovered = false { didSet { needsDisplay = true } }
         override var isFlipped: Bool { true }
 
-        func bind(_ text: String, font: NSFont, color: NSColor, action: @escaping () -> Void) {
+        func bind(_ text: String, font: NSFont, color: NSColor, uploader: Bool = false, action: @escaping () -> Void) {
             isBordered = false
             target = self
             self.action = #selector(trigger)
             activate = action
-            guard label.string != text || textColor != color else { return }
+            guard label.string != text || textColor != color || self.uploader != uploader else { return }
+            self.uploader = uploader
             textColor = color
-            setAccessibilityLabel(text)
+            setAccessibilityLabel(uploader ? text + "，UP 主" : text)
             label = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
             indent = 0
             needsDisplay = true
@@ -193,7 +203,7 @@ import SwiftUI
         override func mouseEntered(with event: NSEvent) { hovered = true }
         override func mouseExited(with event: NSEvent) { hovered = false }
         override func draw(_ dirtyRect: NSRect) {
-            if hovered {
+            if hovered && isEnabled {
                 let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
                 PlainReplyPreview.accent.withAlphaComponent(0.12).setFill()
                 shape.fill()
@@ -201,7 +211,18 @@ import SwiftUI
                 shape.stroke()
             }
             if let runs { runs.draw() }
-            else { label.draw(with: bounds, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil) }
+            else {
+                var text = bounds
+                if uploader && bounds.width >= PlainReplyPreview.badgeSpace {
+                    text.size.width -= PlainReplyPreview.badgeSpace
+                    let badge = UploaderBadge.size
+                    BadgeArt.uploader.draw(in: NSRect(x: bounds.maxX - badge.width, y: round(bounds.midY - badge.height / 2),
+                                                       width: badge.width, height: badge.height),
+                                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+                if isLink { text = text.insetBy(dx: 4, dy: 1) }
+                label.draw(with: text, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+            }
         }
     }
 }

@@ -72,7 +72,7 @@ import SwiftUI
                 addSubview(button)
             }
             disclosure.font = ReplyActions.Bar.font
-            disclosure.alignment = .left
+            disclosure.alignment = .center
             disclosure.contentTintColor = .linkColor
             addSubview(bar)
             separator.boxType = .separator
@@ -202,7 +202,10 @@ import SwiftUI
             if let runs = message.runs { _ = runs.measure(w, limit: limit) }
             message.frame = .init(x: left - inset, y: size.name + 10, width: w + 2 * inset, height: size.text)
             disclosure.isHidden = !size.overflow
-            if size.overflow { disclosure.frame = .init(x: left, y: message.frame.maxY + 2, width: 64, height: 17) }
+            if size.overflow {
+                let width = min(w, ceil(disclosure.attributedTitle.size().width) + 10)
+                disclosure.frame = .init(x: left - 5, y: message.frame.maxY + 2, width: width, height: 17)
+            }
             for (i, picture) in pictures.enumerated() {
                 picture.frame = .init(x: left + CGFloat(i % size.columns) * 104,
                                       y: size.afterText + 7 + CGFloat(i / size.columns) * 104, width: 96, height: 96)

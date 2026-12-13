@@ -1,5 +1,40 @@
 import AppKit
 
+// Shared drawing in a flipped, 22 x 14 point coordinate system. The stroke
+// extents are symmetric around (11, 7), independent of font line metrics.
+enum UploaderBadge {
+    static let size = CGSize(width: 22, height: 14)
+    static func draw(in ctx: CGContext, color: CGColor, outlined: Bool) {
+        ctx.saveGState()
+        let box = CGRect(origin: .zero, size: size)
+        let path = CGPath(roundedRect: outlined ? box.insetBy(dx: 0.5, dy: 0.5) : box,
+                          cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
+        ctx.addPath(path)
+        if outlined {
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(1)
+            ctx.strokePath()
+        } else {
+            ctx.setFillColor(color)
+            ctx.fillPath()
+            ctx.setStrokeColor(.white)
+        }
+        ctx.setLineWidth(outlined ? 1.4 : 1.65)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.move(to: .init(x: 4.5, y: 3.7))
+        ctx.addLine(to: .init(x: 4.5, y: 7.8))
+        ctx.addArc(center: .init(x: 7, y: 7.8), radius: 2.5, startAngle: .pi, endAngle: 0, clockwise: true)
+        ctx.addLine(to: .init(x: 9.5, y: 3.7))
+        ctx.move(to: .init(x: 12.5, y: 10.3))
+        ctx.addLine(to: .init(x: 12.5, y: 3.7))
+        ctx.addArc(center: .init(x: 15.5, y: 5.7), radius: 2, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+        ctx.addLine(to: .init(x: 12.5, y: 7.7))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+}
+
 // Both the recycled AppKit rows and SwiftUI detail views use these same bitmaps.
 // Coordinates follow PiliPlus's avatar_badge_type and level_icon artwork.
 @MainActor enum BadgeArt {
@@ -26,6 +61,10 @@ import AppKit
         ctx.addLines(between: [.init(x: 37, y: 9), .init(x: 16, y: 35), .init(x: 29, y: 35),
                                .init(x: 25, y: 55), .init(x: 48, y: 27), .init(x: 34, y: 27)])
         ctx.fillPath()
+    }
+
+    static let uploader = raster(UploaderBadge.size, design: UploaderBadge.size) {
+        UploaderBadge.draw(in: $0, color: color(0xfa4f85), outlined: false)
     }
 
     static func avatar(_ type: MemberBadges.Avatar) -> NSImage {

@@ -15,6 +15,19 @@ import Foundation
                 "bvid": "BV\(id)", "title": title, "duration": duration, "stat": ["view": views, "like": likes],
             ])!
         }
+        let web = Video.recommendation(["bvid": "BV1", "title": "推荐", "is_followed": 1,
+                                        "rcmd_reason": ["content": "点赞飙升"]])!
+        try check(web.recommendationReason == "点赞飙升" && web.followedCreator == true, "同时保留关注和推荐理由")
+        func app(_ reason: Any) -> Video {
+            Video.appRecommendation(["bvid": "BV2", "title": "推荐", "goto": "av", "rcmd_reason": reason])!
+        }
+        for reason: Any in ["已关注", "新关注", ["content": "已关注"]] {
+            let video = app(reason)
+            try check(video.followedCreator == true && video.recommendationReason == nil, "关注标记只显示一次")
+        }
+        try check(app("  热门  ").recommendationReason == "热门" && app("竖屏").recommendationReason == nil
+                  && app(NSNull()).recommendationReason == nil, "App 推荐理由")
+        print("PASS web, desktop and app recommendation labels")
         let old = candidate(1, "旧推荐")
         var blocked = candidate(2, "TeST")
         let fresh = candidate(3, "新推荐")

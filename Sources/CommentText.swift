@@ -1,6 +1,11 @@
 import SwiftUI
 
 extension Comment {
+    static func authorID(in row: Object, member: Object) -> Int {
+        let mid = row.int("mid")
+        return mid > 0 ? mid : member.int("mid")
+    }
+
     // Decode before splitting so filtering, copying, notes and inline content
     // all use the same text. Keep this on the service actor, away from scrolling.
     static func parse(_ row: Object, includePreview: Bool = true, uploader: Int = 0) -> Self {
@@ -14,7 +19,7 @@ extension Comment {
         return Comment(
             id: id, author: member.text("uname"), avatar: https(member.text("avatar")), vip: isActiveVIP(member),
             text: message,
-            likes: row.int("like"), authorID: row.int("mid"), replies: row.int("rcount"),
+            likes: row.int("like"), authorID: authorID(in: row, member: member), replies: row.int("rcount"),
             root: row.int("root"), parent: row.int("parent"), action: row.int("action"),
             pictures: body.items("pictures").map { https($0.text("img_src")) },
             mentions: body.items("members").map { $0.text("uname") }.filter { !$0.isEmpty },

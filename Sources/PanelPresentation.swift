@@ -42,7 +42,7 @@ import SwiftUI
         panel.library = library
         panel.player = space.player
         if case let .playback(video, cached) = space.route, let player = space.player {
-            for previous in players where previous !== player && previous.window != nil { previous.yieldPlayback() }
+            for previous in players where previous !== player && previous.window != nil { previous.yieldPlayback(forNewWindow: true) }
             player.window = panel
             panel.playbackHost = self
             player.load(video, cached: cached)
@@ -354,7 +354,10 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         Self.frames.set(value, forKey: frameKey)
         #endif
     }
-    func windowDidBecomeKey(_ notification: Notification) { playbackHost?.focus(player) }
+    func windowDidBecomeKey(_ notification: Notification) {
+        player?.cancelPendingRelease()
+        playbackHost?.focus(player)
+    }
     func windowDidResignKey(_ notification: Notification) {
         commandHeld.send(false)
         if playbackHost != nil { player?.cancelPlaybackInput() }

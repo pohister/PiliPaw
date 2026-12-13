@@ -102,10 +102,7 @@ struct FeedControls: View {
         {
             HStack(spacing: 10) {
                 if section == .history && library.account != nil {
-                    Picker("历史记录", selection: liveBinding(\.cloudHistory)) {
-                        Text("本机").tag(false)
-                        Text(library.roles[.history]?.profile.name ?? "云端").tag(true)
-                    }.pointerHighlight().pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                    historySource
                 }
                 if library.selecting {
                     Button("全选已加载") { library.selection = Set(library.items.map(\.id)) }
@@ -132,7 +129,7 @@ struct FeedControls: View {
                     if section == .history && library.cloudHistory {
                         Picker("类型", selection: liveBinding(\.category)) {
                             ForEach(HistoryKind.allCases) { Text($0.title).tag($0.rawValue) }
-                        }.labelsHidden().fixedSize()
+                        }.labelsHidden().fixedSize().pointerHighlight()
                         CloudHistoryControl(library: library).labelStyle(.iconOnly)
                     }
                     TextField("搜索" + section.rawValue, text: $library.filter).localSearchTarget().pointerHighlight().onSubmit { library.reload() }.frame(
@@ -168,6 +165,35 @@ struct FeedControls: View {
         }
     }
 
+    private var historySource: some View {
+        HStack(spacing: 0) {
+            historyButton(true)
+            historyButton(false)
+        }
+        .background(.quaternary, in: .rect(cornerRadius: 6))
+        .accessibilityElement(children: .contain).accessibilityLabel("历史记录")
+    }
+
+    private func historyButton(_ cloud: Bool) -> some View {
+        let selected = library.cloudHistory == cloud
+        let role = cloud ? library.roles[.history]?.profile.name : nil
+        let title = cloud ? "云端" + (role.map { " · " + $0 } ?? "") : "本机"
+        return Button {
+            guard !selected else { return }
+            library.cloudHistory = cloud
+            library.reload()
+        } label: {
+            Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(selected ? Color.white : .primary)
+                .padding(.horizontal, 6).frame(width: role == nil ? 55 : 98, height: 24)
+                .background(selected ? Color.bili : .clear, in: .rect(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain).pointerHighlight(in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(cloud ? "云端历史 · " + (library.historyProfile?.name ?? "") : "本机历史")
+    }
+
     private func toggleSelection() {
         library.selection.removeAll()
         library.selecting.toggle()
@@ -199,7 +225,7 @@ struct FeedControls: View {
                     Image(systemName: folder.privateFolder ? "folder.badge.lock" : "folder.fill")
                 }
             }
-            .font(.headline).menuStyle(.borderlessButton)
+            .font(.headline).hoverMenus(.borderlessButton)
             .frame(minWidth: 108, maxWidth: 245, alignment: .leading)
             .help("切换收藏夹 · " + folder.title)
             Spacer(minLength: 0)
@@ -216,6 +242,7 @@ struct FeedControls: View {
             }
             .padding(.horizontal, 10).frame(minWidth: 126, maxWidth: 220, minHeight: 28)
             .background(.quaternary.opacity(0.55), in: .capsule)
+            .pointerHighlight(in: Capsule())
             Picker("排序", selection: Binding(
                 get: { library.sort == "totalrank" ? "mtime" : library.sort },
                 set: { library.sort = $0; library.reload() }
@@ -224,10 +251,17 @@ struct FeedControls: View {
                 Text("最多播放").tag("view")
                 Text("最近投稿").tag("pubtime")
             }.labelsHidden().fixedSize().help("收藏排序").pointerHighlight()
-            ControlGroup {
-                playlist.menuIndicator(.hidden).help("播放列表")
-                Button("批量选择", systemImage: "checkmark.circle", action: toggleSelection)
-                    .disabled(library.items.isEmpty).help("批量选择")
+            // A native ControlGroup merges the three triggers into one control
+            // and drops their individual hover regions.
+            HStack(spacing: 0) {
+                playlist.menuIndicator(.hidden).help("播放列表").frame(width: 26, height: 24)
+                    .pointerHighlight().disabled(library.items.isEmpty)
+                Divider().frame(height: 13)
+                Button(action: toggleSelection) {
+                    Label("批量选择", systemImage: "checkmark.circle")
+                        .frame(width: 26, height: 24).contentShape(Rectangle())
+                }.hoverButtons(.plain).disabled(library.items.isEmpty).help("批量选择")
+                Divider().frame(height: 13)
                 Menu("更多操作", systemImage: "ellipsis") {
                     newFolder
                     Button("编辑收藏夹", systemImage: "pencil") { library.show(.folder(folder)) }
@@ -237,7 +271,9 @@ struct FeedControls: View {
                         .disabled(library.items.count < 2 || !library.filter.isEmpty
                             || !["mtime", "totalrank"].contains(library.sort) || library.items.contains { $0.aid == nil })
                 }.menuIndicator(.hidden).help("管理收藏夹与视频顺序")
-            }.labelStyle(.iconOnly).fixedSize()
+                    .frame(width: 26, height: 24).pointerHighlight()
+            }.labelStyle(.iconOnly).buttonStyle(.automatic).menuStyle(.borderlessButton)
+                .foregroundStyle(.primary).fixedSize().background(.quaternary, in: .rect(cornerRadius: 5))
         } else {
             if !library.loading { newFolder }
             Spacer()

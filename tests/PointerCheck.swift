@@ -33,7 +33,75 @@ private struct PointerFixture: View {
 }
 
 extension LoadingCheck {
+    @MainActor private static func libraryControls(_ library: Library) async throws {
+        library.section = .favorites
+        library.items = [Video(id: "BV0000000001", title: "样例")]
+        library.folder = 7
+        library.folders = [Folder(id: 7, title: "示例收藏夹")]
+        let player = library.idlePlayer
+        player.tags = ["旅行摄影", "电影", "音乐"]
+        let detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", likes: 0, comments: 1)
+        let root = NSHostingView(rootView:
+            VStack(alignment: .leading, spacing: 0) {
+                FeedControls(library: library).frame(height: 52)
+                VStack(alignment: .leading, spacing: 8) {
+                    VideoActions(library: library, player: player, detail: detail)
+                }.padding(.horizontal, 22).frame(height: 80)
+            }.frame(width: 750, height: 150, alignment: .topLeading)
+            .pointerControls().tint(.bili).background(Color.white).environment(\.colorScheme, .light))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 150),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = root
+        window.acceptsMouseMovedEvents = true
+        let mouse = NSEvent.mouseLocation
+        window.setFrameOrigin(NSPoint(x: mouse.x - 310, y: mouse.y - 95))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func event(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 150 - y), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        func move(_ x: CGFloat, _ y: CGFloat, _ name: String) async throws -> Data {
+            root.mouseMoved(with: event(.mouseMoved, x, y))
+            try await Task.sleep(for: .milliseconds(160))
+            let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+            root.cacheDisplay(in: root.bounds, to: rep)
+            let data = rep.representation(using: .png, properties: [:])!
+            if !name.isEmpty, let path = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] {
+                try data.write(to: URL(fileURLWithPath: path + "/" + name + ".png"))
+            }
+            return data
+        }
+        var missing = [String]()
+        for (section, controls): (SectionID, [(String, CGFloat)]) in [
+            (.favorites, [("folder", 55), ("sort", 590), ("list", 661), ("batch", 688), ("more", 715)]),
+            (.later, [("later", 62), ("playlist", 589), ("manage", 702)]),
+            (.saved, [("bookmarks", 67)]), (.history, [("local", 103), ("kind", 192)])] {
+            library.section = section
+            if section == .history { library.category = "all" }
+            try await Task.sleep(for: .milliseconds(220))
+            let baseline = try await move(700, 137, "")
+            for (name, x) in controls {
+                let highlighted = try await move(x, 26, name)
+                let cleared = try await move(700, 137, "")
+                if highlighted == baseline || cleared != baseline { missing.append(name) }
+            }
+        }
+        let plain = try await move(700, 137, "")
+        let tag = try await move(26, 105, "tag")
+        if plain == tag { missing.append("tag") }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.postEvent(event(type, 26, 105), atStart: false)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        try ContractCheck.check(missing.isEmpty, "未正确高亮或移出 \(missing)")
+        try ContractCheck.check(library.query == "旅行摄影", "点击标签内边距未触发搜索")
+        print("PASS library menus, search filters, independent favorite actions, tag padding click and hover exit")
+    }
+
     @MainActor static func checkPointer(_ library: Library) async throws {
+        if CommandLine.arguments.contains("--library") { try await libraryControls(library); return }
         if CommandLine.arguments.contains("--playback-menu") { try await PlaybackMenuCheck(library).run(); return }
         if CommandLine.arguments.contains("--subtitle-menu") { try await PlaybackMenuCheck(library).subtitles(); return }
         let player = library.idlePlayer

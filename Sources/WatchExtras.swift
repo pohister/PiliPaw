@@ -74,12 +74,14 @@ struct VideoActions: View {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(player.tags, id: \.self) { tag in
-                        Button(tag) {
+                        Button {
                             library.search = tag
                             library.submit()
-                        }
-                        .hoverButtons(.plain).font(.caption).padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.quaternary, in: .capsule)
+                        } label: {
+                            Text(verbatim: tag).font(.caption).padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(.quaternary, in: .capsule)
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain).pointerHighlight(in: Capsule())
                     }
                 }
             }.scrollIndicators(.hidden).background { VerticalScrollRelay() }

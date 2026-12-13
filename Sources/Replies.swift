@@ -450,25 +450,53 @@ struct ThreadReply: Identifiable {
     let comment: Comment
     let depth: Int
     var id: Int { comment.id }
+}
 
-    // Keep the most recent guides visible without squeezing deep replies.
-    var levels: Range<Int> { max(0, depth - 6)..<depth }
+// Use the same spacing across the whole tree so siblings align. When even
+// tightly spaced guides would crowd the body, show the actual depth followed
+// by the most recent guides. The work per visible row is bounded by its width.
+struct ReplyIndent {
+    let budget: CGFloat
+    let step: CGFloat
+
+    init(width: CGFloat, deepest: Int) {
+        budget = max(0, min(width * 0.34, width - 232))
+        step = min(14, max(6, floor(budget / CGFloat(max(1, deepest)))))
+    }
+    func width(_ depth: Int) -> CGFloat { min(budget, step * CGFloat(depth)) }
+    func guides(_ depth: Int) -> Range<Int> {
+        if step * CGFloat(depth) <= budget { return 0..<depth }
+        let slots = max(0, Int((budget - 58) / step))
+        return depth - slots..<depth
+    }
 }
 
 private struct ReplyGuides: View {
-    static let spacing: CGFloat = 14
     private static let colors: [Color] = [.blue, .orange, .teal, .purple, .pink, .indigo]
-    let levels: Range<Int>
+    let layout: ReplyIndent
+    let depth: Int
 
     var body: some View {
+        let levels = layout.guides(depth)
         HStack(spacing: 0) {
-            ForEach(levels, id: \.self) { level in
-                Capsule()
-                    .fill(Self.colors[level % Self.colors.count].opacity(level == levels.last ? 0.84 : 0.28))
-                    .frame(width: 2)
-                    .frame(width: Self.spacing, alignment: .leading)
+            if levels.lowerBound > 0 {
+                Text("第 \(depth) 层").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.top, 5)
             }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+            Canvas { context, size in
+                for level in levels {
+                    let color = Self.colors[level % Self.colors.count]
+                    let rect = CGRect(x: CGFloat(level - levels.lowerBound) * layout.step,
+                                      y: 0, width: 2, height: size.height)
+                    let opacity: Double = level == depth - 1 ? 0.84 : level >= depth - 4 ? 0.28 : 0.13
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color.opacity(opacity)))
+                }
+            }.frame(width: layout.step * CGFloat(levels.count))
+        }
+        .frame(width: layout.width(depth))
+        .allowsHitTesting(false).accessibilityLabel("第 \(depth) 层回复")
     }
 }
 
@@ -759,15 +787,16 @@ struct ContentReplies<Original: View>: View {
         }
     }
 
-    @ViewBuilder private func replies(_ rows: [Comment], threaded: [ThreadReply]) -> some View {
+    @ViewBuilder private func replies(_ rows: [Comment], threaded: [ThreadReply], width: CGFloat) -> some View {
         Divider().id(DiscussionAnchor.comments)
         Text(model.parent == nil ? "评论" : "回复").font(.headline)
         if model.parent != nil {
+            let indent = ReplyIndent(width: width, deepest: threaded.lazy.map(\.depth).max() ?? 0)
             ForEach(threaded) { reply in
                 VStack(alignment: .leading, spacing: 12) {
                     comment(reply.comment)
-                        .padding(.leading, CGFloat(reply.levels.count) * ReplyGuides.spacing)
-                        .overlay(alignment: .leading) { ReplyGuides(levels: reply.levels) }
+                        .padding(.leading, indent.width(reply.depth))
+                        .overlay(alignment: .leading) { ReplyGuides(layout: indent, depth: reply.depth) }
                     Divider()
                 }
             }
@@ -793,12 +822,14 @@ struct ContentReplies<Original: View>: View {
             Divider()
             let rows = replyFilter.apply(model.displayedComments(parent: model.parent))
             let threaded = model.parent == nil ? [] : rows.threadedReplies()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    original()
-                    if let parent = model.parent { comment(parent, original: true) }
-                    if enabled { replies(rows, threaded: threaded) }
-                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+            GeometryReader { area in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        original()
+                        if let parent = model.parent { comment(parent, original: true) }
+                        if enabled { replies(rows, threaded: threaded, width: area.size.width - 32) }
+                    }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+                }
             }
             .modifier(CommentSteps(entries: model.parent == nil ? rows : threaded.map(\.comment)))
             .pullToRefresh(id: [type, oid, model.parent?.id ?? 0, model.sort],

@@ -8,6 +8,9 @@ import SwiftUI
         static var fixture: URLProtocol.Type?
     #endif
     private let cache = NSCache<NSString, CGImage>()
+    // Each gallery already retains its visible photo and both neighbors.
+    // Share those originals across open windows without pinning them after close.
+    private let originals = NSMapTable<NSString, CGImage>.strongToWeakObjects()
     private let session: URLSession
     private var flights = [String: Flight]()
     private var previews = [Task<Void, Never>]()
@@ -60,7 +63,9 @@ import SwiftUI
     }
     // Feed layers use the original decoded bitmap. Do not round-trip it through
     // NSImage on the main thread when a batch of covers arrives together.
-    func cachedBitmap(_ key: String) -> CGImage? { cache.object(forKey: key as NSString) }
+    func cachedBitmap(_ key: String) -> CGImage? {
+        cache.object(forKey: key as NSString) ?? originals.object(forKey: key as NSString)
+    }
     #if CONTRACT_CHECK
         func seedOriginal(_ image: CGImage, source: String, width: Int? = nil) {
             cache.setObject(image, forKey: (source + "@" + (width.map(String.init) ?? "original")) as NSString)
@@ -145,7 +150,11 @@ import SwiftUI
                     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ClientError("无法加载图片") }
                     let bitmap = try await Self.thumbnail(data, width: width ?? 4096, on: decoder)
                     try Task.checkCancellation()
-                    cache.setObject(bitmap, forKey: key as NSString, cost: bitmap.bytesPerRow * bitmap.height)
+                    if width == nil {
+                        originals.setObject(bitmap, forKey: key as NSString)
+                    } else {
+                        cache.setObject(bitmap, forKey: key as NSString, cost: bitmap.bytesPerRow * bitmap.height)
+                    }
                     return bitmap
                 })
             flights[key] = group

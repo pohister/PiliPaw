@@ -185,8 +185,9 @@ private final class AuditFeed: URLProtocol {
         posts.revealNewPosts()
         precondition(posts.newCount == 0 && posts.visiblePost == nil)
         print("PASS 4-page absence with cancellation, unread count and stable anchor")
+        precondition(!lib.cloudHistory)
         lib.account = Profile(name: "fixture", avatar: "", mid: 101)
-        lib.cloudHistory = true
+        precondition(lib.cloudHistory)
         lib.select(.history)
         try await done()
         lib.loadMore()
@@ -205,6 +206,15 @@ private final class AuditFeed: URLProtocol {
             lib.items.map(\.title) == (1...10).reversed().map(String.init) && lib.next == nil && lib.freshCount == nil
                 && lib.error == nil)
         print("PASS disjoint history refresh retains tail and fills intervening pages in order")
+        lib.cloudHistory = false
+        lib.reload()
+        lib.account = Profile(name: "renamed", avatar: "", mid: 101)
+        precondition(!lib.cloudHistory)
+        lib.account = nil
+        precondition(!lib.cloudHistory)
+        lib.account = Profile(name: "next", avatar: "", mid: 102)
+        precondition(lib.cloudHistory)
+        print("PASS cloud history default, explicit local choice, guest and account change")
         var source = QueueSource(
             kind: .favorites, folder: 123, order: "view", keyword: "look", page: 1,
             seen: ["BV0000000002"])
@@ -423,8 +433,11 @@ private final class AuditFeed: URLProtocol {
                     print(
                         "read-only", kind, page, "videos", rows.count, "new", new.count, "covers",
                         rows.filter { !$0.cover.isEmpty }.count,
-                        "durations", rows.filter { $0.duration > 0 }.count, "reasons",
-                        rows.filter { $0.reasons?.isEmpty == false }.count)
+                        "durations", rows.filter { $0.duration > 0 }.count, "feedback options",
+                        rows.filter { $0.reasons?.isEmpty == false }.count,
+                        "authors", rows.filter { !$0.author.isEmpty }.count,
+                        "recommendation labels", rows.filter { $0.recommendationReason != nil }.count,
+                        "followed", rows.filter { $0.followedCreator == true }.count)
                     if !rows.contains(where: { $0.duration > 0 }) { errors.append(kind + " missing durations") }
                     if rows.contains(where: { $0.cover.isEmpty }) { errors.append(kind + " missing cover") }
                 }
@@ -450,6 +463,7 @@ private final class AuditFeed: URLProtocol {
         d.set("loop", forKey: "endMode")
         d.set(true, forKey: "preferAV1")
         d.set(false, forKey: "decodeAhead")
+        d.set(false, forKey: "releasePausedVideo")
         d.set(true, forKey: "spotlight")
         d.set(true, forKey: "separateLibraries")
         let encoded = try SettingsArchive.encode(from: d)
@@ -458,7 +472,9 @@ private final class AuditFeed: URLProtocol {
             copy.toggles["spotlight"] == nil && copy.toggles["separateLibraries"] == nil
                 && copy.toggles["preferAV1"] == true && copy.toggles["decodeAhead"] == false)
         d.removeObject(forKey: chord)
+        d.removeObject(forKey: "releasePausedVideo")
         try SettingsArchive.restore(encoded, into: d)
+        precondition(d.object(forKey: "releasePausedVideo") as? Bool == false)
         precondition(
             d.string(forKey: chord) == "⌥⌘J" && d.string(forKey: "preferredMediaHost") == "cn-test.bilivideo.com")
         let old = try JSONEncoder().encode(SettingsArchive(version: 1, toggles: [:], numbers: [:], strings: [:]))

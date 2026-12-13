@@ -835,6 +835,10 @@ private struct GridCaption {
     let views: String
     let duration: String
     let info: SpaceVideoInfo?
+    let home: Bool
+    let reason: String?
+    let followed: Bool
+    let dark: Bool
     private static let date: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "zh_CN")
@@ -868,7 +872,7 @@ private struct GridCaption {
         context.scaleBy(x: scale, y: scale)
         func draw(
             _ text: String, font: NSFont, color: CGColor, y: CGFloat, maxWidth: CGFloat, right: Bool = false,
-            double: Bool = false
+            double: Bool = false, leading: CGFloat = 2
         ) {
             guard !text.isEmpty, maxWidth > 0 else { return }
             let attrs: [NSAttributedString.Key: Any] = [
@@ -891,7 +895,7 @@ private struct GridCaption {
                 }
                 let x =
                     right ? width - (y > 65 ? 10 : 20) - CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-                          : (y > 65 ? 10 : 2)
+                          : (y > 65 ? 10 : leading)
                 context.textPosition = CGPoint(x: x, y: y - CGFloat(row * 19))
                 CTLineDraw(line, context)
                 index += n
@@ -914,11 +918,53 @@ private struct GridCaption {
             let timeWidth = (duration as NSString).size(withAttributes: [.font: counterFont]).width
             draw(counts, font: counterFont, color: white, y: 75, maxWidth: width - 28 - ceil(timeWidth))
         } else {
-            draw(author, font: authorFont, color: secondary, y: 4, maxWidth: width - 21)
+            let leading = home ? drawHomeLabels(in: context) : 2
+            draw(author, font: authorFont, color: secondary, y: 4, maxWidth: width - 19 - leading, leading: leading)
             draw(views, font: counterFont, color: white, y: 75, maxWidth: width - 98)
         }
         draw(duration, font: counterFont, color: white, y: 75, maxWidth: 86, right: true)
         return context.makeImage()
+    }
+
+    private func drawHomeLabels(in ctx: CGContext) -> CGFloat {
+        var x: CGFloat = 2
+        let available = width - 19 - (author.isEmpty ? 0 : UploaderBadge.size.width + 4 + 42)
+        // Leave space for the follow label, the UP mark, the nickname and the bookmark.
+        func pill(_ text: String, follow: Bool, limit: CGFloat) {
+            guard limit >= 30 else { return }
+            let color = follow
+                ? (dark ? CGColor(srgbRed: 1, green: 0.61, blue: 0.73, alpha: 1)
+                        : CGColor(srgbRed: 0.72, green: 0.14, blue: 0.35, alpha: 1))
+                : (dark ? CGColor(srgbRed: 1, green: 0.73, blue: 0.43, alpha: 1)
+                        : CGColor(srgbRed: 0.64, green: 0.30, blue: 0.03, alpha: 1))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: color,
+            ]
+            func line(_ value: String) -> CTLine {
+                CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: attributes))
+            }
+            let full = line(text)
+            let label = CTLineCreateTruncatedLine(full, Double(limit - 8), .end, line("…")) ?? full
+            let box = CTLineGetBoundsWithOptions(label, .useGlyphPathBounds)
+            let rect = CGRect(x: x, y: 1, width: ceil(box.width) + 8, height: 15)
+            ctx.setFillColor(color.copy(alpha: dark ? 0.16 : 0.11)!)
+            ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            ctx.fillPath()
+            ctx.textPosition = CGPoint(x: rect.midX - box.midX, y: rect.midY - box.midY)
+            CTLineDraw(label, ctx)
+            x = rect.maxX + 4
+        }
+        if let reason { pill(reason, follow: false, limit: available - x - (followed ? 43 : 0)) }
+        if followed { pill("已关注", follow: true, limit: available - x) }
+        if !author.isEmpty {
+            ctx.saveGState()
+            ctx.translateBy(x: x, y: 15.5)
+            ctx.scaleBy(x: 1, y: -1)
+            UploaderBadge.draw(in: ctx, color: secondary, outlined: true)
+            ctx.restoreGState()
+            x += UploaderBadge.size.width + 4
+        }
+        return x
     }
 }
 
@@ -939,6 +985,7 @@ private final class GridButton: NSButton {
     private var render: Operation?
     private var key = ""
     private var item: Video?
+    private var home = false
     private static let blue = NSColor(Color.bili).cgColor
     private static let headline = NSFont.systemFont(ofSize: 14, weight: .semibold)
     private static let caption = NSFont.systemFont(ofSize: 12)
@@ -1030,6 +1077,8 @@ private final class GridButton: NSButton {
                 views: video.views > 0 ? (video.live ? "◉ " : "▷ ") + countText(video.views) : "",
                 duration: video.live ? "直播中" : video.duration > 0 ? clockText(Double(video.duration)) : "",
                 info: grid?.isSpace == true ? video.spaceInfo : nil,
+                home: home, reason: video.recommendationReason, followed: video.followedCreator == true,
+                dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
                 scale: window?.backingScaleFactor ?? 2, width: bounds.width,
                 ink: NSColor.labelColor.cgColor, secondary: NSColor.secondaryLabelColor.cgColor,
                 font: Self.headline, authorFont: Self.caption, counterFont: Self.number)
@@ -1068,7 +1117,8 @@ private final class GridButton: NSButton {
         tag.isHidden = false
     }
     func apply(_ video: Video, frame rect: CGRect, resolution: Int) {
-        let changed = item != video
+        let showHome = grid?.isSpace == false && library.section == .home && library.query.isEmpty
+        let changed = item != video || home != showHome
         let request = "\(video.cover)@\(resolution)"
         let bookmarked = library.bookmarked(video)
         let selecting = grid?.selecting == true
@@ -1082,7 +1132,10 @@ private final class GridButton: NSButton {
         let h = rect.height - 65
         if changed {
             item = video
-            setAccessibilityLabel([video.title, video.author].filter { !$0.isEmpty }.joined(separator: "，"))
+            home = showHome
+            let labels = home ? [video.recommendationReason ?? "", video.followedCreator == true ? "已关注" : ""] : []
+            let author = home && !video.author.isEmpty ? "UP主 " + video.author : video.author
+            setAccessibilityLabel(([video.title] + labels + [author]).filter { !$0.isEmpty }.joined(separator: "，"))
         }
         if changed || resized {
             cover.frame = CGRect(x: 0, y: 0, width: w, height: h)

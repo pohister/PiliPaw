@@ -68,6 +68,7 @@ import WebKit
                 }
                 progressTask?.cancel()
                 roles.removeAll()
+                cloudHistory = account != nil
                 roleError = nil
                 loadLocalLibrary()
                 upcomingFeed?.discardPreview()
@@ -647,7 +648,6 @@ import WebKit
         account = nil
         folder = nil
         folders = []
-        cloudHistory = false
         items = []
         await api.useWebSession([])
         if request == accountRefresh && fromLogin { reload() }
@@ -674,7 +674,6 @@ import WebKit
         accountError = nil
         folders = []
         folder = nil
-        cloudHistory = false
         select(.home)
     }
 
@@ -1121,7 +1120,6 @@ extension Library {
         account = nil
         folders = []
         folder = nil
-        cloudHistory = false
         accountError = nil
         recentPages.removeAll()
         previousPages.removeAll()

@@ -217,10 +217,39 @@ enum Panel: String, CaseIterable, Identifiable {
     }
     private var pauseOnStart = false
 
-    func yieldPlayback() {
+    private var releaseOnPause = false
+    private var releaseTask: Task<Void, Never>?
+
+    func yieldPlayback(forNewWindow: Bool = false) {
         pausedByWindow = false
         if let engine { engine.setPaused(true) } else { pauseOnStart = true }
+        guard forNewWindow, !video.live, engine?.isResting != true, releaseTask == nil else { return }
+        // The previous window can still be waiting for its stream or first
+        // frame. Start the grace period only after a real pause is confirmed.
+        releaseOnPause = true
+        if ready && clock.paused { scheduleRelease() }
     }
+
+    func cancelPendingRelease() {
+        releaseOnPause = false
+        releaseTask?.cancel()
+        releaseTask = nil
+    }
+
+    private func scheduleRelease() {
+        releaseOnPause = false
+        releaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self else { return }
+            releaseTask = nil
+            let defaults = UserDefaults.standard
+            guard defaults.object(forKey: "releasePausedVideo") == nil || defaults.bool(forKey: "releasePausedVideo"),
+                  ready, clock.paused, !clock.ended, clock.seeking == nil, !audioOnly, !recording,
+                  !mini, pip?.active != true, window?.isKeyWindow == false else { return }
+            engine?.releasePausedMedia()
+        }
+    }
+
     func toggleTheater() {
         if mini { toggleMini(); return }
         // Live and local playback already fill the whole window.
@@ -416,7 +445,7 @@ enum Panel: String, CaseIterable, Identifiable {
             return
         }
         if local {
-            play(path: item.id, audio: nil, start: 0)
+            play(path: item.id, audio: nil, start: item.resume)
             return
         }
         // A feed item may already identify the exact video part. Resolve its
@@ -997,6 +1026,11 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     private func update(_ state: Object) {
+        if state["reopening"] as? Bool == true {
+            if let paused = state["paused"] as? Bool { clock.paused = paused }
+            clock.buffering = true
+            return
+        }
         if let msg = state["shaderError"] as? String {
             announce?(msg)
             return
@@ -1004,7 +1038,9 @@ enum Panel: String, CaseIterable, Identifiable {
         if let error = state["error"] as? String {
             if changeRoute() { return }
             failed = error
-            stop()
+            // A paused online URL may have expired, or a local drive may
+            // have been disconnected. Retry needs the last real position.
+            stop(keepingPosition: true)
             return
         }
         let size = CGSize(width: state.int("width"), height: state.int("height"))
@@ -1039,6 +1075,7 @@ enum Panel: String, CaseIterable, Identifiable {
             pip?.invalidate()
             reveal()
         }
+        if releaseOnPause && ready && paused { scheduleRelease() }
         let justEnded = !clock.ended && ended
         if clock.ended != ended {
             clock.ended = ended
@@ -1204,6 +1241,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func toggle() {
+        cancelPendingRelease()
         if clock.ended { engine?.seek(to: 0) }
         engine?.setPaused(clock.ended ? false : !clock.paused)
         reveal()
@@ -1211,6 +1249,7 @@ enum Panel: String, CaseIterable, Identifiable {
 
     func seek(_ position: Double) {
         guard !video.live else { return }
+        cancelPendingRelease()
         engine?.seek(to: max(0, min(position, clock.duration)))
         reveal()
     }
@@ -1250,7 +1289,8 @@ enum Panel: String, CaseIterable, Identifiable {
         }
     }
 
-    private func stop() {
+    private func stop(keepingPosition: Bool = false) {
+        if engine != nil { cancelPendingRelease() }
         pausedByWindow = false
         stopLiveChat()
         save(forceReport: true)
@@ -1270,10 +1310,11 @@ enum Panel: String, CaseIterable, Identifiable {
         engine?.close()
         engine = nil
         ready = false
-        clock.time = 0
+        if !keepingPosition { clock.time = 0 }
     }
 
     func close() {
+        releaseOnPause = false
         setPauseDeadline(nil)
         initialStream?.cancel()
         initialStream = nil

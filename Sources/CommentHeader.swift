@@ -33,7 +33,7 @@ extension Comment.Byline {
         }
         location = control.text("location").decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
         if !location.isEmpty && !location.hasPrefix("IP") { location = "IP属地：" + location }
-        self.uploader = uploader > 0 && row.int("mid") == uploader
+        self.uploader = uploader > 0 && Comment.authorID(in: row, member: member) == uploader
         let fans = member.object("fans_detail")
         let name = fans.text("medal_name").decodingHTMLEntities()
         let level = fans.int("level")
@@ -52,14 +52,15 @@ extension Comment.Byline {
         let frame = sailing.object("pendant").text("image")
         pendant = image(frame.isEmpty ? member.object("pendant").text("image") : frame)
         let cardBG = sailing.object("card_bg")
-        let art = cardBG.isEmpty ? legacy.object("cardbg") : cardBG
+        let art = cardBG.text("image").isEmpty ? legacy.object("cardbg") : cardBG
         card = image(art.text("image"))
         let fan = art.object("fan")
         if !card.isEmpty, fan.int("is_fan") == 1 {
             let label = fan.text("num_desc").isEmpty ? fan.text("number") : fan.text("num_desc")
-            if !label.isEmpty {
+            if !label.isEmpty && label != "0" {
                 number = [fan.text("num_prefix"), label].filter { !$0.isEmpty }.joined(separator: "\n")
-                numberColor = Int(fan.text("color").drop(while: { $0 == "#" }), radix: 16) ?? 0xffffff
+                let color = fan.text("color").drop(while: { $0 == "#" })
+                numberColor = Int(color.prefix(6), radix: 16) ?? 0xffffff
             }
         }
     }
@@ -83,6 +84,7 @@ extension Comment.Byline {
     private var cardTask: Task<Void, Never>?
     private var pendant: Badge?
     private var card: NSImage?
+    static let cardPixels = 480
     private var byline = Comment.Byline()
     private var badges = MemberBadges()
     private var avatarURL: String?
@@ -171,8 +173,9 @@ extension Comment.Byline {
         }
         if next.card != byline.card {
             cardTask?.cancel()
-            cardTask = load(next.card, width: 200) { view, image in
+            cardTask = load(next.card, width: Self.cardPixels) { view, image in
                 view.card = image
+                view.needsLayout = true
                 view.needsDisplay = true
             }
         }
@@ -184,7 +187,7 @@ extension Comment.Byline {
         let mark = badges.avatar.map { "，\($0.rawValue)" } ?? ""
         let rank = badges.level.map { "，等级 \($0.value)" + ($0.senior ? "，硬核会员" : "") } ?? ""
         avatar.setAccessibilityLabel("打开\(entry.author)的个人空间\(mark)\(rank)")
-        author.setAccessibilityValue([medal?.string ?? "", subtitle, next.number].filter { !$0.isEmpty }.joined(separator: "，"))
+        author.setAccessibilityValue([next.uploader ? "UP 主" : medal?.string ?? "", subtitle, next.number].filter { !$0.isEmpty }.joined(separator: "，"))
         needsDisplay = true
         needsLayout = true
     }
@@ -194,12 +197,32 @@ extension Comment.Byline {
                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
 
+    // The number sits over the banner's transparent end. Some decorations
+    // provide white digits even in light appearance (or the reverse).
+    private var cardInk: NSColor {
+        let ink = tint(byline.numberColor)
+        let brightness = ink.redComponent * 0.213 + ink.greenComponent * 0.715 + ink.blueComponent * 0.072
+        if effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            if brightness < 0.58 {
+                return ink.blended(withFraction: (0.58 - brightness) / (1 - brightness), of: .white) ?? .labelColor
+            }
+        } else if brightness > 0.42 {
+            return ink.blended(withFraction: 1 - 0.42 / brightness, of: .black) ?? .labelColor
+        }
+        return ink
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     private func makeMedal(_ info: Comment.Byline) {
         let label = NSMutableAttributedString(string: "")
         if info.uploader {
-            medalColor = NSColor(Color.bili)
-            label.append(NSAttributedString(string: "UP", attributes: [.font: NSFont.boldSystemFont(ofSize: 9),
-                                                                        .foregroundColor: NSColor.white]))
+            medal = nil
+            medalWidth = UploaderBadge.size.width
+            return
         } else if let value = info.medal {
             medalColor = tint(value.background)
             let ink = tint(value.foreground)
@@ -216,8 +239,13 @@ extension Comment.Byline {
         medalWidth = ceil(label.size().width) + 10
     }
 
+    // The site's 6:1 card has transparent space on the left. Reserve the
+    // illustrated end and the number, not the entire transparent banner.
     private var cardWidth: CGFloat {
-        !byline.card.isEmpty && bounds.width >= Self.indent + 80 + 64 + medalWidth ? 80 : 0
+        guard let card, card.size.height > 0 else { return 0 }
+        let room = bounds.width - Self.indent - medalWidth - (level.image?.size.width ?? 0) - 72
+        guard room >= 74 else { return 0 }
+        return min(104, room)
     }
 
     override func layout() {
@@ -233,22 +261,26 @@ extension Comment.Byline {
         verification.frame = .init(x: 15, y: top + 15, width: 13, height: 13)
         let rank = level.image?.size.width ?? 0
         let gap: CGFloat = rank > 0 ? 5 : 0
-        let reserved = medalWidth + (medal == nil ? 0 : 6) + gap + rank
+        let reserved = medalWidth + (medalWidth == 0 ? 0 : 6) + gap + rank
         let width = min(nameWidth, max(min(32, available), available - reserved))
         author.frame = .init(x: left, y: 3, width: width, height: Self.nameHeight)
         level.frame = .init(x: author.frame.maxX + gap, y: round(author.frame.midY - 5.5), width: rank, height: 11)
-        level.isHidden = level.frame.maxX > bounds.width
+        level.isHidden = level.frame.maxX + (byline.uploader ? medalWidth + 6 : 0) > bounds.width - cardWidth
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if let medal {
-            let x = level.frame.maxX + 6
+        let x = (level.isHidden ? author.frame.maxX : level.frame.maxX) + 6
+        if byline.uploader, x + medalWidth <= bounds.width - cardWidth {
+            BadgeArt.uploader.draw(in: .init(x: x, y: round(author.frame.midY - 7), width: medalWidth, height: 14),
+                                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        } else if let medal {
             let width = min(medalWidth, bounds.width - x - cardWidth)
             if width > 14 {
                 let rect = NSRect(x: x, y: round(author.frame.midY - 7), width: width, height: 14)
                 medalColor.setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-                medal.draw(with: rect.insetBy(dx: 5, dy: 0), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                let text = rect.insetBy(dx: 5, dy: max(0, (rect.height - medal.size().height) / 2))
+                medal.draw(with: text, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
             }
         }
         if !subtitle.isEmpty {
@@ -257,18 +289,35 @@ extension Comment.Byline {
             (subtitle as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                 attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         }
-        if let card, cardWidth > 0, card.size.height > 0 {
-            let scale = min(cardWidth / card.size.width, 38 / card.size.height)
-            let size = CGSize(width: card.size.width * scale, height: card.size.height * scale)
-            let rect = NSRect(x: bounds.width - size.width, y: round((38 - size.height) / 2), width: size.width, height: size.height)
+        if let card, cardWidth > 0 {
+            let slot = NSRect(x: bounds.width - cardWidth, y: 1, width: cardWidth, height: 38)
+            let ratio = card.size.width / card.size.height
+            let numberWidth: CGFloat = byline.number.isEmpty ? 0 : 36
+            // A regular square decoration can also be supplied instead of the banner.
+            let banner = ratio >= 4
+            let height = min(slot.height, banner ? slot.width / 2 : (slot.width - numberWidth) / ratio)
+            let right = slot.maxX - (banner ? 0 : numberWidth)
+            let rect = NSRect(x: right - height * ratio, y: slot.midY - height / 2,
+                              width: height * ratio, height: height)
+            NSGraphicsContext.saveGraphicsState()
+            slot.clip()
             card.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
             if !byline.number.isEmpty {
-                let label = NSAttributedString(string: byline.number, attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium),
-                    .foregroundColor: tint(byline.numberColor)])
-                let size = label.size()
-                label.draw(in: NSRect(x: rect.maxX - min(size.width, rect.width), y: round(rect.midY - size.height / 2),
-                                      width: min(size.width, rect.width), height: ceil(size.height)))
+                let rows = byline.number.split(separator: "\n")
+                let ink = cardInk
+                for (index, value) in rows.enumerated() {
+                    let last = index == rows.count - 1
+                    let label = NSAttributedString(string: String(value), attributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: last ? 8.5 : 7, weight: .semibold),
+                        .foregroundColor: ink])
+                    let size = label.size()
+                    let y = slot.midY + (rows.count == 1 ? 0 : last ? 4.5 : -5)
+                    let w = min(numberWidth, ceil(size.width))
+                    label.draw(with: NSRect(x: slot.maxX - numberWidth / 2 - w / 2, y: round(y - size.height / 2),
+                                            width: w, height: ceil(size.height)),
+                               options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                }
             }
         }
     }

@@ -126,6 +126,7 @@ struct NetworkSettings: View {
     @AppStorage("liveCacheDuration") private var liveDuration = 1
     @AppStorage("autoSwitchRoute") private var automatic = true
     @AppStorage("decodeAhead") private var decodeAhead = true
+    @AppStorage("releasePausedVideo") private var releasePausedVideo = true
     @AppStorage("preferredMediaHost") private var host = ""
     var body: some View {
         Section("播放线路") {
@@ -139,6 +140,8 @@ struct NetworkSettings: View {
         Section("点播缓冲") {
             Stepper("缓存上限 \(limit) MiB", value: $limit, in: 32...512, step: 32).id("vodBuffer")
             Stepper("恢复前缓存 \(duration) 秒", value: $duration, in: 1...15)
+            Toggle("释放后台暂停窗口的播放缓存", isOn: $releasePausedVideo).id("releasePausedVideo")
+            SettingsNote("打开新视频后，原窗口自动暂停。后台停留 10 秒后保留画面与进度，释放解码和预读缓存。直播、迷你窗口和画中画除外。普通倍速的在线视频开始播放时会减少预读，恢复已释放的在线窗口需要联网。")
             Toggle("点播使用独立音视频解码队列", isOn: $decodeAhead).id("decode")
             SettingsNote("可缓解高倍速下的画面停顿，会额外占用内存。最多预解码 6 帧视频，下次载入生效。直播不受影响。")
         }

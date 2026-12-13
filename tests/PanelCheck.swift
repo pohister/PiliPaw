@@ -54,10 +54,10 @@ private struct BindingFixture: View {
         if !condition { throw ClientError(message) }
     }
 
-    static func wait(_ label: String, until ready: () -> Bool) async throws {
+    static func wait(_ label: String, timeout: Double = 2, until ready: () -> Bool) async throws {
         let start = CACurrentMediaTime()
         while !ready() {
-            guard CACurrentMediaTime() - start < 2 else { throw ClientError(label) }
+            guard CACurrentMediaTime() - start < timeout else { throw ClientError(label) }
             try await Task.sleep(for: .milliseconds(5))
         }
     }
@@ -311,15 +311,28 @@ private struct BindingFixture: View {
     }
 
     static func run() async throws {
-        if CommandLine.arguments.contains("--comment-time") {
-            let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+        let photos = CommandLine.arguments.contains("--gallery-memory")
+        if photos || CommandLine.arguments.contains("--comment-time") {
+            let width = photos ? 3072 : 64, height = photos ? 2048 : 64
+            let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
             context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
             context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
-            context.fill(CGRect(x: 0, y: 32, width: 64, height: 32))
+            context.fill(CGRect(x: 0, y: height / 2, width: width, height: height / 2))
             CommentImageFixture.data = NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
             ImageStore.fixture = CommentImageFixture.self
+        }
+        if CommandLine.arguments.contains("--memory") {
+            let defaults = UserDefaults.standard
+            var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            arguments["volume"] = 0.0
+            arguments["speed"] = 1.0
+            arguments["incognito"] = true
+            arguments["mediaKeys"] = false
+            arguments["autoFullScreen"] = false
+            defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+            defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         }
         let library = Library()
         let presentation = library.presentation
@@ -351,8 +364,20 @@ private struct BindingFixture: View {
             return (id, panel)
         }
 
+        if CommandLine.arguments.contains("--comment-art") {
+            try await commentArt(library)
+            return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--memory") {
+            try await memory(library, path: CommandLine.arguments[index + 1])
+            return
+        }
         if CommandLine.arguments.contains("--escape") {
             try await escapeNavigation(library, main: main, state: binding)
+            return
+        }
+        if photos {
+            try await galleryMemory(main)
             return
         }
         if CommandLine.arguments.contains("--photo-gestures") {
@@ -431,6 +456,17 @@ private struct BindingFixture: View {
             let api = BiliService.shared
             await api.useWebSession(await library.webStore.httpCookieStore.allCookies())
             guard let profile = try await api.account() else { throw ClientError("未登录") }
+            if CommandLine.arguments.contains("--home-labels") {
+                for source in ["web", "desktop", "app"] {
+                    let cards = try await api.feed(.home, query: "", page: 1, cursor: nil, folder: nil,
+                                                   order: "totalrank", recommendation: source).videos
+                    try check(!cards.isEmpty, "推荐为空")
+                    print("read-only", source, "cards", cards.count, "authors", cards.filter { !$0.author.isEmpty }.count,
+                          "recommendation labels", cards.filter { $0.recommendationReason != nil }.count,
+                          "followed", cards.filter { $0.followedCreator == true }.count)
+                }
+                return
+            }
             library.account = profile
             let detail = try await api.detail("BV1YRxn6jE6e")
             let comments = try await api.comments(detail.aid, page: 1)
@@ -539,6 +575,232 @@ private struct BindingFixture: View {
 
 extension PanelCheck {
     // Feed real frames to each native engine without login, network video or watch history.
+    // Optional visual check. Only keep the public decoration, never the
+    // original author's name, avatar, number or comment text.
+    static func commentArt(_ library: Library) async throws {
+        let api = BiliService(session: .init(configuration: .ephemeral))
+        let rows = try await api.comments(117537702416476, page: 1)
+        var samples = [Comment]()
+        for entry in rows where !entry.byline.card.isEmpty {
+            var row = Comment(id: samples.count, author: "评论示例", avatar: "", vip: false,
+                              text: "正文", likes: 0, authorID: 1)
+            row.byline = entry.byline
+            row.byline.location = "IP属地：上海"
+            row.byline.time = "刚刚"
+            row.byline.uploader = samples.isEmpty
+            if !row.byline.number.isEmpty {
+                row.byline.number = row.byline.number.split(separator: "\n").dropLast().map(String.init)
+                    .joined(separator: "\n") + "\n001234"
+            }
+            row.badges = entry.badges
+            let art = try await ImageStore.shared.load(row.byline.card, width: CommentHeader.cardPixels)
+            print("decoration", art.size)
+            samples.append(row)
+            if samples.count == 6 { break }
+        }
+        try check(!samples.isEmpty, "样本没有装扮")
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 56 * samples.count))
+        let window = NSWindow(contentRect: root.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = root
+        window.appearance = NSAppearance(named: .aqua)
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.white.cgColor
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        for (i, sample) in samples.enumerated() {
+            let header = CommentHeader(frame: NSRect(x: 12, y: i * 56 + 8, width: 306, height: 40))
+            root.addSubview(header)
+            header.bind(sample, library: library, enabled: true)
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        if let path = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] {
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                root.layer?.backgroundColor = CGColor(gray: dark ? 0.12 : 1, alpha: 1)
+                try await Task.sleep(for: .milliseconds(120))
+                let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+                root.cacheDisplay(in: root.bounds, to: rep)
+                let name = dark ? "art-dark" : "art"
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path + "/" + name + ".png"))
+            }
+        }
+    }
+
+    // Open the same local clip in independent, visible, muted windows. Measure
+    // the entire app, including IOSurfaces, rather than adding up cache limits.
+    static func usage() throws -> rusage_info_v4 {
+        var info = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+            }
+        }
+        try check(result == 0, "无法读取当前进程占用")
+        return info
+    }
+
+    static func galleryMemory(_ main: NSWindow) async throws {
+        func sample(_ name: String) throws {
+            print(name, "MiB footprint", String(format: "%.1f", Double(try usage().ri_phys_footprint) / 1048576))
+        }
+        let urls = (0..<6).map { "https://fixture.invalid/photo\($0).png" }
+        func open(_ base: Int) async throws {
+            PhotoGallery.open(Array(urls[base...base+2]), at: 1, in: main)
+            guard let panel = ReadingPanel.openWindows.last else { throw ClientError("图片窗口未出现") }
+            try await wait("图片窗口没有载入原图") {
+                guard let root = panel.contentView,
+                      let canvas = root.hitTest(CGPoint(x: root.bounds.midX, y: root.bounds.midY)) as? PhotoCanvas
+                else { return false }
+                return canvas.layer?.sublayers?.first?.sublayers?.first?.contents != nil
+            }
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        try sample("baseline")
+        try await open(0)
+        try await open(3)
+        try await Task.sleep(for: .milliseconds(550))
+        try sample("two galleries with neighbors")
+        try check(urls.allSatisfy { ImageStore.shared.cachedBitmap($0 + "@original")?.width == 3072 },
+                  "在用窗口没有共享原图和相邻图")
+        for panel in ReadingPanel.openWindows { panel.close() }
+        try await Task.sleep(for: .seconds(1))
+        try sample("closed")
+        let held = urls.filter { ImageStore.shared.cachedBitmap($0 + "@original") != nil }.count
+        print("retained full-size photos", held)
+        try check(held == 0 && ReadingPanel.openWindows.isEmpty, "关闭后仍持有原图")
+    }
+
+    static func memory(_ library: Library, path: String) async throws {
+        let manager = library.presentation
+        try await wait("主窗口未就绪") { manager.main != nil }
+        let sessions = NSHashTable<Playback>.weakObjects()
+        let engines = NSHashTable<VideoEngine>.weakObjects()
+        let panels = NSHashTable<NSWindow>.weakObjects()
+        func sample(_ name: String) throws {
+            let info = try usage()
+            func mib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1048576) }
+            print(name, "MiB footprint", mib(info.ri_phys_footprint), "rss", mib(info.ri_resident_size),
+                  "peak", mib(info.ri_lifetime_max_phys_footprint), "sessions", sessions.allObjects.count,
+                  "engines", engines.allObjects.count, "windows", panels.allObjects.count)
+            fflush(stdout)
+        }
+        let linger = CommandLine.arguments.contains("--linger")
+        let online: Source?
+        if CommandLine.arguments.contains("--4k-online") {
+            let api = BiliService.shared
+            await api.useWebSession(await library.webStore.httpCookieStore.allCookies())
+            let id = "BV1YRxn6jE6e"
+            let detail = try await api.detail(id)
+            guard let part = detail.parts.first,
+                  let source = try await api.sources(id, cid: part.id, preferHEVC: false).first(where: { $0.id == 120 })
+            else { throw ClientError("未取得 4K 视频地址") }
+            print("online 4K", source.codec, source.frameRate, "external audio", source.audio != nil)
+            online = source
+        } else { online = nil }
+        func play(_ index: Int) async throws {
+            library.openWindow(Video(id: path, title: "内存测量 \(index)"))
+            guard let player = manager.recentPlayer, let panel = player.window as? ReadingPanel else {
+                throw ClientError("未创建播放窗口")
+            }
+            player.record = nil
+            player.report = nil
+            let opened = CACurrentMediaTime()
+            if let online {
+                player.statsVisible = true
+                player.switchQuality(online)
+            } else if let stream = ProcessInfo.processInfo.environment["PILI_MEMORY_STREAM"] {
+                player.switchQuality(Source(id: 120, label: "HTTP", video: stream, audio: nil,
+                                            codec: "avc1", frameRate: "60"))
+                if index == 1 { print("HTTP loopback") }
+            }
+            try check(player.volume == 0, "测试播放器未静音")
+            sessions.add(player)
+            panels.add(panel)
+            try await wait("视频首帧超时", timeout: online == nil ? 2 : 18) { player.ready || player.failed != nil }
+            if let failure = player.failed { throw ClientError(failure) }
+            if online != nil {
+                let firstFrame = CACurrentMediaTime() - opened
+                var report = 0.0, motion: Double?
+                var buffering = 0.0
+                var last = firstFrame
+                // The CDN can stall both before and just after the first frame.
+                // Measure actual playback progress and report all cache pauses.
+                while player.clock.time < (linger ? 6.0 : 2.1) || player.clock.buffering {
+                    let elapsed = CACurrentMediaTime() - opened
+                    if let failure = player.failed { throw ClientError(failure) }
+                    if player.clock.time >= 0.1 && motion == nil { motion = elapsed }
+                    if player.clock.buffering { buffering += elapsed - last }
+                    last = elapsed
+                    if elapsed >= report {
+                        print("startup", index, String(format: "%.2fs media %.2fs", elapsed, player.clock.time),
+                              "paused", player.clock.paused, "buffering", player.clock.buffering,
+                              player.clock.info.components(separatedBy: "\n").last ?? "")
+                        fflush(stdout)
+                        report = elapsed + 2
+                    }
+                    try check(elapsed < 20, "20 秒内未完成播放区间")
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                let elapsed = CACurrentMediaTime() - opened
+                print(String(format: "first frame %.2fs motion %.2fs buffering %.2fs elapsed %.2fs",
+                             firstFrame, motion ?? elapsed, buffering, elapsed))
+                try check(player.clock.videoSize == CGSize(width: 3840, height: 2160), "未保持 4K 分辨率")
+                player.statsVisible = false
+            } else {
+                try await Task.sleep(for: .milliseconds(linger ? 6000 : 2100))
+            }
+            if let engine = player.engine { engines.add(engine) }
+            try check(player.clock.time >= 1 && !player.clock.paused && panel.isVisible
+                      && manager.players.dropLast().allSatisfy { $0.clock.paused && $0.window?.isVisible == true },
+                      "窗口 \(index) 进度 \(player.clock.time)，暂停 \(player.clock.paused)，缓冲 \(player.clock.buffering)，可见 \(panel.isVisible)")
+            if index == 1 { print("video", player.clock.videoSize, "window", panel.frame.size) }
+            try sample("playing-\(index)")
+        }
+        func resume() async throws {
+            guard let first = manager.players.first, let last = manager.players.last else {
+                throw ClientError("播放器丢失")
+            }
+            last.toggle()
+            try await wait("暂停未生效") { last.clock.paused }
+            try await Task.sleep(for: .seconds(4))
+            try sample("paused")
+            let held = first.clock.time
+            try check(first.engine?.currentImage() != nil, "暂停时截图不可用")
+            first.window?.makeKeyAndOrderFront(nil)
+            let start = CACurrentMediaTime()
+            first.toggle()
+            try await wait("首个窗口未续播", timeout: online == nil ? 2 : 18) {
+                first.clock.time > held + 0.10 && !first.clock.paused
+            }
+            try check(first.clock.time < held + 1, "暂停位置丢失")
+            print("resumed ms to +0.1s", Int((CACurrentMediaTime() - start) * 1000))
+            first.seek(12)
+            try await wait("续播后未完成定位", timeout: online == nil ? 2 : 18) {
+                first.clock.time > 12.1 && first.clock.time < 14
+            }
+            try await Task.sleep(for: .milliseconds(800))
+            try check(first.engine?.currentImage() != nil, "恢复后没有画面")
+            try sample("resumed")
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        try sample("baseline")
+        for index in 1...5 { try await play(index) }
+        try await Task.sleep(for: .seconds(10))
+        try sample("settled-5")
+        let held = manager.players.filter { $0.engine?.isResting == true }.count
+        let defaults = UserDefaults.standard
+        let reclaim = defaults.object(forKey: "releasePausedVideo") == nil || defaults.bool(forKey: "releasePausedVideo")
+        print("released paused streams", held)
+        try check(held == (reclaim ? 4 : 0), "后台释放开关未生效")
+        try await resume()
+        manager.closeAll()
+        try await Task.sleep(for: .seconds(3))
+        try sample("closed")
+        try check(manager.players.isEmpty && ReadingPanel.openWindows.isEmpty && engines.allObjects.isEmpty
+                  && sessions.allObjects.isEmpty && panels.allObjects.isEmpty,
+                  "关闭后播放资源未释放")
+    }
+
     static func playback(_ library: Library, main: NSWindow, paths: [String]) async throws {
         let manager = library.presentation
         try await wait("主窗口未就绪") { manager.main === main }
@@ -558,9 +820,11 @@ extension PanelCheck {
             return (session, panel)
         }
 
+        // A pending queue attaches when its first player opens. The test uses
+        // local silent clips so this handoff never needs a live account.
+        library.queue = [items[1]]
         let (first, left) = try await playing(items[0])
         let original = first.engine
-        library.queue = [items[1]]
         let (second, right) = try await playing(items[1])
         try await wait("新开视频没有暂停旧视频") { first.clock.paused }
         let held = first.clock.time
@@ -618,6 +882,36 @@ extension PanelCheck {
         try check(manager.players.isEmpty && manager.recentPlayer == nil && first.engine == nil && main.isVisible,
                   "关闭后仍有播放资源或主界面丢失")
         print("PASS scoped theater, cmd+w, resume and queue handoff, all engines released")
+
+        // The stream may be unavailable when returning to a parked window.
+        // Remove only our symlink so that retry can reopen the same media.
+        let files = FileManager.default
+        let link = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        try files.createSymbolicLink(atPath: link.path, withDestinationPath: paths[0])
+        defer {
+            do { try files.removeItem(at: link) }
+            catch { print("temporary link cleanup:", error.localizedDescription) }
+        }
+        var video = Video(id: link.path, title: "恢复播放")
+        video.resume = 6.25
+        let (retry, panel) = try await playing(video)
+        retry.yieldPlayback()
+        try await wait("暂停失败") { retry.clock.paused }
+        let position = retry.clock.time
+        try check(position >= 6.2, "打开本地文件丢失了起始位置")
+        try await Task.sleep(for: .milliseconds(650))
+        retry.engine?.releasePausedMedia()
+        try await wait("没有进入后台释放状态") { retry.engine?.isResting == true }
+        try files.removeItem(at: link)
+        retry.toggle()
+        try await wait("恢复失败未显示错误") { retry.failed != nil }
+        try files.createSymbolicLink(atPath: link.path, withDestinationPath: paths[0])
+        try check(retry.clock.time == position, "恢复失败丢失了进度")
+        retry.reload()
+        try await wait("重试后没有播放") { retry.ready && retry.clock.time > position }
+        try check(retry.clock.time < position + 1, "重试跳过了暂停位置")
+        try await close(panel)
+        print("PASS unavailable source, retained position, retry and close")
     }
 }
 
@@ -740,7 +1034,7 @@ extension PanelCheck {
                 ["rpid": 16, "root": 14, "mid": 116, "member": ["uname": "小林", "vip": ["vipStatus": 1]],
                  "content": ["message": "非常赞同[笑] 0:34", "emote": ["[笑]": ["url": sticker, "meta": ["size": 2]]]]]
             ]
-        ])
+        ], uploader: 116)
         player.comments = [decorated, thread]
         try await Task.sleep(for: .milliseconds(240))
         try capture("decorated")
@@ -777,6 +1071,43 @@ extension PanelCheck {
         try await click(next, 91, 243, seconds: 65)
         try check(abs(other.clock.time - position) < 0.3, "跳转到了另一个播放器")
         print("PASS selectable original, nested replies, plain body navigation and player isolation")
+
+        var branch = Comment(id: 900, author: "楼主", avatar: "", vip: false, text: "层级测试", likes: 0, replies: 40)
+        branch.previewPage = 1
+        branch.preview = (1...40).map { n in
+            Comment(id: 900 + n, author: "回复者 \(n)", avatar: "", vip: false, text: "第 \(n) 条回复",
+                    likes: 0, authorID: 9, root: 900, parent: 899 + n)
+        }
+        library.show(.replies(42, branch), player: player)
+        let tree = try await detail(900)
+        guard let host = tree.contentView,
+              let scroll = host.hitTest(.init(x: host.bounds.midX, y: host.bounds.midY))?.enclosingScrollView,
+              let document = scroll.documentView else { throw ClientError("缺少评论详情滚动区") }
+        for width in [735, 420] {
+            tree.setContentSize(.init(width: width, height: 580))
+            let clip = scroll.contentView
+            clip.scroll(to: .zero)
+            scroll.reflectScrolledClipView(clip)
+            for _ in 0..<18 {
+                try await Task.sleep(for: .milliseconds(50))
+                let y = min(clip.bounds.minY + 315, max(0, document.frame.height - clip.bounds.height))
+                clip.scroll(to: .init(x: 0, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            let authors = all(host).compactMap { ($0 as? CommentHeader)?.author.title }.sorted()
+            print("thread", tree.frame.size, document.frame.size, scroll.contentView.bounds, authors)
+            if let path = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                process.arguments = ["-x", "-o", "-l\(tree.windowNumber)", path + "/thread-\(width).png"]
+                try process.run()
+                while process.isRunning { try await Task.sleep(for: .milliseconds(30)) }
+                try check(process.terminationStatus == 0, "详情截图失败")
+            }
+            try check(authors.contains("回复者 40"), "未到达第 40 层")
+        }
+        print("PASS 40 nested replies at standard and narrow widths")
     }
 
     static func onlineWindow(_ library: Library, main: NSWindow) async throws {

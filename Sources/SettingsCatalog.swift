@@ -76,6 +76,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
             ("audio", "音量 默认音量 默认音质 优先音质 最高音质 无损 FLAC 音轨 音频 杜比全景声 声音与系统控制 响应系统媒体键并接入控制中心 正在播放 系统播放控制"),
         ],
         .network: [
+            ("releasePausedVideo", "多窗口 内存 节省内存 释放后台暂停窗口的播放缓存 缓存回收 预读 解码回收"),
             ("decode", "独立解码 预解码 并行解码 点播解码 点播使用独立音视频解码队列 高倍速"),
             ("liveBuffer", "直播缓冲 直播缓存上限 直播恢复前缓存 缓冲时长"),
             ("vodBuffer", "时长 播放缓存 缓冲时长 点播缓冲 缓存上限 视频缓存上限 视频恢复前缓存 点播缓存"),

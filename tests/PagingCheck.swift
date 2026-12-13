@@ -289,6 +289,8 @@ final class PagingFixture: URLProtocol {
                   root.preview.first?.byline.uploader == true && root.preview.first?.byline.medal == nil &&
                   root.preview.first?.byline.location == "IP属地：北京" &&
                   Comment.parse([:]).byline == Comment.Byline(), "UP 身份优先级或缺失元数据处理错误")
+        let nested = Comment.parse(["rpid": 8, "member": ["mid": "7", "uname": "作者"]], uploader: 7)
+        try check(nested.byline.uploader && nested.authorID == 7, "回复作者仅在 member 中返回时仍应标记 UP")
         print("PASS comment dates, location, fan medal, uploader precedence and decoration")
         let message = "你[笑][笑]好[未知]！[大]🧋"
         let image = "https://example.org/test.png"
@@ -373,7 +375,11 @@ final class PagingFixture: URLProtocol {
         let loop = [reply(2, to: 3), reply(3, to: 2), reply(4, to: 4)].threadedReplies()
         try check(loop.map(\.id) == [2, 3, 4], "循环父级导致评论重复或丢失")
         let chain = (2...1001).map { reply($0, to: $0 - 1) }.threadedReplies()
-        try check(chain.last?.depth == 1000 && chain.last?.levels == 994..<1000,
+        let typical = ReplyIndent(width: 700, deepest: 14)
+        let deep = ReplyIndent(width: 415, deepest: chain.last!.depth)
+        try check(typical.guides(14) == 0..<14 && typical.width(14) > typical.width(7) &&
+                  chain.last?.depth == 1000 && deep.guides(1000).last == 999 &&
+                  deep.guides(1000).count > 6 && 415 - deep.width(1000) >= 232,
                   "深层回复未保留实际层级或缩进超出限制")
         print("PASS thread indentation, sibling order, missing parents, cycles and bounded deep guides")
     }
