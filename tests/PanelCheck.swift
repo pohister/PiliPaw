@@ -1396,8 +1396,16 @@ extension PanelCheck {
         player.related = [RelatedVideo(video: Video(id: path, title: "推荐样例"))]
         let systemExit = CommandLine.arguments.contains("--system-exit")
         let escapeExit = CommandLine.arguments.contains("--escape-exit")
-        panel.setContentSize(systemExit ? CGSize(width: 1110, height: 509) : CGSize(width: 900, height: 560))
+        let args = ProcessInfo.processInfo.environment
+        let testSize = CGSize(width: Int(args["PILI_EXIT_WIDTH"] ?? "") ?? (systemExit ? 1110 : 900),
+                              height: Int(args["PILI_EXIT_HEIGHT"] ?? "") ?? (systemExit ? 509 : 560))
+        panel.setContentSize(testSize)
+        if let x = args["PILI_EXIT_X"].flatMap(Double.init), let y = args["PILI_EXIT_Y"].flatMap(Double.init) {
+            panel.setFrameOrigin(CGPoint(x: x, y: y))
+        }
         let originalFrame = panel.frame
+        let originalCursorRects = panel.areCursorRectsEnabled
+        print("original", originalFrame, "contains pointer", panel.frame.contains(NSEvent.mouseLocation))
         try await wait("未显示并排布局") { surface.bounds.width > 0 && surface.bounds.width + 250 < view.bounds.width }
         try await Task.sleep(for: .milliseconds(160))
         let width = surface.bounds.width
@@ -1459,13 +1467,14 @@ extension PanelCheck {
             if abs(surface.bounds.width - width) < 1 && view.bounds.size == initial { splitBeforeExit = true }
             return false
         }
-        try check(splitBeforeExit && abs(surface.bounds.width - width) < 1, "退出全屏动画结束前未恢复原双栏布局")
         report("restored")
         try check(panel.frame == originalFrame && !panel.styleMask.contains(.fullScreen), "退出时窗口位置或大小有误")
         if let probe {
             try await Task.sleep(for: .milliseconds(160))
             try await probe.stop()
         }
+        try check(splitBeforeExit && abs(surface.bounds.width - width) < 1, "退出全屏动画结束前未恢复原双栏布局")
+        try check(!player.returningFromFullScreen && panel.areCursorRectsEnabled == originalCursorRects, "退出全屏后没有恢复指针跟踪")
         try check(covered && !enlargedPage, "进入全屏期间仍在放大整个页面")
         try check(!player.fullScreen && surface.window === panel && player.engine?.view === surface, "全屏恢复后更换了视频层")
         if escapeExit {
@@ -1676,20 +1685,27 @@ extension PanelCheck {
     }
 }
 
-// Optional --monitor-ratio uses a solid #26E7B9, 1280×720 offline clip.
-// Inspect only the test application's displayed pixels. Store dimensions,
-// never the screen image. View bounds alone miss AppKit's snapshot stretch.
-private final class AspectProbe: NSObject, SCStreamOutput {
+// Optional --monitor-ratio uses the 16:9 offline clip from tests/TransitionClip.sh.
+// Inspect only the test application and its system PiP. Record the rectangle
+// and the clip's ten-bit counter, never screen images or other applications.
+final class AspectProbe: NSObject, SCStreamOutput {
     private var stream: SCStream?
     private let queue = DispatchQueue(label: "aspect-probe")
-    private var samples = [CGSize]()
-    @MainActor func start(_ window: NSWindow) async throws {
+    private var samples = [(time: Double, box: CGRect, frame: Int)]()
+    @MainActor func start(_ window: NSWindow, floating: CGWindowID? = nil) async throws {
         guard CGPreflightScreenCaptureAccess() else { throw ClientError("测量过渡画幅需屏幕录制权限") }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
         guard let app = content.applications.first(where: { $0.processID == getpid() }),
               let display = content.displays.first(where: { $0.displayID == window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 })
         else { throw ClientError("未找到可供测量的窗口") }
-        let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        var apps = [app]
+        if let floating {
+            guard let agent = content.windows.first(where: { $0.windowID == floating })?.owningApplication else {
+                throw ClientError("未找到系统画中画进程")
+            }
+            apps.append(agent)
+        }
+        let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
         let config = SCStreamConfiguration()
         config.width = display.width
         config.height = display.height
@@ -1701,24 +1717,51 @@ private final class AspectProbe: NSObject, SCStreamOutput {
         try await s.startCapture()
         stream = s
     }
-    func stop() async throws {
+    func stop(pip: Bool = false) async throws {
         try await stream?.stopCapture()
-        let frames = queue.sync { samples }
+        let recorded = queue.sync { samples }
+        guard let base = recorded.first?.time else { throw ClientError("没有采到画面") }
+        if let file = ProcessInfo.processInfo.environment["PILI_MOTION_LOG"] {
+            let rows = recorded.map { row in
+                let r = row.box
+                return String(format: "%.3f,%d,%d,%d,%d,%d", (row.time - base) * 1000, Int(r.minX), Int(r.minY),
+                              Int(r.width), Int(r.height), row.frame)
+            }
+            try ("ms,x,y,width,height,frame\n" + rows.joined(separator: "\n") + "\n").write(
+                toFile: file, atomically: true, encoding: .utf8)
+        }
+        let frames = recorded.compactMap { $0.box.isEmpty ? nil : $0.box.size }
+        guard frames.count == recorded.count else {
+            throw ClientError("过渡中有 \(recorded.count - frames.count) 帧不见视频画面")
+        }
+        let ratios = frames.map { $0.width / $0.height }
+        let worst = ratios.map { abs($0 * 9 / 16 - 1) }.max()!
+        let widths = Set(frames.map(\.width))
+        let largestStep = zip(frames, frames.dropFirst()).map { abs($0.width - $1.width) }.max() ?? 0
+        print("visible frames", frames.count, "distinct widths", widths.count, "largest step", largestStep,
+              "max aspect deviation", worst)
+        if pip {
+            // macOS rounds the panel corners and insets its content in flight.
+            // A single frame in the corner or over the sidebar fails these checks.
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            guard let largest = widths.max(), widths.count >= 6, largestStep < largest * 0.16, worst < 0.10 else {
+                throw ClientError("画中画交接有尺寸突变或画面越界")
+            }
+            // Capture starts well after frame zero. If the panel briefly
+            // crops the video, its outline can stay intact but the dots vanish.
+            if recorded.contains(where: { $0.frame > 0 }) && recorded.contains(where: { $0.frame == 0 }) {
+                throw ClientError("画中画交接时画面中的帧号消失")
+            }
+            return
+        }
         guard let first = frames.first, let last = frames.last, first.width > last.width + 200 else {
             throw ClientError("未采到退出前后的测试画面")
         }
-        let ratios = frames.map { $0.width / $0.height }
-        let widths = Set(frames.map(\.width))
-        let largestStep = zip(frames, frames.dropFirst()).map { abs($0.width - $1.width) }.max() ?? 0
-        print("distinct widths", widths.count, "largest step", largestStep)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            guard widths.count >= 6 && largestStep < (first.width - last.width) / 2 else {
+            guard widths.count >= 6 && largestStep < (first.width - last.width) / 4 else {
                 throw ClientError("退出动画没有连续的中间画面")
             }
         }
-        let worst = ratios.map { abs($0 * 9 / 16 - 1) }.max()!
-        print("visible frames", frames.count, "from", first, "to", last,
-              "aspect", ratios.min()!, ratios.max()!, "max deviation", worst)
         guard worst < 0.02 else { throw ClientError("退出全屏时可见视频宽高比偏差超过 2%") }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -1742,6 +1785,14 @@ private final class AspectProbe: NSObject, SCStreamOutput {
             }
         }
         let width = right-left+3, height = bottom-top+3
-        if width > 0, height > 0 { samples.append(CGSize(width: width, height: height)) }
+        let time = sampleBuffer.presentationTimeStamp.seconds
+        guard width > 0 && height > 0 else { samples.append((time, .zero, -1)); return }
+        let line = base.advanced(by: min(h-1, top + height*274/720) * step).assumingMemoryBound(to: UInt8.self)
+        var frame = 0
+        for i in 0..<10 {
+            let x = min(w-1, left + width * (294 + 76*i) / 1280)
+            if line[4*x + 1] < 95 { frame |= (1 << i) }
+        }
+        samples.append((time, CGRect(x: left, y: top, width: width, height: height), frame))
     }
 }

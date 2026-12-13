@@ -1,5 +1,27 @@
 import SwiftUI
 
+private struct VideoActionLabel: View {
+    let symbol: String
+    let text: String
+    var active = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 5) {
+            Image(systemName: symbol)
+                .resizable().scaledToFit()
+                .frame(width: 14, height: 14, alignment: .trailing)
+                .offset(y: symbol == "square.and.arrow.up" ? -0.5 : 0)
+            Text(verbatim: text)
+                .font(.system(size: 12).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.84).layoutPriority(1)
+        }
+        .foregroundStyle(Color.reaction(active))
+        .padding(.horizontal, 3)
+        .frame(minWidth: 38, minHeight: 24)
+        .contentShape(Rectangle())
+    }
+}
+
 struct VideoActions: View {
     @ObservedObject var library: Library
     @ObservedObject var player: Playback
@@ -7,7 +29,7 @@ struct VideoActions: View {
     var flags: Engagement { player.engagement }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 10) {
             if player.video.season {
                 Button("点评", systemImage: "star.bubble") { library.show(.reviews(player.video)) }
                     .labelStyle(.iconOnly).help("点评")
@@ -23,9 +45,14 @@ struct VideoActions: View {
                 }.fixedSize().labelStyle(.iconOnly).help("追番状态")
             }
             if player.aid > 0 {
-                VideoLikeButton(player: player, library: library, count: detail.counts.likes, liked: flags.liked)
-                    .fixedSize().pointerHighlight()
-                Menu(detail.counts.coins.map(countText) ?? "—", systemImage: "centsign.circle") {
+                VideoActionLabel(symbol: flags.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                                 text: detail.counts.likes.map(countText) ?? "—", active: flags.liked)
+                    .accessibilityHidden(true)
+                    .overlay {
+                        VideoLikeButton(player: player, library: library, count: detail.counts.likes, liked: flags.liked)
+                    }
+                    .pointerHighlight()
+                Menu {
                     ForEach([1, 2], id: \.self) { count in
                         Button("投 \(count) 枚硬币") {
                             library.show(
@@ -37,20 +64,31 @@ struct VideoActions: View {
                     Button("一键三连") {
                         player.confirmTriple(library)
                     }
-                }.fixedSize().tint(Color.reaction(flags.coins > 0)).accessibilityLabel("投币")
-                    .help("投币 · 共 \(detail.counts.coins.map(String.init) ?? "—") 枚，已投 \(flags.coins) 枚")
-                Button(detail.counts.favorites.map(countText) ?? "—", systemImage: flags.favorite ? "star.fill" : "star") {
+                } label: {
+                    VideoActionLabel(symbol: "centsign.circle", text: detail.counts.coins.map(countText) ?? "—",
+                                     active: flags.coins > 0)
+                }.tint(Color.reaction(flags.coins > 0)).accessibilityLabel("投币")
+                 .help("投币 · 共 \(detail.counts.coins.map(String.init) ?? "—") 枚，已投 \(flags.coins) 枚")
+                Button {
                     library.show(.favorite([player.aid], nil), login: true, player: player)
-                }.tint(Color.reaction(flags.favorite)).accessibilityLabel(flags.favorite ? "已收藏" : "收藏")
-                    .help("收藏 · \(detail.counts.favorites.map(String.init) ?? "—")")
-                Button(detail.counts.shares.map(countText) ?? "—", systemImage: "square.and.arrow.up") {
+                } label: {
+                    VideoActionLabel(symbol: flags.favorite ? "star.fill" : "star",
+                                     text: detail.counts.favorites.map(countText) ?? "—", active: flags.favorite)
+                }.hoverButtons(.plain).accessibilityLabel(flags.favorite ? "已收藏" : "收藏")
+                 .help("收藏 · \(detail.counts.favorites.map(String.init) ?? "—")")
+                Button {
                     library.show(.share(SharedPlayback(player)), player: player)
-                }.tint(.primary).accessibilityLabel("分享").help("分享 · \(detail.counts.shares.map(String.init) ?? "—")")
+                } label: {
+                    VideoActionLabel(symbol: "square.and.arrow.up", text: detail.counts.shares.map(countText) ?? "—")
+                }.hoverButtons(.plain).accessibilityLabel("分享").help("分享 · \(detail.counts.shares.map(String.init) ?? "—")")
                 if !player.video.season {
                     let later = player.inWatchLater ? "移出稍后再看" : "加入稍后再看"
-                    Button(later, systemImage: player.inWatchLater ? "clock.badge.checkmark" : "clock") {
+                    Button {
                         player.toggleLater(library)
-                    }.tint(Color.reaction(player.inWatchLater)).labelStyle(.iconOnly).help(later)
+                    } label: {
+                        VideoActionLabel(symbol: player.inWatchLater ? "clock.badge.checkmark" : "clock",
+                                         text: "稍后再看", active: player.inWatchLater)
+                    }.fixedSize().hoverButtons(.plain).accessibilityLabel(later).help(later)
                 }
             }
             Spacer(minLength: 0)

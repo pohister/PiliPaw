@@ -45,6 +45,9 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var panel = Panel.related
     @Published var commentSort = 2
     @Published var engagement = Engagement()
+    @Published private(set) var followedCreators: Set<Int>?
+    @Published private(set) var creatorsError: String?
+    private var creatorsTask: Task<Void, Never>?
     @Published var tags: [String] = []
     @Published var liveLines: [RoomLine] = []
     @Published var highlights: [RoomLine] = []
@@ -66,7 +69,10 @@ enum Panel: String, CaseIterable, Identifiable {
     private var liveTask: Task<Void, Never>?
     var user: Int? {
         didSet {
-            if user != oldValue { commentPreview.cancel() }
+            if user != oldValue {
+                commentPreview.cancel()
+                readCreatorRelations()
+            }
             if user == nil { engagement = Engagement() }
         }
     }
@@ -218,18 +224,7 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var fullScreen = false {
         didSet { if !fullScreen && !theater && controlsLocked { controlsLocked = false } }
     }
-    // The geometry reader receives each live window size. Keep the sidebar
-    // at its final width as it slides in, without publishing every frame.
-    struct WindowReturn {
-        let start, end: CGSize
-        func progress(at size: CGSize) -> CGFloat {
-            let dx = start.width - end.width, dy = start.height - end.height
-            let distance = dx * dx + dy * dy
-            guard distance > 1 else { return 1 }
-            return min(1, max(0, ((start.width - size.width) * dx + (start.height - size.height) * dy) / distance))
-        }
-    }
-    var windowReturn: WindowReturn?
+    @Published var returningFromFullScreen = false
     private var pauseOnStart = false
 
     private var releaseOnPause = false
@@ -273,7 +268,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func togglePresentation(inWindow: Bool) {
-        guard windowReturn == nil else { return }
+        guard !returningFromFullScreen else { return }
         if mini { toggleMini(); return }
         if fullScreen || window?.styleMask.contains(.fullScreen) == true {
             theater = false
@@ -484,6 +479,7 @@ enum Panel: String, CaseIterable, Identifiable {
                     try Task.checkCancellation()
                     detail = result
                     video = result.video
+                    readCreatorRelations()
                     let target = item.partIndex.flatMap {
                         $0 > 0 && $0 <= result.parts.count ? result.parts[$0 - 1] : nil
                     }
@@ -601,6 +597,28 @@ enum Panel: String, CaseIterable, Identifiable {
                 if !Task.isCancelled, self?.aid == aid { self?.countsError = error.localizedDescription }
             }
         }
+    }
+
+    func readCreatorRelations() {
+        creatorsTask?.cancel()
+        followedCreators = nil
+        creatorsError = nil
+        guard let user, let team = detail?.creators, !team.isEmpty else { return }
+        let ids = team.map(\.id).filter { $0 != user }
+        guard !ids.isEmpty else { return }
+        creatorsTask = Task { [weak self, api] in
+            do {
+                let follows = try await api.followedCreators(ids)
+                if !Task.isCancelled { self?.followedCreators = follows }
+            } catch { if !Task.isCancelled { self?.creatorsError = error.localizedDescription } }
+        }
+    }
+
+    func setFollowing(_ mid: Int, _ followed: Bool) {
+        if video.mid == mid { engagement.following = followed }
+        guard detail?.creators.contains(where: { $0.id == mid }) == true else { return }
+        guard followedCreators != nil else { readCreatorRelations(); return }
+        if followed { followedCreators?.insert(mid) } else { followedCreators?.remove(mid) }
     }
 
     func refreshEngagement() {
@@ -1379,6 +1397,7 @@ enum Panel: String, CaseIterable, Identifiable {
         initialStream = nil
         engagementTask?.cancel()
         countsTask?.cancel()
+        creatorsTask?.cancel()
         countsError = nil
         relatedTask?.cancel()
         fetchingRelated = false

@@ -39,6 +39,7 @@
     [self layoutVideo];
 }
 - (void)layoutVideo {
+    if (_videoLayer.superlayer != self.layer) return;
     CGRect frame = self.bounds;
     if (CGRectIsEmpty(frame)) return;
     CGSize render = _pictureInPictureSize;
@@ -102,6 +103,7 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
     CMVideoFormatDescriptionRef _pixelFormat;
     NSDictionary *_allocationLimit, *_streamInfo;
     AVSampleBufferVideoRenderer *_display;
+    AVSampleBufferVideoRenderer *_handoff;
     dispatch_queue_t _control;
     dispatch_queue_t _render;
     dispatch_source_t _ticks, _events;
@@ -225,7 +227,19 @@ static void requestFrame(void *context) {
     });
 }
 
-- (void)present:(CVPixelBufferRef)pixel {
+// AVKit temporarily paints its placeholder on the inline layer before
+// the floating panel has a frame. Share the decoded buffer during handoff.
+- (void)mirrorVideoToLayer:(AVSampleBufferDisplayLayer *)layer {
+    AVSampleBufferVideoRenderer *renderer = layer.sampleBufferRenderer;
+    dispatch_async(_render, ^{
+        if (atomic_load(&self->_closing)) return;
+        self->_handoff = renderer;
+        id current = self.lastPixel;
+        if (renderer && current) [self present:(__bridge CVPixelBufferRef)current toPlayer:NO];
+    });
+}
+
+- (void)present:(CVPixelBufferRef)pixel toPlayer:(BOOL)update {
     // The buffer pool is stable for a video configuration. Reuse its description
     // on the render queue, including the attachment check for a format change.
     CMSampleBufferRef sample = NULL;
@@ -243,10 +257,13 @@ static void requestFrame(void *context) {
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
     CFMutableDictionaryRef item = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
     CFDictionarySetValue(item, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-    if (_display.requiresFlushToResumeDecoding) [_display flush];
-    [_display enqueueSampleBuffer:sample];
-    self.lastPixel = (__bridge id)pixel;
-    atomic_fetch_add(&_rendered, 1);
+    if (update) {
+        if (_display.requiresFlushToResumeDecoding) [_display flush];
+        [_display enqueueSampleBuffer:sample];
+        self.lastPixel = (__bridge id)pixel;
+        atomic_fetch_add(&_rendered, 1);
+    }
+    if (_handoff) [_handoff enqueueSampleBuffer:sample];
     CFRelease(sample);
 }
 
@@ -321,7 +338,7 @@ static void requestFrame(void *context) {
             trackPeak(&_flushTime, readyTime - submitted);
 #endif
             trackPeak(&_renderUS, readyTime - start);
-            if (!atomic_load(&_resting)) [self present:pixel];
+            if (!atomic_load(&_resting)) [self present:pixel toPlayer:YES];
             trackPeak(&_enqueueUS, CACurrentMediaTime() - readyTime);
         } else if (result == kCVReturnWouldExceedAllocationThreshold) {
             atomic_fetch_add(&_poolSkips, 1);
@@ -771,6 +788,7 @@ static void wakeControl(void *context) {
         if (self->_ticks) dispatch_source_cancel(self->_ticks);
         [self disposeRenderer];
         [self->_display flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+        self->_handoff = nil;
         self.lastPixel = nil;
         if (self->_player) mpv_terminate_destroy(self->_player);
         self->_player = NULL;

@@ -50,6 +50,10 @@ extension Library {
         })
         guard account?.mid == user else { return warning }
         switch action {
+        case .follow(let mid, let change) where [1, 2, 5].contains(change):
+            for session in presentation.players + [idlePlayer] {
+                session.setFollowing(mid, change == 1)
+            }
         case .coin(let id, let amount):
             for session in presentation.players + [idlePlayer] where session.aid == id {
                 session.applyReaction(coins: amount)
@@ -94,8 +98,8 @@ struct VideoLikeButton: NSViewRepresentable {
             super.init(frame: frame)
             isBordered = false
             wantsLayer = true
-            imagePosition = .imageLeading
-            imageScaling = .scaleProportionallyDown
+            title = ""
+            layer?.cornerRadius = 5
             target = self
             action = #selector(like)
             meter.anchorPoint = CGPoint(x: 0, y: 0.5)
@@ -127,7 +131,7 @@ struct VideoLikeButton: NSViewRepresentable {
             hold?.cancel()
             hold = nil
             charging = false
-            alphaValue = 1
+            layer?.backgroundColor = nil
             meter.isHidden = true
             meter.removeAllAnimations()
         }
@@ -135,7 +139,7 @@ struct VideoLikeButton: NSViewRepresentable {
             cancelHold()
             guard isEnabled, let player, let library else { return }
             let aid = player.aid, user = library.account?.mid
-            alphaValue = 0.64
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
             hold = Task { [weak self, weak player, weak library] in
                 do { try await Task.sleep(for: .milliseconds(255)) } catch { return }
                 guard let self, let player, let library else { return }
@@ -143,7 +147,7 @@ struct VideoLikeButton: NSViewRepresentable {
                 guard player.aid == aid, library.account?.mid == user else { return }
                 guard user != nil else { library.showLogin = true; return }
                 guard !player.hasTriple else { library.flash("已完成三连"); return }
-                alphaValue = 1
+                layer?.backgroundColor = nil
                 library.flash("继续按住三连并投币，松开取消")
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -180,16 +184,10 @@ struct VideoLikeButton: NSViewRepresentable {
         view.player = player
         view.library = library
         view.isEnabled = context.environment.isEnabled
-        let color = liked ? NSColor(Color.bili) : .labelColor
-        view.image = NSImage(systemSymbolName: liked ? "hand.thumbsup.fill" : "hand.thumbsup", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
-        view.contentTintColor = color
-        view.attributedTitle = NSAttributedString(string: " " + (count.map(countText) ?? "—"),
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .foregroundColor: color])
         view.toolTip = "点赞 · \(count.map(String.init) ?? "—")，长按完成三连（含投币），提前松开取消"
         view.setAccessibilityLabel((liked ? "取消点赞" : "点赞") + (count.map { "，\($0)" } ?? ""))
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
-        CGSize(width: max(43, ceil(nsView.intrinsicContentSize.width) + 6), height: 24)
+        proposal.replacingUnspecifiedDimensions()
     }
 }

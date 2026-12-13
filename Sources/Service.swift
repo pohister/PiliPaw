@@ -410,7 +410,14 @@ actor BiliService {
         return Detail(
             video: video, aid: data.int("aid"), summary: data.text("desc"), parts: parts,
             avatar: https(data.object("owner").text("face")), counts: .read(data.object("stat")),
-            published: data.int("pubdate"), collection: Self.collection(data, author: video.author))
+            published: data.int("pubdate"), creators: VideoCreator.team(data),
+            collection: Self.collection(data, author: video.author))
+    }
+
+    func followedCreators(_ ids: [Int]) async throws -> Set<Int> {
+        let relations = try await request("/x/relation/relations", ["fids": ids.map(String.init).joined(separator: ",")])
+            .object("data")
+        return Set(ids.filter { [2, 6].contains(relations.object(String($0)).int("attribute")) })
     }
 
     func videoCounts(_ aid: Int) async throws -> VideoCounts {

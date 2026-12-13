@@ -22,6 +22,20 @@ private final class PageFixture: URLProtocol {
             response = #"{"code":0,"data":412}"#
         case "/x/web-interface/archive/relation":
             response = #"{"code":0,"data":{"like":true,"favorite":true,"coin":2}}"#
+        case "/x/relation/relations":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            response = query?.contains(URLQueryItem(name: "fids", value: "13,14,15,16")) == true
+                ? #"{"code":0,"data":{"14":{"attribute":2},"15":{"attribute":6},"16":{"attribute":128}}}"#
+                : #"{"code":-1,"message":"unexpected team"}"#
+        case "/x/web-interface/view" where url.query?.contains("BV0000000009") == true:
+            response = """
+                {"code":0,"data":{"aid":9,"bvid":"BV0000000009","title":"合作稿件","owner":{"mid":13,"name":"作者"},
+                  "pages":[{"cid":10,"page":1,"part":"正片","duration":60}],
+                  "staff":[{"mid":13,"name":"作者","title":"导演","official":{"type":0}},
+                    {"mid":14,"name":"摄影师","title":"摄影","vip":{"status":1,"type":2}},
+                    {"mid":15,"name":"工作室","title":"剪辑","official":{"type":1}},
+                    {"mid":16,"name":"后期"},{"mid":42,"name":"我"},{"mid":14,"name":"重复"},{"mid":0}]}}
+                """
         case "/x/web-interface/view":
             response = #"{"code":0,"data":{"aid":7,"bvid":"BV0000000007","title":"样例稿件","pubdate":1700000000,"pages":[{"cid":8,"page":1,"part":"第一集","duration":60}],"stat":{"view":120003,"like":8647,"reply":360,"favorite":52,"share":411,"coin":400}}}"#
         case "/x/web-interface/wbi/index/top/feed/rcmd":
@@ -168,6 +182,23 @@ enum LoadingCheck {
             while !predicate() && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
             try ContractCheck.check(predicate(), library.notice ?? "点赞请求超时")
         }
+        let team = try await api.detail("BV0000000009")
+        try ContractCheck.check(detail.creators.isEmpty && team.creators.map(\.id) == [13,14,15,16,42] &&
+            team.creators[0].role == "导演" && team.creators[0].badge == .personal &&
+            team.creators[1].vip && team.creators[2].badge == .organization, "创作团队信息或排序错误")
+        other.video = team.video
+        other.detail = team
+        other.user = 42
+        try await wait { other.followedCreators == [14,15] }
+        _ = try await library.submitInteraction(.follow(16, 1), user: 42)
+        _ = try await library.submitInteraction(.follow(14, 2), user: 42)
+        try ContractCheck.check(other.followedCreators == [15,16] && PageFixture.count("/x/relation/relations") == 1,
+                                "团队关注状态不同步或重复查询")
+        other.user = nil
+        try ContractCheck.check(other.followedCreators == nil, "退出登录后残留团队关注状态")
+        other.video = detail.video
+        other.detail = detail
+        print("PASS creator team parsing, batch relations, follow, unfollow and logout")
         for on in [true, false] {
             let (_, video) = try Interaction.like(7, on).payload(user: 42)
             let (_, comment) = try Interaction.replyVote(7, 5, true, on).payload(user: 42)

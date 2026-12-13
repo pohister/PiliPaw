@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSView *view;
 @property (nonatomic, readonly) AVSampleBufferDisplayLayer *videoLayer;
 @property (nonatomic) CGSize pictureInPictureSize;
+- (void)mirrorVideoToLayer:(nullable AVSampleBufferDisplayLayer *)layer;
 @property (nonatomic) BOOL live;
 @property (nonatomic) BOOL diagnostics;
 @property (nonatomic, copy, nullable) void (^onUpdate)(NSDictionary<NSString *, id> *);

@@ -314,6 +314,37 @@ struct VideoCounts: Equatable {
     }
 }
 
+struct VideoCreator: Identifiable, Equatable {
+    let id: Int
+    let name: String
+    let role: String
+    let avatar: String
+    let vip: Bool
+    let badge: MemberBadges.Avatar?
+
+    static func team(_ data: Object) -> [VideoCreator] {
+        let owner = data.object("owner")
+        let ownerID = owner.int("mid")
+        var members = data.items("staff")
+        guard !members.isEmpty else { return [] }
+        if !members.contains(where: { $0.int("mid") == ownerID && !$0.text("name").isEmpty }) {
+            members.insert(owner, at: 0)
+        }
+        var seen = Set<Int>()
+        let team = members.compactMap { entry -> VideoCreator? in
+            let id = entry.int("mid")
+            let name = entry.text("name").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard id > 0, !name.isEmpty, seen.insert(id).inserted else { return nil }
+            let title = entry.text("title").trimmingCharacters(in: .whitespacesAndNewlines)
+            let role = title.isEmpty ? (id == ownerID ? "UP 主" : "联合创作") : title
+            return VideoCreator(id: id, name: name, role: role, avatar: https(entry.text("face")),
+                                vip: isActiveVIP(entry) && entry.object("vip").int("type") == 2,
+                                badge: MemberBadges(entry).avatar)
+        }
+        return team.count > 1 ? team : []
+    }
+}
+
 struct Detail {
     let video: Video
     let aid: Int
@@ -322,6 +353,7 @@ struct Detail {
     let avatar: String
     var counts = VideoCounts()
     var published = 0
+    var creators: [VideoCreator] = []
     var collection: [CollectionEntry] = []
 }
 

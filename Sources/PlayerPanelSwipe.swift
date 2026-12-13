@@ -5,6 +5,9 @@ struct PlayerSidebar<Content: View>: View {
     @Binding var selection: Panel
     let tabs: [Panel]
     let commentCount: Int?
+    let refreshID: AnyHashable
+    let canRefresh: Bool
+    let refresh: () -> Void
     let content: (Panel) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var displayed = State<Panel?>(initialValue: nil)
@@ -93,7 +96,14 @@ struct PlayerSidebar<Content: View>: View {
                     .accessibilityHidden(tab != active)
                     .offset(x: min(1, max(-1, CGFloat(slot) - position)) * bounds.size.width)
                 }
-            }.clipped()
+            }
+            .overlay {
+                // Stay below the tabs and, for comments, the write/sort row.
+                FeedRefresh(id: refreshID, enabled: canRefresh, refresh: refresh)
+                    .padding(.top, selection == .comments ? 48 : 0)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .clipped()
         }
         .task {
             // Let the visible page draw before mounting its neighbour.

@@ -28,33 +28,27 @@ struct WatchView: View {
     var body: some View {
         GeometryReader { proxy in
             let videoOnly = player.mini || player.theater || player.fullScreen || player.local || player.video.live
-            let size = player.windowReturn?.end ?? proxy.size
-            let progress = player.windowReturn?.progress(at: proxy.size) ?? 1
+            let size = proxy.size
             let sideWidth = videoOnly || tabs.isEmpty ? 0 : min(425, max(280, size.width * 0.32))
             let occupied = sideWidth > 0 ? sideWidth + 1 : 0
-            let leftWidth = max(0, proxy.size.width - occupied * progress)
-            let bottom = videoOnly ? 0 : size.height - min(max(0, size.width - occupied) * 9 / 16, size.height * 0.76)
-            let height = max(0, proxy.size.height - bottom * progress)
+            let leftWidth = max(0, size.width - occupied)
+            let height = videoOnly ? size.height : min(leftWidth * 9 / 16, size.height * 0.76)
             HStack(alignment: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     stage(width: leftWidth).frame(width: leftWidth, height: height)
                     if !videoOnly {
-                        ScrollView { description }.id(player.video.id).opacity(progress)
+                        ScrollView { description }.id(player.video.id)
                     }
                 }.frame(width: leftWidth)
                 if sideWidth > 0 {
                     Divider()
                     // The two retained scroll views trade places during a swipe.
                     // Keep one pull recognizer on the stationary sidebar.
-                    PlayerSidebar(selection: $player.panel, tabs: tabs, commentCount: player.detail?.counts.comments, content: panelScroll)
+                    PlayerSidebar(selection: $player.panel, tabs: tabs, commentCount: player.detail?.counts.comments,
+                                  refreshID: [player.video.id, player.panel.rawValue, String(player.commentSort)],
+                                  canRefresh: canRefreshSidebar, refresh: refreshSidebar, content: panelScroll)
                         .id(player.video.id)
                         .frame(width: sideWidth)
-                        .opacity(progress)
-                        .pullToRefresh(id: [player.video.id, player.panel.rawValue, String(player.commentSort)],
-                                       enabled: canRefreshSidebar) {
-                            if player.panel == .comments { player.resetComments(); player.readCounts() }
-                            else if player.panel == .related { player.refreshRelated() }
-                        }
                 }
             }.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading).clipped()
         }
@@ -105,6 +99,11 @@ struct WatchView: View {
             feedScroll(panel)
         case .transcript: TranscriptPanel(library: library, player: player)
         }
+    }
+
+    private func refreshSidebar() {
+        if player.panel == .comments { player.resetComments(); player.readCounts() }
+        else if player.panel == .related { player.refreshRelated() }
     }
 
     private var canRefreshSidebar: Bool {
@@ -168,7 +167,7 @@ struct WatchView: View {
                     PlayerIndicators(clock: player.clock, stats: player.statsVisible)
                 }
                 if !player.questions.isEmpty { BranchOptions(player: player, clock: player.clock) }
-                if player.controlsVisible {
+                if player.controlsVisible && !player.returningFromFullScreen {
                     if player.mini { MiniTransport(player: player, clock: player.clock, library: library) }
                     else {
                         Transport(library: library, player: player, clock: player.clock, width: width)
@@ -225,23 +224,7 @@ struct WatchView: View {
                 videoTools
             }
             if let detail = player.detail {
-                HStack(spacing: 10) {
-                    AuthorLink(library: library, mid: detail.video.mid, avatar: detail.avatar,
-                               name: detail.video.author, diameter: 34).font(.headline)
-                    if let mid = detail.video.mid, mid > 0, library.account?.mid != mid {
-                        Button(player.engagement.following ? "已关注" : "关注") {
-                            player.toggleFollow(library)
-                        }.controlSize(.small)
-                    }
-                    Spacer()
-                    let published = player.video.season ? player.part?.stats.published ?? 0 : detail.published
-                    if published > 0 {
-                        let date = Date(timeIntervalSince1970: TimeInterval(published))
-                        Text(date, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
-                            .foregroundStyle(.secondary).font(.callout).lineLimit(1)
-                            .help("发布时间 · " + date.formatted(date: .long, time: .standard))
-                    }
-                }
+                VideoCreators(library: library, player: player, detail: detail)
                 VideoActions(library: library, player: player, detail: detail)
                 if !detail.summary.isEmpty {
                     DisclosureGroup(isExpanded: $player.showSummary) {
@@ -282,6 +265,9 @@ struct WatchView: View {
                             library.show(.comment(player.aid, nil), login: true)
                         }.disabled(player.aid <= 0)
                         Spacer()
+                        Button("刷新评论", systemImage: "arrow.clockwise", action: refreshSidebar)
+                            .labelStyle(.iconOnly).hoverButtons(.borderless).help("刷新评论")
+                            .disabled(!canRefreshSidebar)
                         Picker("评论顺序", selection: $player.commentSort) {
                             Text("最热").tag(2)
                             Text("最新").tag(0)

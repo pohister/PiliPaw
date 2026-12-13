@@ -1,8 +1,15 @@
-# PiliPlus Native 1.0.4
+# PiliPlus Native 1.0.5
 
 面向 Apple 芯片、macOS 26 及以上版本的独立 SwiftUI 客户端。使用系统侧栏、工具栏和 Liquid Glass，播放由 libmpv、VideoToolbox 和 AVSampleBufferDisplayLayer 完成。应用标识为 `local.piliplus.native.mac`，不共享 Flutter 版本的登录信息、设置和播放记录。
 
 [对照原版的迁移清单和实测结果](MIGRATION.md) 列出 115 个原版页面目录以及各自的实现范围。轻按一次 ⌘ 后立即再按住 ⌘，约 0.3 秒后显示当前窗口的快捷键。按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍会显示主窗口侧栏数字键。播放器沿用原版键位，浏览快捷键可在「设置 → 快捷键与触控板」修改。
+
+## 1.0.5 创作团队、评论刷新与窗口过渡
+
+- 播放页的赞、投币、收藏和分享使用相同的图标尺寸、数字样式和间距，时钟旁标明「稍后再看」。
+- 合作视频在「创作团队」中横向排列成员。头像旁显示昵称和分工，主投稿人带 UP 标识。点头像或昵称进入对应空间，点加号关注，点对勾可确认取消关注。普通投稿沿用单作者布局。
+- 右栏进入「评论」后，点击排序旁的环形箭头可单独刷新评论。下拉指示器显示在评论区内。设置关闭下拉手势后仍可点击刷新。
+- 退出全屏时视频随窗口缩放，简介和侧栏在恢复过程中显示。收回画中画时，系统浮窗先移到视频中心，播放器接着把画面等比缩放到播放区。移动、调整大小或最小化原窗口后仍可返回。
 
 ## 1.0.4 下拉刷新、播放互动与画中画
 
@@ -54,7 +61,7 @@
 - 评论支持选图、粘贴图片、截取当前视频画面、按 UID 提及用户和同步动态。发布后的可见性检查只代表本次查询结果。收到发布成功提示后，若本机归档失败，请先到站点核对。旧评论档案没有账号信息，导入前须确认目标账号。
 - 用「离线下载」迁移已完成缓存，先接入磁盘并保留足够空间。确认复制时原目录和未完成任务会保留，切回原目录即可继续原任务。已有同名且内容不同的音视频会停止切换。无痕时离线续播不读取或更新断点。
 - 「备份与恢复」中的偏好文件包含浏览快捷键和优先线路。个人资料另行勾选并导出到本机，其中的笔记、截图和浏览记录可能包含私人内容。账号隔离、系统索引、会话恢复、下载目录、云同步、第三方片段查询开关、更新地址和凭据保留在原设备。
-- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.0.4","build":42}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
+- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.0.5","build":43}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
 
 ## 触控板与快捷键
 
@@ -133,6 +140,10 @@
 ## 构建和测试
 
 播放页的离线操作检查使用 `./build.sh contracts --votes`，再运行 `.build/contracts --pointer`、`.build/contracts --pointer --transport` 和 `.build/contracts --pointer --bullet-send`。这些操作只发送给模拟服务。运行 `./build.sh panel-test --bullet-list` 后，可复用 `.build/panel-test --bullet-editor` 检查弹幕面板，或运行 `.build/panel-test --pip /本地静音视频.mp4 --split --move-source --minimize-source -incognito YES -volume 0` 检查系统画中画的返回路径。
+
+安装 FFmpeg 后可用 `tests/TransitionClip.sh .build/motion.mp4` 生成带帧号的 60 fps 无声样片，末尾加 `--4k` 生成 3840×2160 样片。录屏权限可用时，运行 `./build.sh panel-test --fullscreen "$PWD/.build/motion.mp4" --monitor-ratio -incognito YES -volume 0` 或 `.build/panel-test --pip "$PWD/.build/motion.mp4" --split --monitor-ratio -incognito YES -volume 0` 检查画面比例、交接和尺寸变化。
+
+将 `PILI_MOTION_LOG` 设为目标 CSV 路径，可记录测试窗口和系统画中画中样片的可见位置、尺寸和帧号。用 `python3 tests/TransitionStats.py test-results/本次运行/*.csv` 汇总可见宽度变化，以及运动前、中、后的帧号更新间隔。屏幕采样可能漏帧，无法直接推算解码丢帧数。
 
 下拉刷新可运行 `./build.sh paging --scroll-hit --pull` 和 `./build.sh paging --scroll-hit --pull-panels`，检查主列表、动态回顶和播放分栏。`./build.sh paging --dynamic-taps` 检查动态、引用及精华评论的点击位置。
 

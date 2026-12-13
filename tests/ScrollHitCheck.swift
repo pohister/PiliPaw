@@ -409,6 +409,15 @@ extension PagingCheck {
 
         try await author(123, 36, 480)
         try await author(123, 79, 480)
+        player.detail?.creators = VideoCreator.team([
+            "owner": ["mid":123, "name":"旅行日记"],
+            "staff": [["mid":14, "name":"蓝色海岸", "title":"摄影"]]
+        ])
+        try await Task.sleep(for: .milliseconds(120))
+        try await author(123, 36, 506)
+        try await author(14, 213, 506)
+        player.detail?.creators = []
+        print("PASS team with omitted owner, member profiles")
         try await author(456, 865, 103)
         try await author(456, 886, 103)
         for (x, top): (CGFloat, CGFloat) in [(780, 95), (893, 66)] {
@@ -733,12 +742,21 @@ extension PagingCheck {
             if let found = view as? FeedRefresh.Indicator { return [found] }
             return view.subviews.flatMap(markers)
         }
-        func pull(_ point: CGPoint) async throws {
+        func pull(_ point: CGPoint, capture: Bool = false) async throws {
             let views = markers(window.contentView!)
-            try check(!views.isEmpty, "没有找到右侧刷新手势")
+            try check(views.count == 1, "侧栏需要一个刷新手势")
             for (phase, dy): (NSEvent.Phase, Int32) in [(.began, 20), (.changed, 96), (.ended, 0), (.ended, 0)] {
                 let event = FixtureWheel(window, at: point, dx: 0, dy: dy, phase: phase)
                 for marker in views { marker.observe(event) }
+                if phase == .changed && capture, let dir = ProcessInfo.processInfo.environment["PILI_PULL_SHOTS"] {
+                    try await Task.sleep(for: .milliseconds(90))
+                    let shot = Process()
+                    shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    shot.arguments = ["-x", "-o", "-l" + String(window.windowNumber), dir + "/comments.png"]
+                    try shot.run()
+                    while shot.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+                    try check(shot.terminationStatus == 0, "无法记录评论下拉动画")
+                }
             }
             try await Task.sleep(for: .milliseconds(200))
         }
@@ -751,10 +769,19 @@ extension PagingCheck {
                   "推荐下拉未独立刷新")
         player.panel = .comments
         try await Task.sleep(for: .milliseconds(340))
-        try await pull(point)
+        try await pull(CGPoint(x: 860, y: 715))
+        try check(PagingFixture.sideRequests == [1,0], "切栏按钮误触发评论刷新")
+        try await pull(point, capture: true)
         print("comments", PagingFixture.sideRequests, player.comments.first?.id ?? 0)
         try check(player.comments.first?.id == 26 && PagingFixture.sideRequests == [1,1],
                   "评论下拉未独立刷新")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 945, y: 666), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        try check(PagingFixture.sideRequests == [1,2], "刷新按钮未独立刷新评论")
         try check(player.clock.time == 125 && player.detail?.aid == 3, "刷新改变了视频进度或详情")
         print("PASS player panel pull isolation, single release, hidden tab and progress")
     }

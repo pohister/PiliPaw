@@ -119,7 +119,7 @@ extension PanelCheck {
             player.video.mid = 13
             player.part = Part(id: 8, name: "第一集", duration: 90)
             player.detail = Detail(video: player.video, aid: 7, summary: "画中画与播放页测试", parts: [player.part!],
-                                   avatar: "", counts: .init(likes: 8647, comments: 360, coins: 742, favorites: 1124, shares: 89),
+                                   avatar: "", counts: .init(likes: 1237, comments: 360, coins: 333, favorites: 165, shares: 162),
                                    published: 1744453800)
             player.comments = [Comment(id: 18, author: "旅行日记", avatar: "", vip: false, text: "欢迎大家分享沿途的风景。", likes: 3)]
             player.moreComments = false
@@ -127,6 +127,20 @@ extension PanelCheck {
             panel.setContentSize(.init(width: 1020, height: 670))
             try await Task.sleep(for: .milliseconds(320))
             try await featureShot(panel.windowNumber, "video/detail")
+            if CommandLine.arguments.contains("--team") {
+                player.detail?.creators = VideoCreator.team([
+                    "owner": ["mid": 13, "name": "旅行日记"],
+                    "staff": [
+                        ["mid": 13, "name": "旅行日记", "title": "导演", "official": ["type": 0]],
+                        ["mid": 14, "name": "蓝色海岸", "title": "摄影", "vip": ["status": 1, "type": 2]],
+                        ["mid": 15, "name": "北风工作室", "title": "剪辑 · 调色", "official": ["type": 1]],
+                        ["mid": 16, "name": "岛屿", "title": "原创音乐"],
+                    ] as [Object]
+                ])
+                player.setLater(true)
+                try await Task.sleep(for: .milliseconds(200))
+                try await featureShot(panel.windowNumber, "team/creators")
+            }
             panel.setContentSize(.init(width: 740, height: 570))
             player.detail?.counts = .init(likes: 3259001, comments: 82456, coins: 70104, favorites: 575311, shares: 40789)
             try await Task.sleep(for: .milliseconds(280))
@@ -143,6 +157,11 @@ extension PanelCheck {
                   "paused", player.clock.paused, "time", player.clock.time, "active", pip.active, "error", player.pipError ?? "none")
         }
         try await Task.sleep(for: .milliseconds(500))
+        let paused = CommandLine.arguments.contains("--pip-paused")
+        if paused {
+            player.engine?.setPaused(true)
+            try await wait("未能暂停") { player.clock.paused }
+        }
         report("before")
         try await featureShot(panel.windowNumber, "pip/before")
         pip.toggle()
@@ -156,6 +175,12 @@ extension PanelCheck {
         try check(size.width > 0 && abs(engine.videoLayer.frame.midY - region.midY) < 2 &&
                   abs(engine.videoLayer.frame.width - region.width) < 5 && abs(engine.videoLayer.frame.height - region.height) < 5,
                   "收回位置偏离可见视频")
+        try check(panel.contentView?.layer?.sublayers?.contains(where: { $0 is AVSampleBufferDisplayLayer }) != true,
+                  "进入画中画后仍在显示过渡层")
+        if paused {
+            try check(player.clock.paused, "画中画擅自恢复播放")
+            engine.setPaused(false)
+        }
         var floating: CGWindowID?
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for window in windows {
@@ -167,6 +192,8 @@ extension PanelCheck {
             break
         }
         guard let floating else { throw ClientError("未确认系统画中画窗口") }
+        let probe = CommandLine.arguments.contains("--monitor-ratio") ? AspectProbe() : nil
+        try await probe?.start(panel, floating: floating)
         if CommandLine.arguments.contains("--move-source") {
             panel.setFrame(.init(x: 58, y: 95, width: 1090, height: 684), display: true)
             originalFrame = panel.frame
@@ -209,9 +236,17 @@ extension PanelCheck {
                   panel.isVisible && surface.window === panel && engine.videoLayer.frame == surface.bounds,
                   "收回未恢复原播放窗口")
         try await featureShot(panel.windowNumber, "pip/returned")
+        if let probe {
+            pip.toggle()
+            try await Task.sleep(for: .milliseconds(1050))
+            try check(player.showingPiP, "再次开启画中画失败")
+            try await probe.stop(pip: true)
+            pip.toggle()
+            try await wait("再次收回画中画失败") { !pip.active }
+        }
         if player.fullScreen {
             panel.toggleFullScreen(nil)
-            try await wait("画中画后未能退出全屏") { !player.fullScreen && player.windowReturn == nil }
+            try await wait("画中画后未能退出全屏") { !player.fullScreen && !player.returningFromFullScreen }
         }
         print("PASS PiP start, playback and return to original window")
     }
