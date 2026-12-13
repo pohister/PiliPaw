@@ -192,7 +192,7 @@ struct BulletList: View {
     @StateObject var state = SheetState()
     var body: some View {
         VStack {
-            TextField("搜索弹幕", text: $state.keyword).localSearchTarget().pointerHighlight()
+            LocalSearchField("搜索弹幕", text: $state.keyword).pointerHighlight()
             if let error = player.bulletError { Text(error).foregroundStyle(.secondary) }
             if player.video.live {
                 LiveChatList(player: player, keyword: state.keyword)

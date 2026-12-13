@@ -7,6 +7,7 @@ struct OfflineText: Codable {
         let name: String
         let rows: [Cue]
         var generated: Bool? = nil
+        var translated: Bool? = nil
     }
     static let filename = "offline-text.json"
     static let limit = 64 * 1024 * 1024
@@ -17,7 +18,8 @@ struct OfflineText: Codable {
     var summary: String { "弹幕 \(segments.count) 段，字幕 \(tracks.count) 种，章节 \(chapters.count) 个" }
     var options: [Subtitle] {
         tracks.indices.map {
-            Subtitle(generated: tracks[$0].generated == true, id: String($0), name: tracks[$0].name)
+            Subtitle(generated: tracks[$0].generated == true, id: String($0), name: tracks[$0].name,
+                     translated: tracks[$0].translated == true)
         }
     }
     func bullets() throws -> [Bullet] {
@@ -53,11 +55,9 @@ struct OfflineText: Codable {
                 guard fm.fileExists(atPath: file.path) else { continue }
                 let data = try resource(file, max: min(limit - total, 8 * 1024 * 1024))
                 total += data.count
-                let name = row.text("lan_doc").isEmpty ? row.text("lan") : row.text("lan_doc")
-                result.tracks.append(
-                    Track(
-                        name: name.isEmpty ? "字幕 \(id)" : name, rows: try Cue.read(data),
-                        generated: row.text("lan").hasPrefix("ai")))
+                let track = Subtitle.parse(row, id: String(id))
+                result.tracks.append(Track(name: track.name, rows: try Cue.read(data),
+                                           generated: track.generated, translated: track.translated))
             }
         }
         return result
@@ -112,7 +112,8 @@ struct OfflineText: Codable {
                 var rows = [Track]()
                 for track in options {
                     try Task.checkCancellation()
-                    rows.append(Track(name: track.name, rows: try await api.cues(track), generated: track.generated))
+                    rows.append(Track(name: track.name, rows: try await api.cues(track),
+                                      generated: track.generated, translated: track.translated))
                 }
                 if !rows.isEmpty { value.tracks = rows }
                 if !chapters.isEmpty { value.chapters = chapters }

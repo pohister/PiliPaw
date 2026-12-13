@@ -125,7 +125,7 @@ struct ShelvesView: View {
                 }
             }
             HStack {
-                TextField("筛选已加载的内容", text: $model.term).localSearchTarget().pointerHighlight()
+                LocalSearchField("筛选已加载的内容", text: $model.term).pointerHighlight()
                 if model.busy { ProgressView().controlSize(.small) }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }

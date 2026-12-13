@@ -83,10 +83,10 @@ private final class OfflineNavigation: URLProtocol {
             if process.terminationStatus != 0 { fail("截图失败") }
         }
         try await snapshot("favorites")
-        func command(_ down: Bool) {
+        func command(_ down: Bool, code: UInt16 = 55) {
             let event = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
             NSApp.sendEvent(event)
         }
         library.folders[0] = Folder(id: 1, title: "很长的收藏夹名称，测试缩小窗口后右侧操作仍然可用")
@@ -100,15 +100,33 @@ private final class OfflineNavigation: URLProtocol {
         command(true)
         try await Task.sleep(for: .milliseconds(380))
         try await snapshot("shortcuts")
+        let guide = library.presentation.shortcutGuide
+        guard !guide.visible else { fail("长按 ⌘ 弹出了窗口指引") }
         command(false)
         try await snapshot("released")
-        func send(_ char: String, _ code: UInt16, flags: NSEvent.ModifierFlags = .command) {
+        func send(_ char: String, _ code: UInt16, flags: NSEvent.ModifierFlags = .command, repeated: Bool = false) {
             NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code)!)
+                context: nil, characters: char, charactersIgnoringModifiers: char, isARepeat: repeated, keyCode: code)!)
         }
         window.makeFirstResponder(nil)
+        command(true); command(false)
+        guard !guide.visible else { fail("单按 ⌘ 弹出了窗口指引") }
+        command(true); command(false)
+        guard guide.visible else { fail("双按 ⌘ 未弹出窗口指引") }
+        try await snapshot("guide")
+        send("\u{1b}", 53, flags: [])
+        guard !guide.visible && library.filter == "音乐" else { fail("Esc 未单独收起指引") }
+        for expected in [true, false] {
+            for _ in 0..<2 { command(true, code: 54); command(false, code: 54) }
+            guard guide.visible == expected else { fail("右 ⌘ 无法切换指引") }
+        }
+        command(true); command(false)
+        command(true)
         send("=", 24)
+        command(false)
+        guard !guide.visible else { fail("普通组合键误触发指引") }
+        print("PASS single tap, hold, double left/right Command, Esc, regular shortcuts")
         guard library.columns == 2 else { fail("⌘+ 未放大卡片 · \(library.columns) 编辑 \(window.editingText)") }
         send("-", 27)
         send("-", 27)
@@ -153,6 +171,11 @@ private final class OfflineNavigation: URLProtocol {
         guard let field = window.firstResponder as? NSTextView, field.isEditable, field.string == "音乐" else {
             fail("⌘F 未聚焦当前收藏夹搜索")
         }
+        send("f", 3, repeated: true)
+        guard window.editingText && library.filter == "音乐" else { fail("按键重复退出了搜索") }
+        send("f", 3)
+        try await Task.sleep(for: .milliseconds(180))
+        guard !window.editingText, library.filter.isEmpty else { fail("再次 ⌘F 没有清除并退出收藏夹搜索") }
         send("l", 37)
         try await Task.sleep(for: .milliseconds(180))
         guard let global = window.firstResponder as? NSTextView, global.isEditable, global.string.isEmpty else {
@@ -203,6 +226,27 @@ private final class OfflineNavigation: URLProtocol {
         library.items = samples
         window.setContentSize(NSSize(width: 1040, height: 700))
         try await snapshot("home")
+        send("f", 3)
+        try await Task.sleep(for: .milliseconds(180))
+        guard let editor = window.firstResponder as? NSTextView, window.editingText else { fail("⌘F 未进入全局搜索") }
+        editor.insertText("待查", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(120))
+        guard library.search == "待查" else { fail("全局搜索词未生效") }
+        send("f", 3)
+        try await Task.sleep(for: .milliseconds(180))
+        guard !window.editingText, library.search.isEmpty, library.query.isEmpty else { fail("未退出全局输入") }
+        library.search = "已提交"
+        library.query = library.search
+        send("f", 3)
+        try await Task.sleep(for: .milliseconds(200))
+        guard library.search.isEmpty, library.query.isEmpty, library.section == .home else { fail("未退出已提交的搜索") }
+        print("PASS ⌘F exits local, toolbar and submitted searches without repeat")
+        library.error = nil
+        library.items = samples
+        try await Task.sleep(for: .milliseconds(160))
+        guard let home = window.inputView(VideoScrollView.self) else { fail("未显示首页") }
+        home.apply(minimumWidth: 231, resolution: 640, space: nil, marker: 1)
+        try await snapshot("refresh")
         library.columns = 1
         try await snapshot("home-compact")
         palette.dark = true

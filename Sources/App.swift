@@ -124,7 +124,7 @@ struct Shell: View {
             // Keep the sidebar and the native glass toolbar outside the feed's hover styles.
             Feed(library: library)
                 .pointerControls()
-                .overlay { ShortcutHints(signal: library.presentation.commandHeld, kind: "main", library: library) }
+                .overlay { ShortcutHints(guide: library.presentation.shortcutGuide, kind: "main", library: library) }
                 .navigationTitle(library.title)
                 .toolbar {
                     ToolbarItemGroup(placement: .primaryAction) {
@@ -171,7 +171,10 @@ struct Shell: View {
                 .task(id: [library.search, String(suggest), String(privateSearch), String(searching), library.identity]) {
                     await library.updateSuggestions(enabled: searching && suggest && !privateSearch)
                 }
-                .onReceive(library.presentation.focusSearch) { searching = true }
+                .onReceive(library.presentation.focusSearch) { toggle in
+                    if toggle && searching { searching = false; library.search = "" }
+                    else { searching = true }
+                }
                 .onSubmit(of: .search, library.submit)
                 .onChange(of: library.search) { _, value in
                     if value.isEmpty && !library.query.isEmpty {

@@ -10,7 +10,7 @@ enum BrowseKey: String, CaseIterable, Identifiable {
     var preference: String { "shortcut." + rawValue }
     var spec: (String, String) {
         switch self {
-        case .find: ("页内搜索", "⌘F")
+        case .find: ("进入或退出搜索", "⌘F")
         case .global: ("全局搜索", "⌘L")
         case .back: ("后退", "⌘[")
         case .forward: ("前进", "⌘]")
@@ -153,7 +153,8 @@ struct InputPreferences: View {
                 Slider(value: $sensitivity, in: 0.5...2, step: 0.1) { Text("手势灵敏度") }
                 Text(sensitivity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }.disabled(!enabled)
-            Toggle("按住 ⌘ 显示窗口快捷键", isOn: $hints)
+            Toggle("连按两下 ⌘ 显示窗口快捷键", isOn: $hints)
+            Text("再次连按两下或按 Esc 收起。按住 ⌘ 仍可查看侧栏数字键。").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("自定义浏览快捷键") {
                 Text("点击按键后输入新组合，Esc 取消。播放器沿用原版键位。").font(.caption)
                 ForEach(BrowseKey.allCases) { key in

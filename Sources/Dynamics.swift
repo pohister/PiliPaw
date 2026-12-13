@@ -155,12 +155,15 @@ struct DynamicView: View {
                     Button(model.searchTerm, systemImage: "xmark.circle") { Task { await model.findPosts("", mid: mid) } }
                         .lineLimit(1).frame(maxWidth: 140).help("退出搜索 · " + model.searchTerm)
                 }
-                TextField("搜索此 UP 的动态", text: $model.keyword).localSearchTarget().pointerHighlight()
+                LocalSearchField("搜索此 UP 的动态", text: $model.keyword) {
+                    model.keyword = ""
+                    if !model.searchTerm.isEmpty { Task { await model.findPosts("", mid: mid) } }
+                }.pointerHighlight()
                     .onSubmit { Task { await model.findPosts(model.keyword, mid: mid) } }
                 Button("搜索全部动态", systemImage: "magnifyingglass") { Task { await model.findPosts(model.keyword, mid: mid) } }
                     .labelStyle(.iconOnly)
             } else {
-                TextField("筛选已加载的动态", text: $model.keyword).localSearchTarget().pointerHighlight()
+                LocalSearchField("筛选已加载的动态", text: $model.keyword).pointerHighlight()
             }
             if isFollowingFeed && unread && model.newCount > 0 {
                 Button("\(model.newCount) 条新动态", systemImage: "arrow.up") {

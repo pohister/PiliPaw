@@ -53,7 +53,7 @@ import SwiftUI
         guard let window = NSApp.windows.first(where: { $0.title == "设置检查" }), let root = window.contentView
         else { throw ClientError("未创建设置窗口") }
         let directory = URL(
-            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.1/settings",
+            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.2/ui/settings",
             isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         print("Initial", root.bounds.size)
@@ -89,7 +89,7 @@ import SwiftUI
         func enterQuery(_ value: String) async throws {
             try await send("f", code: 3, modifiers: .command)
             guard let editor = window.firstResponder as? NSTextView else {
-                throw ClientError("⌘F 未聚焦到搜索框")
+                throw ClientError("⌘F 未聚焦到搜索框 · " + value)
             }
             editor.selectAll(nil)
             editor.insertText(value, replacementRange: editor.selectedRange())
@@ -105,6 +105,12 @@ import SwiftUI
         }
         print("Keyboard target", NSApp.isActive, window.isKeyWindow)
         window.makeFirstResponder(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try await enterQuery("连按两下")
+        try await send("f", code: 3, modifiers: .command)
+        guard search.keyword.isEmpty else { throw ClientError("第二次 ⌘F 没有清除设置搜索词") }
+        guard !window.editingText else { throw ClientError("第二次 ⌘F 没有退出设置搜索") }
+        print("PASS enter and exit settings search")
         try await enterQuery("倍速")
         try await send("\r", code: 36)
         guard library.settingsPage == .playback else { throw ClientError("回车没有选中播放设置") }

@@ -38,16 +38,28 @@ if [[ "${1:-}" == engine-test ]]; then
         -Wl,-rpath,"$app/Contents/Frameworks" tests/EngineCheck.m "$build/VideoEngine.o" -o "$build/engine-test"
     exec "$build/engine-test" "$@"
 fi
-run_signed_check() {
+sign_test_app() {
     local binary="$1"
-    shift
-    local testapp="$build/verify/PiliPlus Native.app"
+    local testapp="$2"
     mkdir -p "$(dirname "$testapp")"
     ditto "$app" "$testapp"
     cp "$binary" "$testapp/Contents/MacOS/PiliPlusNative"
     codesign -s - -f "$testapp"
+}
+run_signed_check() {
+    local testapp="$build/verify/PiliPlus Native.app"
+    sign_test_app "$1" "$testapp"
+    shift
     exec "$testapp/Contents/MacOS/PiliPlusNative" "$@"
 }
+if [[ "${1:-}" == memory-test ]]; then
+    shift
+    xcrun swiftc "${flags[@]}" -O -whole-module-optimization -DCONTRACT_CHECK \
+        Sources/*.swift tests/PanelCheck.swift "$build/VideoEngine.o" -o "$build/memory-test"
+    testapp="$build/verify-memory/PiliPlus Native.app"
+    sign_test_app "$build/memory-test" "$testapp"
+    exec python3 tests/MemoryStream.py "$testapp" "$@"
+fi
 if [[ "${1:-}" == scroll-test ]]; then
     xcrun swiftc "${flags[@]}" -Xlinker -rpath -Xlinker "$app/Contents/Frameworks" \
         -O -whole-module-optimization -DCONTRACT_CHECK -DSCROLL_CHECK Sources/*.swift tests/ScrollCheck.swift tests/ScrollPlayback.swift tests/ScrollStalls.swift tests/GridCheck.swift tests/ScrollFixtures.swift tests/FeedSwitchCheck.swift "$build/VideoEngine.o" -o "$build/scroll-test"

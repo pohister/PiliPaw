@@ -118,7 +118,7 @@ struct MyReplies: View {
                     Button("合并导入") { model.transfer(uid, load: true) }
                     Button("导出") { model.transfer(uid, load: false) }
                 }
-                TextField("搜索本机评论", text: $model.search).localSearchTarget().pointerHighlight()
+                LocalSearchField("搜索本机评论", text: $model.search).pointerHighlight()
                 if let problem = model.problem { Text(problem).foregroundStyle(.red) }
                 if model.rows.isEmpty {
                     ContentUnavailableView(

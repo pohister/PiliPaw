@@ -7,25 +7,44 @@ enum InputOptions {
     }
 }
 
-private struct LocalSearch: ViewModifier {
+struct LocalSearchField: View {
+    let title: String
+    @Binding private var text: String
+    let onExit: (() -> Void)?
     @FocusState private var focused: Bool
-    func body(content: Content) -> some View {
-        content.focused($focused).background {
-            SearchAnchor { focused = true }
+
+    init(_ title: String, text: Binding<String>, onExit: (() -> Void)? = nil) {
+        self.title = title
+        _text = text
+        self.onExit = onExit
+    }
+
+    var body: some View {
+        TextField(title, text: $text).focused($focused).background {
+            SearchAnchor(focused: focused) {
+                if focused {
+                    focused = false
+                    if let onExit { onExit() }
+                    else { text = "" }
+                } else {
+                    focused = true
+                }
+            }
         }
     }
 }
 
 struct SearchAnchor: NSViewRepresentable {
-    let focus: () -> Void
+    let focused: Bool
+    let toggle: () -> Void
     final class Target: NSView {
-        var focus: (() -> Void)?
+        var focused = false
+        var toggle: (() -> Void)?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Target { Target() }
-    func updateNSView(_ view: Target, context: Context) { view.focus = focus }
-}
-
-extension View {
-    func localSearchTarget() -> some View { modifier(LocalSearch()) }
+    func updateNSView(_ view: Target, context: Context) {
+        view.focused = focused
+        view.toggle = toggle
+    }
 }

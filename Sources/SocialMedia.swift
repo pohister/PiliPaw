@@ -136,7 +136,7 @@ private struct EmojiPanel: View {
     var body: some View {
         VStack {
             HStack {
-                TextField("搜索包内表情", text: $state.filter).localSearchTarget().pointerHighlight()
+                LocalSearchField("搜索包内表情", text: $state.filter).pointerHighlight()
                 Picker("表情包", selection: $state.selected) {
                     Text("常用").tag(-1)
                     ForEach(state.packs.indices, id: \.self) { index in

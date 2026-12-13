@@ -130,11 +130,13 @@ private final class FixtureProtocol: URLProtocol {
         ]
         let subtitles = try folder("download/123/c_55/subtitles")
         row["subtitles"] = [
-            ["id": 77, "lan": "zh", "lan_doc": "中文"], ["id": 78, "lan": "en", "lan_doc": "English"],
+            ["id": 77, "lan": "zh", "lan_doc": "中文"],
+            ["id": 78, "lan": "ai-zh", "lan_doc": "中文（AI）", "type": 1, "ai_type": 1],
+            ["id": 79, "lan": "en", "lan_doc": "English"],
         ]
         let pb = Data([10, 8, 16, 100, 24, 1, 58, 2, 65, 66])
         try pb.write(to: episode.appendingPathComponent("danmaku.pb"))
-        for id in [77, 78] {
+        for id in [77, 78, 79] {
             try JSONSerialization.data(withJSONObject: ["body": [["from": 0.3, "to": 1.2, "content": String(id)]]])
                 .write(to: subtitles.appendingPathComponent("\(id).subtitle"))
         }
@@ -146,7 +148,7 @@ private final class FixtureProtocol: URLProtocol {
         let destination = sandbox.appendingPathComponent("fromFlutter")
         let text = try OfflineText.read(in: destination.appendingPathComponent(item.id))
         try check(
-            try text.bullets().first?.text == "AB" && text.options.count == 2
+            try text.bullets().first?.text == "AB" && text.options.count == 3
                 && text.tracks[1].rows.first?.text == "78", "原版多语言字幕或弹幕导入失败")
         let output = try folder("re-export")
         try FileManager.default.removeItem(
@@ -158,6 +160,9 @@ private final class FixtureProtocol: URLProtocol {
         let folder2 = try fm.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)[0]
         let text2 = try OfflineText.read(in: folder2.appendingPathComponent(item.id))
         try check(text2.segments == [pb] && text2.options.first?.name == "中文", "导出附件丢失")
+        let tracks2 = text2.options
+        try check(tracks2.map { $0.title(in: tracks2) } == ["中文（人工）", "中文（AI 翻译）", "English"]
+                  && tracks2[1].generated, "导入和导出后同名字幕、AI 类型未保留")
         let alias = subtitles.appendingPathComponent("77.subtitle")
         try fm.removeItem(at: alias)
         try fm.createSymbolicLink(at: alias, withDestinationURL: subtitles.appendingPathComponent("78.subtitle"))

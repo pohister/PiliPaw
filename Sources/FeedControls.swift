@@ -132,13 +132,12 @@ struct FeedControls: View {
                         }.labelsHidden().fixedSize().pointerHighlight()
                         CloudHistoryControl(library: library).labelStyle(.iconOnly)
                     }
-                    TextField("搜索" + section.rawValue, text: $library.filter).localSearchTarget().pointerHighlight().onSubmit { library.reload() }.frame(
+                    LocalSearchField("搜索" + section.rawValue, text: $library.filter, onExit: clearFilter)
+                        .pointerHighlight().onSubmit(library.reload).frame(
                         maxWidth: 215)
                     if !library.filter.isEmpty {
-                        Button("清除", systemImage: "xmark.circle.fill") {
-                            library.filter = ""
-                            library.reload()
-                        }.labelStyle(.iconOnly).hoverButtons(.plain)
+                        Button("清除", systemImage: "xmark.circle.fill", action: clearFilter)
+                            .labelStyle(.iconOnly).hoverButtons(.plain)
                     }
                     Spacer()
                     playlist
@@ -194,6 +193,12 @@ struct FeedControls: View {
         .help(cloud ? "云端历史 · " + (library.historyProfile?.name ?? "") : "本机历史")
     }
 
+    private func clearFilter() {
+        guard !library.filter.isEmpty else { return }
+        library.filter = ""
+        library.reload()
+    }
+
     private func toggleSelection() {
         library.selection.removeAll()
         library.selecting.toggle()
@@ -231,13 +236,11 @@ struct FeedControls: View {
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索此收藏夹", text: $library.filter).localSearchTarget()
+                LocalSearchField("搜索此收藏夹", text: $library.filter, onExit: clearFilter)
                     .textFieldStyle(.plain).onSubmit(library.reload)
                 if !library.filter.isEmpty {
-                    Button("清除搜索", systemImage: "xmark.circle.fill") {
-                        library.filter = ""
-                        library.reload()
-                    }.labelStyle(.iconOnly).hoverButtons(.plain).foregroundStyle(.secondary)
+                    Button("清除搜索", systemImage: "xmark.circle.fill", action: clearFilter)
+                        .labelStyle(.iconOnly).hoverButtons(.plain).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 10).frame(minWidth: 126, maxWidth: 220, minHeight: 28)

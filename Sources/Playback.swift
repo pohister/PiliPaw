@@ -878,7 +878,7 @@ enum Panel: String, CaseIterable, Identifiable {
         if let chosen = Subtitle.preferred(subtitles, mode: mode, muted: volume == 0) {
             selectSubtitle(chosen)
             if UserDefaults.standard.bool(forKey: "autoDualCaptions"),
-               let second = subtitles.first(where: { $0.name != chosen.name && $0.id != chosen.id && (mode != 2 || !$0.generated) }) {
+               let second = subtitles.first(where: { $0.languageName != chosen.languageName && (mode != 2 || !$0.generated) }) {
                 selectSubtitle(second, secondary: true)
             }
         }

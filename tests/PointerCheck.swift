@@ -100,10 +100,14 @@ extension LoadingCheck {
         print("PASS library menus, search filters, independent favorite actions, tag padding click and hover exit")
     }
 
-    @MainActor static func checkPointer(_ library: Library) async throws {
+    @MainActor static func checkPointer(_ library: Library, api: BiliService) async throws {
         if CommandLine.arguments.contains("--library") { try await libraryControls(library); return }
         if CommandLine.arguments.contains("--playback-menu") { try await PlaybackMenuCheck(library).run(); return }
-        if CommandLine.arguments.contains("--subtitle-menu") { try await PlaybackMenuCheck(library).subtitles(); return }
+        if CommandLine.arguments.contains("--subtitle-menu") {
+            try await PlaybackMenuCheck(library, media: api).subtitles()
+            return
+        }
+        if CommandLine.arguments.contains("--transport") { try await PlaybackMenuCheck(library).transport(library); return }
         let player = library.idlePlayer
         player.detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", likes: 0, comments: 1)
         let window = ReadingPanel(contentRect: NSRect(x:0, y:0, width:520, height:256),
@@ -229,12 +233,14 @@ private struct MenuFixture: View {
     let library: Library
     @ObservedObject var player: Playback
     var body: some View {
-        ZStack {
-            Color.black
-            if player.controlsVisible {
-                Transport(library: library, player: player, clock: player.clock, compact: true)
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
+                if player.controlsVisible {
+                    Transport(library: library, player: player, clock: player.clock, width: proxy.size.width)
+                }
             }
-        }.frame(width: 600, height: 355).pointerControls()
+        }.pointerControls().tint(.bili).environment(\.locale, Locale(identifier: "zh_CN"))
     }
 }
 
@@ -248,11 +254,9 @@ private struct MenuFixture: View {
     var timer: Timer?
     var trackedWhileIdle = false
     var trackedOnExit = false
-    var captureWasEnabled = false
-    var captureDisabledOnPause = false
 
-    init(_ library: Library) {
-        player = library.idlePlayer
+    init(_ library: Library, media: BiliService? = nil) {
+        player = media.map { Playback(media: $0) } ?? library.idlePlayer
         player.video = Video(id: "/fixture", title: "播放测试")
         player.window = window
         player.ready = true
@@ -261,6 +265,88 @@ private struct MenuFixture: View {
         let view = NSHostingView(rootView: MenuFixture(library: library, player: player))
         view.sizingOptions = []
         window.contentView = view
+    }
+
+    private func buttons() -> [String: NSRect] {
+        var items = [String: NSRect]()
+        func visit(_ item: Any) {
+            guard let view = item as? NSAccessibilityProtocol, let object = item as? NSObject else { return }
+            // Some SwiftUI accessibility elements return attributed text for AXHelp.
+            for key in [#selector(NSAccessibilityProtocol.accessibilityLabel), #selector(NSAccessibilityProtocol.accessibilityTitle),
+                        #selector(NSAccessibilityProtocol.accessibilityHelp)] where object.responds(to: key) {
+                guard let raw = object.perform(key)?.takeUnretainedValue(),
+                      let name = (raw as? NSAttributedString)?.string ?? raw as? String, !name.isEmpty else { continue }
+                items[name] = window.convertFromScreen(view.accessibilityFrame())
+            }
+            for child in view.accessibilityChildren() ?? [] { visit(child) }
+        }
+        visit(window.contentView!)
+        return items
+    }
+
+    private func snapshot(_ name: String) async throws {
+        guard let directory = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        task.arguments = ["-x", "-o", "-l\(window.windowNumber)", directory + "/" + name + ".png"]
+        try task.run()
+        while task.isRunning { try await Task.sleep(for: .milliseconds(15)) }
+        try ContractCheck.check(task.terminationStatus == 0, "无法截取播放控件")
+    }
+
+    func transport(_ library: Library) async throws {
+        let engine = VideoEngine()
+        player.pip = PictureInPicture(playback: player, engine: engine)
+        player.mediaHasVideo = true
+        player.video = Video(id: "BV0000000001", title: "播放控件")
+        player.source = Source(id: 116, label: "1080P 60", video: "1", audio: nil, codec: "", frameRate: "60",
+                               dubs: [Dubbing(id: "zh", name: "国语")], routes: ["1", "2"])
+        player.sources = [player.source!]
+        player.clock.time = 3605
+        player.clock.duration = 10240
+        player.clock.speed = 1.25
+        library.queue = [Video(id: "BV0000000002", title: "待播")]
+        window.makeKeyAndOrderFront(nil)
+        defer { player.pip?.close(); engine.close(); window.orderOut(nil) }
+        for width in [459, 600, 690, 830] {
+            player.pointerChanged(inside: true)
+            window.setContentSize(NSSize(width: width, height: 275))
+            try await Task.sleep(for: .milliseconds(200))
+            try await snapshot("transport-\(width)")
+            let items = buttons()
+            let mandatory = ["播放队列与分集", "弹幕操作", "字幕", "1080P 60", "播放速度", "更多选项"]
+            try ContractCheck.check(mandatory.allSatisfy { items[$0].map { window.contentView!.bounds.contains($0) } == true }
+                && (items["截图与动图"] != nil) == (width >= 690), "菜单缺失或超出播放区 \(width)")
+            if width == 459 || width == 830 {
+                let more = try await inspect("更多选项", snapshot: "more-\(width)")
+                try ContractCheck.check(more.contains("播放信息") && more.contains("进度与片段")
+                    && more.contains("画面与窗口") == (width == 459)
+                    && Set(["播放队列", "播放线路", "发送弹幕", "弹幕列表", "字幕", "保存当前帧…"]).isDisjoint(with: more),
+                    "新旧菜单重复或窄窗口没有折叠入口")
+                let bullet = try await inspect("弹幕操作")
+                try ContractCheck.check(bullet.contains("发送弹幕") && bullet.contains("弹幕列表"), "弹幕按钮菜单不完整")
+            }
+        }
+        let source = try await inspect("1080P 60")
+        try ContractCheck.check(source.contains("音轨与配音") && source.contains("播放线路"), "清晰度菜单缺少线路或配音")
+        let next = try await inspect("播放队列与分集")
+        try ContractCheck.check(next.contains("播放队列"), "下一个按钮旁没有播放队列")
+        for paused in [false, true] {
+            player.clock.paused = paused
+            try await Task.sleep(for: .milliseconds(120))
+            let capture = try await inspect("截图与动图")
+            try ContractCheck.check(capture.contains("保存当前帧…") && capture.contains("截取 3 秒动图…") == !paused,
+                                    "截图或暂停时动图录制状态错误")
+        }
+        player.part = nil
+        player.video = Video(id: "live:1", title: "直播间")
+        player.pointerChanged(inside: true)
+        window.setContentSize(NSSize(width: 740, height: 270))
+        try await Task.sleep(for: .milliseconds(200))
+        try await snapshot("live")
+        let live = try await inspect("弹幕操作")
+        try ContractCheck.check(live.contains("发送弹幕") && !buttons().keys.contains("字幕"), "直播操作混入点播选项")
+        print("PASS compact and expanded transport, queue, live, source, capture, paused GIF, bullets")
     }
 
     func run() async throws {
@@ -287,16 +373,11 @@ private struct MenuFixture: View {
             }
         }
         defer { center.removeObserver(begin); center.removeObserver(end); timer?.invalidate() }
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: CGPoint(x: 534, y: 35), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
-        }
+        try clickMenu("更多选项")
         let deadline = Date().addingTimeInterval(7)
         while !finished && Date() < deadline { try await Task.sleep(for: .milliseconds(80)) }
         try await Task.sleep(for: .milliseconds(180))
         try ContractCheck.check(started && finished && trackedWhileIdle && trackedOnExit, "播放过程中子菜单关闭或选择失效")
-        try ContractCheck.check(captureWasEnabled && captureDisabledOnPause, "暂停时动图录制命令未更新")
         try ContractCheck.check(player.shaderLevel == 1 && player.controlsVisible, "二级命令未执行或控件提前消失")
         print("PASS More > Anime4K > high efficiency executed after 3s idle, clock updates and pointer exit")
         try await Task.sleep(for: .milliseconds(3100))
@@ -314,15 +395,13 @@ private struct MenuFixture: View {
         elapsed += 1
         player.clock.time += 0.1
         switch elapsed {
-        case 1:
-            captureWasEnabled = menu.item(withTitle: "截取 3 秒动图…")?.isEnabled == true
-            player.clock.paused = true
-        case 3:
-            captureDisabledOnPause = menu.item(withTitle: "截取 3 秒动图…")?.isEnabled == false
-            player.clock.paused = false
-        case 5, 7: key(125, "\u{F701}") // Down twice, past the playback stats toggle
-        case 10: key(124, "\u{F703}") // Right into Anime4K
-        case 15: key(125, "\u{F701}")
+        case 1: player.clock.paused = true
+        case 3: player.clock.paused = false
+        case 5...11:
+            if menu.highlightedItem?.title != "Anime4K 超分辨率" { key(125, "\u{F701}") }
+        case 12: key(124, "\u{F703}")
+        case 15...22:
+            if menu.highlightedItem?.submenu?.highlightedItem?.title != "高效率" { key(125, "\u{F701}") }
         case 35:
             let selection = menu.highlightedItem?.submenu?.highlightedItem?.title
             trackedWhileIdle = player.controlsVisible && selection == "高效率"
@@ -339,58 +418,93 @@ private struct MenuFixture: View {
 }
 
 extension PlaybackMenuCheck {
-    // Local IDs exercise the player's selection and URL validation without
-    // fetching any subtitle file or sending a request to the service.
+    private func clickMenu(_ title: String) throws {
+        guard let frame = buttons()[title] else { throw ClientError("没有找到菜单 " + title) }
+        let at = NSPoint(x: frame.midX, y: frame.midY)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.postEvent(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
+        }
+    }
+
+    private static func snapshotMenu(_ filename: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] else { return }
+        // Liquid Glass draws the menu in a separate, larger backing window.
+        guard let popup = NSApp.windows.filter({ $0.isVisible && $0.level == .popUpMenu })
+            .max(by: { $0.frame.width < $1.frame.width }) else { throw ClientError("菜单窗口未出现") }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        task.arguments = ["-x", "-o", "-l\(popup.windowNumber)", directory + "/" + filename + ".png"]
+        try task.run()
+        task.waitUntilExit()
+        try ContractCheck.check(task.terminationStatus == 0, "无法截取菜单")
+    }
+
+    @discardableResult
+    private func inspect(_ name: String, select command: String? = nil, snapshot: String? = nil) async throws -> [String] {
+        player.pointerChanged(inside: true)
+        let center = NotificationCenter.default
+        let done = AsyncThrowingStream<[String], Error>.makeStream()
+        let observer = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+            guard let menu = note.object as? NSMenu, menu.supermenu == nil else { return }
+            let timer = Timer(timeInterval: 0.25, repeats: false) { _ in
+                let titles = menu.items.filter { !$0.isHidden && $0.isEnabled && !$0.title.isEmpty }.map(\.title)
+                if let snapshot {
+                    do { try MainActor.assumeIsolated { try Self.snapshotMenu(snapshot) } }
+                    catch {
+                        menu.cancelTracking()
+                        done.continuation.finish(throwing: error)
+                        return
+                    }
+                }
+                menu.cancelTracking()
+                if let command, let item = menu.item(withTitle: command), item.isEnabled {
+                    menu.performActionForItem(at: menu.index(of: item))
+                }
+                done.continuation.yield(titles)
+                done.continuation.finish()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        defer { center.removeObserver(observer) }
+        try clickMenu(name)
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            done.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        var iterator = done.stream.makeAsyncIterator()
+        guard let titles = try await iterator.next() else { throw ClientError("未点中菜单 " + name) }
+        print(name, titles)
+        if let command { try ContractCheck.check(titles.contains(command), "未启用菜单操作 " + command) }
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        return titles
+    }
+
+    // Load distinct cues through PageFixture so the check verifies the selected track's content.
     func subtitles() async throws {
+        let tracks = try await player.mediaAPI.subtitles("BV0000000001", cid: 8)
+        let expected = ["中文（人工）", "中文（AI 生成）", "中文（AI 翻译）", "简体中文", "繁体中文", "English · 轨道 1", "English · 轨道 2"]
+        try ContractCheck.check(tracks.map { $0.title(in: tracks) } == expected
+            && Subtitle.preferred([tracks[1], tracks[0]], mode: 2, muted: false)?.id == tracks[0].id, "字幕类型或人工优先顺序错误")
+        let archived = Subtitle(generated: true, id: "0", name: "中文（AI）")
+        try ContractCheck.check(archived.title(in: [archived]) == expected[1]
+            && tracks.first { $0.languageName != tracks[0].languageName }?.id == tracks[5].id,
+            "旧字幕重复标注 AI 或自动双字幕重复选择中文")
         player.video = Video(id: "BV0000000001", title: "字幕控件")
         player.source = Source(id: 120, label: "4K", video: "", audio: nil, codec: "", frameRate: "60")
         player.sources = [player.source!]
-        player.subtitles = [Subtitle(id: "test-zh", name: "中文"), Subtitle(id: "test-en", name: "English")]
+        player.subtitles = tracks
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
         try await Task.sleep(for: .milliseconds(330))
-        func select(_ command: String?, x: CGFloat, perform: Bool = true) async throws {
-            player.pointerChanged(inside: true)
-            let center = NotificationCenter.default
-            let done = AsyncStream<[String]>.makeStream()
-            let observer = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
-                guard let menu = note.object as? NSMenu else { return }
-                let timer = Timer(timeInterval: 0.12, repeats: false) { _ in
-                    let titles = menu.items.filter { !$0.isHidden && $0.isEnabled }.map(\.title)
-                    menu.cancelTracking()
-                    if perform, let command, let item = menu.item(withTitle: command), item.isEnabled {
-                        menu.performActionForItem(at: menu.index(of: item))
-                    }
-                    done.continuation.yield(titles)
-                    done.continuation.finish()
-                }
-                RunLoop.main.add(timer, forMode: .common)
-            }
-            defer { center.removeObserver(observer) }
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 35), modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
-            }
-            let timeout = Task {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                done.continuation.finish()
-            }
-            defer { timeout.cancel() }
-            var iterator = done.stream.makeAsyncIterator()
-            guard let titles = await iterator.next() else { throw ClientError("未点中菜单 \(x)") }
-            print("menu", x, titles)
-            try ContractCheck.check(command.map { titles.contains($0) } ??
-                (titles.contains("播放信息") && !titles.contains("字幕")), "播放器菜单位置或可用操作错误")
-            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-        }
-        let x: CGFloat = 413
-        try await select("English", x: x)
-        try ContractCheck.check(player.subtitleID == "test-en", "未切换到指定字幕")
-        try await select("关闭", x: x)
+        let menu = try await inspect("字幕", select: expected[1])
+        try ContractCheck.check(player.captions.first?.text == "ai" && Set(expected).isSubset(of: menu), "同名字幕重复或选择错误")
+        let active = try await inspect("字幕", select: expected[0], snapshot: "subtitles")
+        try ContractCheck.check(player.captions.first?.text == "cc" && active.contains("第二字幕"), "未切换为人工字幕")
+        try await inspect("字幕", select: "关闭")
         try ContractCheck.check(player.subtitleID.isEmpty && player.captions.isEmpty, "字幕未关闭")
-        try await select("4K", x: 447, perform: false)
-        try await select(nil, x: 534)
-        print("PASS direct subtitle selection and off, no duplicate in More")
+        print("PASS subtitle titles, type flag, same-name tracks, manual preference, switching and off")
     }
 }

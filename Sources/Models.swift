@@ -498,9 +498,64 @@ struct Cue: Codable {
 }
 
 struct Subtitle: Identifiable {
-    var generated: Bool = false
+    let generated: Bool
     let id: String
     let name: String
+    let translated: Bool
+
+    // Web playback and imported PiliPlus downloads share these fields.
+    static func parse(_ row: Object, id: String) -> Self {
+        let code = row.text("lan").lowercased().replacingOccurrences(of: "_", with: "-")
+        let ai = code.hasPrefix("ai-")
+        return Self(generated: row.int("type") == 1 || ai, id: id, name: row.text("lan_doc"),
+                    translated: row.int("ai_type") == 1, language: ai ? String(code.dropFirst(3)) : code)
+    }
+
+    init(generated: Bool = false, id: String, name: String, translated: Bool = false, language: String = "") {
+        self.id = id
+        self.translated = translated
+        // Older offline archives already included an AI suffix in the display name.
+        var name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !id.hasPrefix("local-"), let suffix = ["（AI）", "(AI)"].first(where: { name.hasSuffix($0) }) {
+            name = name.dropLast(suffix.count).trimmingCharacters(in: .whitespaces)
+            self.generated = true
+        } else {
+            self.generated = generated || translated
+        }
+        if name.isEmpty || name == "中文" {
+            switch language {
+            case "zh-hans", "zh-cn", "zh-sg": name = "简体中文"
+            case "zh-hant", "zh-tw", "zh-hk", "zh-mo": name = "繁体中文"
+            case "zh": name = "中文"
+            default: if name.isEmpty { name = language.isEmpty ? "字幕" : language }
+            }
+        }
+        self.name = name
+    }
+
+    // More precise menu labels must not auto-pair two Chinese tracks.
+    var languageName: String {
+        switch name {
+        case "简体中文", "繁体中文", "繁體中文": return "中文"
+        default: return name
+        }
+    }
+
+    private var source: String {
+        if id.hasPrefix("local-") { return "外挂" }
+        if translated { return "AI 翻译" }
+        return generated ? "AI 生成" : "人工"
+    }
+
+    // Use the complete list even in the second-track menu, where one item is hidden.
+    func title(in tracks: [Self]) -> String {
+        let matches = tracks.filter { $0.name == name }
+        let mixed = matches.contains { $0.source != source }
+        let title = mixed || generated || id.hasPrefix("local-") ? name + "（" + source + "）" : name
+        let peers = matches.filter { $0.source == source }
+        guard peers.count > 1, let index = peers.firstIndex(where: { $0.id == id }) else { return title }
+        return title + " · 轨道 \(index + 1)"
+    }
 }
 
 struct Dubbing: Identifiable {

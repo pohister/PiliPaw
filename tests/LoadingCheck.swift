@@ -89,6 +89,21 @@ private final class PageFixture: URLProtocol {
             response = #"{"code":0,"data":{"wbi_img":{"img_url":"https://test.invalid/12345678123456781234567812345678.png","sub_url":"https://test.invalid/12345678123456781234567812345678.png"}}}"#
         case "/x/web-interface/wbi/search/type":
             response = #"{"code":0,"data":{"result":[{"bvid":"BV1YRxn6jE6e","title":"搜索"}]}}"#
+        case "/x/player/wbi/v2":
+            response = """
+                {"code":0,"data":{"subtitle":{"subtitles":[
+                  {"lan":"zh","lan_doc":"中文","subtitle_url":"//test.invalid/cc"},
+                  {"lan":"zh","lan_doc":"中文","subtitle_url":"https://test.invalid/cc"},
+                  {"lan":"zh","lan_doc":"中文","type":1,"subtitle_url":"//test.invalid/ai"},
+                  {"lan":"ai-zh","lan_doc":"中文","ai_type":1,"subtitle_url":"//test.invalid/tr"},
+                  {"lan":"zh-Hans","lan_doc":"中文","subtitle_url":"//test.invalid/hans"},
+                  {"lan":"zh-Hant","lan_doc":"中文","subtitle_url":"//test.invalid/hant"},
+                  {"lan":"en","lan_doc":"English","subtitle_url":"//test.invalid/en1"},
+                  {"lan":"en","lan_doc":"English","subtitle_url":"//test.invalid/en2"}
+                ]}}}
+                """
+        case "/cc", "/ai":
+            response = #"{"body":[{"from":0,"to":1.5,"content":"\#(url.lastPathComponent)"}]}"#
         default:
             response = #"{"code":0,"data":{"no_more":true,"list":[{"bvid":"BV1YRxn6jE6e","title":"Fixture","cid":33,"aid":20}]}}"#
         }
@@ -117,7 +132,8 @@ enum LoadingCheck {
         }
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let library = Library(api: BiliService(session: session))
+        let api = BiliService(session: session)
+        let library = Library(api: api)
         library.account = Profile(name: "Fixture", avatar: "", mid: 42)
         let player = library.idlePlayer
         let other = Playback()
@@ -126,7 +142,7 @@ enum LoadingCheck {
             item.comments = [Comment(id: 5, author: "A", avatar: "", vip: false, text: "测试", likes: 3)]
         }
         if CommandLine.arguments.contains("--pointer") {
-            try await checkPointer(library)
+            try await checkPointer(library, api: api)
             return
         }
         library.presentation.open(Workspace(.playback(other.video, nil), player: other), library: library)

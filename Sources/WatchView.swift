@@ -156,7 +156,7 @@ struct WatchView: View {
                 if player.controlsVisible {
                     if player.mini { MiniTransport(player: player, clock: player.clock, library: library) }
                     else {
-                        Transport(library: library, player: player, clock: player.clock, compact: width < 635)
+                        Transport(library: library, player: player, clock: player.clock, width: width)
                             .transition(.opacity)
                     }
                 }
@@ -327,7 +327,9 @@ struct Transport: View {
     @ObservedObject var library: Library
     @ObservedObject var player: Playback
     @ObservedObject var clock: PlayClock
-    let compact: Bool
+    let width: CGFloat
+    private var compact: Bool { width < 690 }
+    private var narrow: Bool { width < 520 }
 
     var body: some View {
         VStack {
@@ -339,7 +341,7 @@ struct Transport: View {
                 if !player.video.live {
                     ScrubBar(player: player, clock: clock, progress: player.progress)
                 }
-                HStack(spacing: compact ? 7 : 13) {
+                HStack(spacing: narrow ? 5 : compact ? 7 : width < 740 ? 9 : 11) {
                     Button(action: player.toggle) {
                         Image(
                             systemName: clock.ended
@@ -347,8 +349,9 @@ struct Transport: View {
                         )
                         .frame(width: 18, height: 20)
                     }.help("播放或暂停（空格）")
+                    NextControl(library: library, player: player)
                     if player.video.live {
-                        Label("直播中", systemImage: "dot.radiowaves.left.and.right")
+                        Label("直播中", systemImage: "dot.radiowaves.left.and.right").fixedSize()
                         if let source = player.source {
                             Menu(source.label) {
                                 ForEach(source.liveQualities) { quality in
@@ -360,29 +363,27 @@ struct Transport: View {
                                 Button("将当前清晰度设为直播默认") { UserDefaults.standard.set(source.id, forKey: "liveQuality") }
                             }.fixedSize().help("直播清晰度")
                         }
-                        Button("直播互动", systemImage: "bubble.left.and.bubble.right") { library.show(.liveTools) }
-                            .fixedSize()
+                        Button {
+                            library.show(.liveTools)
+                        } label: {
+                            if width < 830 { Image(systemName: "bubble.left.and.bubble.right") }
+                            else { Label("直播互动", systemImage: "bubble.left.and.bubble.right") }
+                        }.fixedSize().help("直播互动").accessibilityLabel("直播互动")
                     } else {
                         ViewThatFits(in: .horizontal) {
                             Text("\(clockText(clock.seeking ?? clock.time)) / \(clockText(clock.duration))")
-                            Text(clockText(clock.seeking ?? clock.time))
+                            Text(clockText(clock.seeking ?? clock.time)).fixedSize()
                         }
                         .font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit().lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    if !player.local || player.hasOfflineText {
+                        BulletControl(library: library, player: player)
+                    }
                     if !player.video.live {
-                        if !player.local || player.hasOfflineText {
-                            Button {
-                                player.showBullets.toggle()
-                                player.reveal()
-                            } label: {
-                                Image(systemName: player.showBullets ? "text.bubble.fill" : "text.bubble")
-                                    .foregroundStyle(player.showBullets ? Color.bili : Color.white)
-                            }.help("弹幕")
-                        }
                         SubtitleControl(library: library, player: player)
                         if let current = player.source {
-                            StreamPicker(player: player, current: current)
+                            StreamPicker(library: library, player: player, current: current)
                         }
                         Menu(clock.speed.speedLabel) {
                             Picker("播放速度", selection: $player.rate) {
@@ -403,8 +404,8 @@ struct Transport: View {
                                 .accessibilityLabel("音量")
                         }
                     }
-                    PlaybackOptions(library: library, player: player, compact: compact,
-                                    playing: !clock.paused && !clock.ended)
+                    PlaybackTools(library: library, player: player, compact: compact,
+                                  playing: !clock.paused && !clock.ended)
                     if player.video.id.hasPrefix("au:") {
                         AudioSongActions(library: library, song: player.video)
                     } else if player.video.live {
@@ -420,9 +421,9 @@ struct Transport: View {
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                     }.help("切换全屏（F）")
-                }.buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
-                    .font(.system(size: 14, weight: .medium)).padding(.horizontal, 2)
-            }.padding(.horizontal, 16).padding(.vertical, 11)
+                }.buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.white)
+                    .font(.system(size: narrow ? 13 : 14, weight: .medium)).padding(.horizontal, 2)
+            }.padding(.horizontal, narrow ? 10 : 16).padding(.vertical, 11)
                 .glassEffect(.regular.tint(Color.black.opacity(0.3)), in: .rect(cornerRadius: 23))
                 .padding(14)
         }.foregroundStyle(.white).environment(\.colorScheme, .dark)
@@ -446,20 +447,7 @@ struct SubtitleControl: View {
     var body: some View {
         let selected = player.subtitles.first { $0.id == player.subtitleID }
         Menu {
-            Button {
-                player.selectSubtitle(nil)
-            } label: {
-                if selected == nil { Label("关闭", systemImage: "checkmark") }
-                else { Text("关闭") }
-            }
-            ForEach(player.subtitles) { track in
-                Button {
-                    player.selectSubtitle(track)
-                } label: {
-                    if track.id == player.subtitleID { Label(track.name, systemImage: "checkmark") }
-                    else { Text(track.name) }
-                }
-            }
+            SubtitlePicker(player: player, secondary: false)
             CaptionActions(library: library, player: player)
             if let error = player.subtitleError {
                 Text(error)
@@ -470,56 +458,8 @@ struct SubtitleControl: View {
             Text("字幕").foregroundStyle(selected == nil ? Color.white : Color.bili)
         }
         .buttonStyle(.automatic).fixedSize()
-        .accessibilityLabel("字幕").accessibilityValue(selected?.name ?? "关闭")
-        .help(selected.map { "字幕 · " + $0.name } ?? "字幕")
-    }
-}
-
-// AppKit rebuilds a tracked menu whenever the containing view updates.
-// Observe the player for menu changes without following every clock tick.
-private struct PlaybackOptions: View {
-    @ObservedObject var library: Library
-    @ObservedObject var player: Playback
-    let compact: Bool
-    let playing: Bool
-
-    var body: some View {
-        Menu {
-            if let pip = player.pip {
-                Button("画中画", systemImage: "pip", action: pip.toggle)
-            }
-            Button("迷你播放器", systemImage: "macwindow.on.rectangle", action: player.toggleMini).disabled(player.fullScreen)
-            Toggle("播放信息", isOn: $player.statsVisible)
-            TimingActions(player: player)
-            MediaMenu(library: library, player: player, playing: playing)
-            if !player.local || player.hasOfflineText {
-                Button(player.showBullets ? "关闭弹幕" : "开启弹幕") { player.showBullets.toggle() }
-                if !player.local {
-                    Button("发送弹幕") {
-                        library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
-                    }
-                }
-                Button("弹幕列表") { library.show(.bullets, player: player) }
-            }
-            if library.hasNext {
-                Button("播放下一个") { library.playNext(in: player) }
-                Button("播放队列") { library.show(.queue, player: player) }
-            }
-            if let next = player.nextPart { Button("下一集") { player.choose(next) } }
-            if !player.video.live && (!player.local || player.offline != nil) {
-                Button("记笔记") { library.show(.notes, player: player) }
-            }
-            if compact {
-                Menu("音量") {
-                    ForEach([0, 25, 50, 75, 100], id: \.self) { value in
-                        Button("\(value)%") { player.volume = Double(value) }
-                    }
-                }
-            }
-            Button("重新载入", action: player.reload)
-        } label: {
-            Image(systemName: "ellipsis.circle")
-        }.buttonStyle(.automatic).toggleStyle(.automatic).fixedSize().help("更多选项")
+        .accessibilityLabel("字幕").accessibilityValue(selected?.title(in: player.subtitles) ?? "关闭")
+        .help(selected.map { "字幕 · " + $0.title(in: player.subtitles) } ?? "字幕")
     }
 }
 
@@ -560,7 +500,7 @@ struct EpisodePanel: View {
                             Button("倒序播放") { library.playAll(detail.collection.reversed().map(\.video), collection: true) }
                             Spacer(minLength: 0)
                         } else {
-                            TextField("搜索集数或标题", text: $search.keyword).localSearchTarget().pointerHighlight()
+                            LocalSearchField("搜索集数或标题", text: $search.keyword).pointerHighlight()
                             Button(player.reversedEpisodes ? "倒序" : "正序",
                                    systemImage: player.reversedEpisodes ? "arrow.up" : "arrow.down") {
                                 player.reversedEpisodes.toggle()

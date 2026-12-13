@@ -178,7 +178,7 @@ struct CatalogComicView: View {
             }
             if let book = model.book {
                 HStack {
-                    TextField("搜索章节", text: $model.term).localSearchTarget().pointerHighlight()
+                    LocalSearchField("搜索章节", text: $model.term).pointerHighlight()
                     Toggle("仅看已解锁", isOn: $model.unlockedOnly)
                     Toggle("倒序显示", isOn: $model.reverse).toggleStyle(.button).pointerHighlight()
                 }

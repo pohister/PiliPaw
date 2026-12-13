@@ -233,7 +233,7 @@ struct LiveTools: View {
             switch model.page {
             case .chat, .highlights:
                 if let error = player.bulletError { Text(error).foregroundStyle(.secondary) }
-                TextField("搜索昵称或消息", text: $model.search).localSearchTarget().pointerHighlight()
+                LocalSearchField("搜索昵称或消息", text: $model.search).pointerHighlight()
                 LiveChatList(player: player, keyword: model.search, onlyHighlights: model.page == .highlights)
                 if model.page == .chat { composer }
             case .emotes: emotes

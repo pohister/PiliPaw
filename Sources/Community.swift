@@ -479,13 +479,17 @@ private struct AccountCommunityView: View {
             } else if kind == .sessions {
                 Button("通讯录", systemImage: "person.2") { model.contacts = true }.labelStyle(.iconOnly).help("通讯录")
             } else {
-                TextField("筛选已加载内容", text: $model.keyword).localSearchTarget().pointerHighlight().frame(width: 120)
+                LocalSearchField("筛选已加载内容", text: $model.keyword).pointerHighlight().frame(width: 120)
             }
             Button("刷新", systemImage: "arrow.clockwise") { reload() }.labelStyle(.iconOnly).disabled(model.busy)
             if !kind.social {
                 Button("消息设置", systemImage: "gearshape") { model.settings = true }.labelStyle(.iconOnly).help("消息设置")
             }
         }
+    }
+    private func clearFollowSearch() {
+        model.keyword = ""
+        if !model.term.isEmpty { model.term = ""; reload() }
     }
     var followHeading: some View {
         HStack {
@@ -497,16 +501,12 @@ private struct AccountCommunityView: View {
                 Text("最近关注").tag(false)
                 Text("最常访问").tag(true)
             }.pointerHighlight().frame(maxWidth: 156).onChange(of: model.frequent) { _, _ in reload() }.disabled(!model.term.isEmpty)
-            TextField("搜索全部关注", text: $model.keyword).localSearchTarget().pointerHighlight().onSubmit {
+            LocalSearchField("搜索全部关注", text: $model.keyword, onExit: clearFollowSearch).pointerHighlight().onSubmit {
                 model.term = model.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
                 reload()
             }
             if !model.term.isEmpty {
-                Button("清除", systemImage: "xmark.circle") {
-                    model.term = ""
-                    model.keyword = ""
-                    reload()
-                }.labelStyle(.iconOnly)
+                Button("清除", systemImage: "xmark.circle", action: clearFollowSearch).labelStyle(.iconOnly)
             }
             Button("管理分组") {
                 model.member = nil
@@ -624,7 +624,7 @@ private struct AccountCommunityView: View {
                         model.page = 0
                         reload()
                     }
-                    TextField("筛选会话", text: $model.keyword).localSearchTarget().pointerHighlight().frame(width: 142)
+                    LocalSearchField("筛选会话", text: $model.keyword).pointerHighlight().frame(width: 142)
                     if model.scope == .dustbin { DustbinControls(model: model, user: user) }
                 }
             }
@@ -967,16 +967,17 @@ struct AuthorView: View {
         }.fixedSize()
     }
 
+    private func clearVideoSearch() {
+        model.keyword = ""
+        if !model.term.isEmpty { reloadVideos() }
+    }
     private var search: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索投稿", text: $model.keyword).localSearchTarget().textFieldStyle(.plain)
+            LocalSearchField("搜索投稿", text: $model.keyword, onExit: clearVideoSearch).textFieldStyle(.plain)
                 .onSubmit { reloadVideos() }
             if !model.keyword.isEmpty || !model.term.isEmpty {
-                Button {
-                    model.keyword = ""
-                    if !model.term.isEmpty { reloadVideos() }
-                } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                Button(action: clearVideoSearch) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                 .buttonStyle(.plain).help("清空搜索")
             }
         }

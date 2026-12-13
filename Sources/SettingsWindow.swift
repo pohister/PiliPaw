@@ -68,8 +68,17 @@ struct Preferences: View {
 
     private func searchBar(_ selected: SettingsPage?) -> some View {
         HStack(spacing: 6) {
-            Button { finding = true } label: { Image(systemName: "magnifyingglass") }
-                .buttonStyle(.plain).keyboardShortcut("f", modifiers: .command).help("搜索设置 ⌘F")
+            Button {
+                let event = NSApp.currentEvent
+                if event?.type == .keyDown && event?.isARepeat == true { return }
+                if finding && event?.type != .leftMouseUp && event?.type != .leftMouseDown {
+                    search.keyword = ""
+                    finding = false
+                } else {
+                    finding = true
+                }
+            } label: { Image(systemName: "magnifyingglass") }
+                .buttonStyle(.plain).keyboardShortcut("f", modifiers: .command).help("搜索或退出搜索 ⌘F")
             TextField("搜索设置", text: $search.keyword).textFieldStyle(.plain).focused($finding)
                 .onSubmit { if let selected { library.settingsPage = selected; finding = false } }
             if !search.keyword.isEmpty {

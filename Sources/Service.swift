@@ -532,10 +532,11 @@ actor BiliService {
         let chapters = data.items("view_points").map {
             Cue(start: Double($0.int("from")), end: Double($0.int("to")), text: $0.text("content"))
         }
+        var seen = Set<String>()
         let tracks: [Subtitle] = data.object("subtitle").items("subtitles").compactMap {
             let url = https($0.text("subtitle_url"))
-            return url.hasPrefix("https://")
-                ? Subtitle(generated: $0.text("lan").hasPrefix("ai"), id: url, name: $0.text("lan_doc")) : nil
+            guard url.hasPrefix("https://"), seen.insert(url).inserted else { return nil }
+            return Subtitle.parse($0, id: url)
         }
         return (tracks, chapters, data.object("interaction").int("graph_version"))
     }

@@ -38,6 +38,26 @@ struct TimingActions: View {
     }
 }
 
+struct SubtitlePicker: View {
+    @ObservedObject var player: Playback
+    let secondary: Bool
+
+    var body: some View {
+        let selection = Binding(
+            get: { secondary ? player.secondaryID : player.subtitleID },
+            set: { id in player.selectSubtitle(player.subtitles.first { $0.id == id }, secondary: secondary) }
+        )
+        Picker(secondary ? "第二字幕" : "字幕", selection: selection) {
+            Text(secondary ? "关闭第二字幕" : "关闭").tag("")
+            ForEach(player.subtitles) { track in
+                if !secondary || track.id != player.subtitleID {
+                    Text(track.title(in: player.subtitles)).tag(track.id)
+                }
+            }
+        }.pickerStyle(.inline).labelsHidden()
+    }
+}
+
 struct CaptionActions: View {
     @ObservedObject var library: Library
     @ObservedObject var player: Playback
@@ -46,19 +66,14 @@ struct CaptionActions: View {
         Button("导入字幕…") { load(secondary: false) }
         if !player.subtitleID.isEmpty {
             Menu("第二字幕") {
-                Button("关闭第二字幕") { player.selectSubtitle(nil, secondary: true) }
-                ForEach(player.subtitles.filter { $0.id != player.subtitleID }) { track in
-                    Button(track.name, systemImage: player.secondaryID == track.id ? "checkmark" : "captions.bubble") {
-                        player.selectSubtitle(track, secondary: true)
-                    }
-                }
+                SubtitlePicker(player: player, secondary: true)
                 Button("导入为第二字幕…") { load(secondary: true) }
             }
         }
         if !player.subtitles.isEmpty {
             Menu("导出字幕") {
                 ForEach(player.subtitles) { track in
-                    Menu(track.name) {
+                    Menu(track.title(in: player.subtitles)) {
                         ForEach(CaptionFile.Format.allCases, id: \.rawValue) { format in
                             Button(format == .vtt ? "WebVTT" : format.rawValue.uppercased()) { save(track, format: format) }
                         }
@@ -80,8 +95,9 @@ struct CaptionActions: View {
     }
     private func save(_ track: Subtitle, format: CaptionFile.Format) {
         let dialog = NSSavePanel()
-        let name = (player.video.title + " · " + track.name).replacingOccurrences(of: "/", with: "-")
-        dialog.nameFieldStringValue = String(name.prefix(70)) + "." + format.rawValue
+        let label = track.title(in: player.subtitles).suffix(36)
+        let name = player.video.title.prefix(67 - label.count) + " · " + label
+        dialog.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-") + "." + format.rawValue
         guard dialog.runModal() == .OK, let url = dialog.url else { return }
         Task {
             do {
@@ -123,12 +139,12 @@ struct TranscriptPanel: View {
                 }.labelsHidden().pickerStyle(.segmented)
                 Menu {
                     ForEach(player.subtitles) { track in
-                        Button(track.name) { player.selectSubtitle(track); state.mode = 1 }
+                        Button(track.title(in: player.subtitles)) { player.selectSubtitle(track); state.mode = 1 }
                     }
                     CaptionActions(library: library, player: player)
                 } label: { Image(systemName: "ellipsis.circle") }.fixedSize().help("字幕选项")
             }
-            TextField("查找台词或章节", text: $state.keyword).localSearchTarget().textFieldStyle(.roundedBorder)
+            LocalSearchField("查找台词或章节", text: $state.keyword).textFieldStyle(.roundedBorder)
             if state.mode == 4, player.outline == nil {
                 Button("读取站点 AI 总结") { player.fetchOutline() }.disabled(player.readingOutline || player.part == nil)
                 if player.readingOutline { ProgressView().controlSize(.small) }

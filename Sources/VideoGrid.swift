@@ -380,11 +380,22 @@ final class VideoScrollView: NSScrollView {
             card.isBordered = false
             card.cell?.wraps = true
             card.alignment = .center
-            card.font = .systemFont(ofSize: 14, weight: .medium)
-            card.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 22, weight: .medium))
-            card.imagePosition = .imageAbove
-            card.contentTintColor = .secondaryLabelColor
+            // A single multiline title centers the symbol and both lines as one
+            // block. NSButton's imageAbove pins the image to the top of a tall cell.
+            let icon = NSTextAttachment()
+            icon.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 22, weight: .medium)
+                    .applying(.init(paletteColors: [.secondaryLabelColor])))
+            let title = NSMutableAttributedString(attachment: icon)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.paragraphSpacing = 7
+            title.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: 1))
+            title.append(NSAttributedString(string: "\n" + card.title,
+                attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium),
+                             .foregroundColor: NSColor.secondaryLabelColor]))
+            card.setAccessibilityLabel("上次看到这里，点击刷新")
+            card.attributedTitle = title
             card.wantsLayer = true
             card.layer?.backgroundColor = CGColor(gray: 0.5, alpha: 0.11)
             card.layer?.cornerRadius = 12

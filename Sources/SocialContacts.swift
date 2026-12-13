@@ -176,6 +176,10 @@ struct SocialContactPicker: View {
     var pick: ((CommunityRow) -> Void)? = nil
     @StateObject private var state = SocialContactStore()
     var owner: Int { browseOwner ?? library.account?.mid ?? 0 }
+    private func resetSearch() {
+        state.text = ""
+        if !state.term.isEmpty { state.restart() }
+    }
     func choose(_ row: CommunityRow) {
         if let pick {
             pick(row)
@@ -229,13 +233,11 @@ struct SocialContactPicker: View {
                 }.pointerHighlight().labelsHidden().pickerStyle(.segmented).fixedSize().onChange(of: state.kind) { _, _ in
                     state.restart()
                 }
-                TextField("按昵称或 UID 搜索", text: $state.text).localSearchTarget().pointerHighlight().onSubmit { state.restart() }
+                LocalSearchField("按昵称或 UID 搜索", text: $state.text, onExit: resetSearch)
+                    .pointerHighlight().onSubmit { state.restart() }
                 Button("搜索") { state.restart() }
                 if !state.term.isEmpty {
-                    Button("重置") {
-                        state.text = ""
-                        state.restart()
-                    }
+                    Button("重置", action: resetSearch)
                 }
             }
             if state.busy && (state.results.isEmpty || state.scanning) {

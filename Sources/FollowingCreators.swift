@@ -108,7 +108,7 @@ struct FollowingCreators: View {
                     if let id = model.selectedCreator?.mid { reader.scrollTo(id, anchor: .center) }
                 }
             }
-            TextField("搜索关注", text: $people.term).localSearchTarget()
+            LocalSearchField("搜索关注", text: $people.term)
                 .textFieldStyle(.roundedBorder).frame(width: 118)
                 .help("输入名称或 UID 筛选，回车搜索全部关注")
                 .onSubmit {

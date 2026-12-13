@@ -5,8 +5,9 @@ import SwiftUI
 // Keeping this out of Library.objectWillChange lets a feed keep its scroll
 // position when an arbitrary number of detail windows open or close.
 @MainActor final class WorkspacePresentation: ObservableObject {
-    let focusSearch = PassthroughSubject<Void, Never>()
+    let focusSearch = PassthroughSubject<Bool, Never>()
     let commandHeld = PassthroughSubject<Bool, Never>()
+    let shortcutGuide = ShortcutGuide()
     @Published private(set) var keyPlayer: Playback?
     private(set) weak var recentPlayer: Playback?
     var players: [Playback] {
@@ -99,13 +100,14 @@ struct WorkspacePresenter: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
         anchor.library = library
-        anchor.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak anchor] event in
+        anchor.monitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown
+        ]) { [weak anchor] event in
             guard let window = anchor?.window, (event.window ?? NSApp.keyWindow) === window,
                   window.attachedSheet == nil, let library = anchor?.library else { return event }
-            if event.type == .flagsChanged {
-                library.presentation.commandHeld.send(event.modifierFlags.contains(.command))
-                return event
-            }
+            if library.presentation.shortcutGuide.handle(event) { return nil }
+            if event.type == .flagsChanged { library.presentation.commandHeld.send(event.modifierFlags.contains(.command)) }
+            guard event.type == .keyDown else { return event }
             if window.browse(event, library: library) { return nil }
             guard event.isBackKey else { return event }
             if event.isARepeat { return nil }
@@ -126,7 +128,7 @@ struct WorkspacePresenter: NSViewRepresentable {
     }
 }
 
-private extension NSEvent {
+extension NSEvent {
     var isBackKey: Bool {
         type == .keyDown && keyCode == 53 && modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
     }
@@ -187,7 +189,7 @@ struct PanelControls: PreferenceKey {
 final class ReadingPanel: NSWindow, NSWindowDelegate {
     private(set) static var openWindows = [ReadingPanel]()
     weak var library: Library?
-    let commandHeld = PassthroughSubject<Bool, Never>()
+    let shortcutGuide = ShortcutGuide()
     private(set) var kind = ""
     var isGallery: Bool { kind == "gallery" }
     private var edgeReturn = EdgeReturn()
@@ -234,18 +236,18 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         if previous == nil { remember() } else { observedFrame = frame }
         delegate = self
         Self.openWindows.append(self)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged, .scrollWheel]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .keyDown, .keyUp, .flagsChanged, .scrollWheel, .leftMouseDown, .rightMouseDown, .otherMouseDown
+        ]) { [weak self] event in
             guard let self, (event.window ?? NSApp.keyWindow) === self, self.attachedSheet == nil else { return event }
-            if event.type == .flagsChanged {
-                self.commandHeld.send(event.modifierFlags.contains(.command))
-                return event
-            }
+            if self.shortcutGuide.handle(event) { return nil }
             if event.type == .scrollWheel {
                 if self.playbackHost == nil, !self.isGallery, self.edgeReturn.finished(event) {
                     DispatchQueue.main.async { [weak self] in self?.requestBack() }
                 }
                 return event
             }
+            guard event.type == .keyDown || event.type == .keyUp else { return event }
             if self.browse(event, library: self.library) { return nil }
             if event.isBackKey {
                 if !event.isARepeat { self.goBack(event) }
@@ -359,7 +361,7 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         playbackHost?.focus(player)
     }
     func windowDidResignKey(_ notification: Notification) {
-        commandHeld.send(false)
+        shortcutGuide.reset()
         if playbackHost != nil { player?.cancelPlaybackInput() }
         if let host = playbackHost, host.keyPlayer === player { host.focus(nil) }
     }
@@ -427,7 +429,7 @@ private struct PanelPage<Page: View>: View {
             .environment(\.requestPanelClose, { [weak panel] in panel?.performClose(nil) })
             .overlay {
                 if let panel {
-                    ShortcutHints(signal: panel.commandHeld, kind: panel.kind, library: panel.library, panel: panel)
+                    ShortcutHints(guide: panel.shortcutGuide, kind: panel.kind, library: panel.library, panel: panel)
                 }
             }
             .backgroundPreferenceValue(PanelControls.self) { controls in

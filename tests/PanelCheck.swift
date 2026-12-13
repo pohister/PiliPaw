@@ -74,7 +74,8 @@ private struct BindingFixture: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "r" ? 15 : 13)!)
+            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+            keyCode: key == "f" ? 3 : key == "r" ? 15 : 13)!)
     }
 
     static func close(_ panel: ReadingPanel) async throws {
@@ -102,6 +103,20 @@ private struct BindingFixture: View {
         state.shown = true
         try await wait("未挂载关闭保护") { ReadingPanel.openWindows.last?.blockedClose != nil }
         let parent = ReadingPanel.openWindows.last!
+        func tapCommand(_ target: NSWindow) {
+            for flags: NSEvent.ModifierFlags in [.command, []] {
+                NSApp.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!)
+            }
+        }
+        tapCommand(main)
+        tapCommand(parent)
+        try check(!parent.shortcutGuide.visible, "跨窗口组合了两次 ⌘")
+        tapCommand(parent)
+        try check(parent.shortcutGuide.visible && !library.presentation.shortcutGuide.visible, "子窗口无法独立唤起指引")
+        escape(parent)
+        try check(parent.isVisible && !parent.shortcutGuide.visible && state.attempts == 0, "Esc 关闭了指引下方的窗口")
         escape(parent)
         try check(parent.isVisible && state.attempts == 1, "Esc 绕过关闭保护")
         let config = URLSessionConfiguration.ephemeral
@@ -115,6 +130,17 @@ private struct BindingFixture: View {
         feed.present(DynamicView(library: library, mid: nil, following: posts), title: "动态", kind: "esc.feed",
                      size: CGSize(width: 820, height: 550), in: main)
         try await Task.sleep(for: .milliseconds(180))
+        feed.makeFirstResponder(nil)
+        try await wait("子窗口搜索框没有就绪") { feed.inputView(SearchAnchor.Target.self)?.focused == false }
+        command(feed, "f")
+        try await wait("⌘F 未聚焦子窗口的动态筛选") { feed.editingText }
+        guard let editor = feed.firstResponder as? NSTextView else { throw ClientError("动态筛选未进入编辑状态") }
+        editor.insertText("测试", replacementRange: editor.selectedRange())
+        try await wait("动态筛选未接收中文") { posts.keyword == "测试" }
+        command(feed, "f")
+        try await wait("再次 ⌘F 没有清除并退出子窗口搜索") { posts.keyword.isEmpty && !feed.editingText }
+        try check(feed.isVisible && posts.topic?.id == "123" && library.query.isEmpty, "退出筛选改变了当前话题或主窗口")
+        print("PASS child window local search exit, parent and topic preserved")
         feed.orderOut(nil)
         let nested = ReadingPanel()
         let catalog = CatalogModel()
@@ -369,7 +395,11 @@ private struct BindingFixture: View {
             return
         }
         if let index = CommandLine.arguments.firstIndex(of: "--memory") {
-            try await memory(library, path: CommandLine.arguments[index + 1])
+            let rounds = CommandLine.arguments.contains("--repeat-memory") ? 3 : 1
+            for round in 1...rounds {
+                if rounds > 1 { print("Memory cycle", round) }
+                try await memory(library, path: CommandLine.arguments[index + 1])
+            }
             return
         }
         if CommandLine.arguments.contains("--escape") {
@@ -676,12 +706,23 @@ extension PanelCheck {
         let sessions = NSHashTable<Playback>.weakObjects()
         let engines = NSHashTable<VideoEngine>.weakObjects()
         let panels = NSHashTable<NSWindow>.weakObjects()
+        let profile = CommandLine.arguments.contains("--heap")
+        if profile {
+            print("Memory probe PID", getpid())
+            let environment = ProcessInfo.processInfo.environment
+            print("MallocLargeCache", environment["MallocLargeCache"] ?? "system default")
+        }
         func sample(_ name: String) throws {
             let info = try usage()
             func mib(_ bytes: UInt64) -> String { String(format: "%.1f", Double(bytes) / 1048576) }
             print(name, "MiB footprint", mib(info.ri_phys_footprint), "rss", mib(info.ri_resident_size),
                   "peak", mib(info.ri_lifetime_max_phys_footprint), "sessions", sessions.allObjects.count,
                   "engines", engines.allObjects.count, "windows", panels.allObjects.count)
+            if profile {
+                var heap = malloc_statistics_t()
+                malloc_zone_statistics(nil, &heap)
+                print("heap MiB in use", mib(UInt64(heap.size_in_use)), "reserved", mib(UInt64(heap.size_allocated)))
+            }
             fflush(stdout)
         }
         let linger = CommandLine.arguments.contains("--linger")
@@ -799,6 +840,10 @@ extension PanelCheck {
         try check(manager.players.isEmpty && ReadingPanel.openWindows.isEmpty && engines.allObjects.isEmpty
                   && sessions.allObjects.isEmpty && panels.allObjects.isEmpty,
                   "关闭后播放资源未释放")
+        if profile {
+            try await Task.sleep(for: .seconds(7))
+            try sample("closed-10s")
+        }
     }
 
     static func playback(_ library: Library, main: NSWindow, paths: [String]) async throws {
@@ -1038,6 +1083,15 @@ extension PanelCheck {
         player.comments = [decorated, thread]
         try await Task.sleep(for: .milliseconds(240))
         try capture("decorated")
+        var overflow = decorated
+        overflow.preview[1] = Comment.parse([
+            "rpid": 16, "root": 14, "mid": 116,
+            "member": ["uname": "用来确认截断后仍然保留标识和冒号的超长昵称"],
+            "content": ["message": "短回复"]
+        ], uploader: 116)
+        player.comments = [overflow, thread]
+        try await Task.sleep(for: .milliseconds(160))
+        try capture("long-nickname")
         print("PASS decorated comment mounted, preview count", decorated.preview.count)
         thread.previewPage = 1
         player.comments = [thread]

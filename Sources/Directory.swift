@@ -208,6 +208,13 @@ private struct SearchHit {
     @Published var more = false
     private(set) var keyword = ""
     private var received = Set<String>()
+    func exitSearch() {
+        term = ""
+        keyword = ""
+        rows = []
+        more = false
+        error = nil
+    }
     func run(_ library: Library, next: Bool = false, refresh: Bool = false) {
         guard !busy, !next || more else { return }
         if !next && !refresh {
@@ -258,7 +265,8 @@ struct SearchHub: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                TextField("输入关键词", text: $state.term).localSearchTarget().pointerHighlight().onSubmit { state.run(library) }
+                LocalSearchField("输入关键词", text: $state.term, onExit: state.exitSearch)
+                    .pointerHighlight().onSubmit { state.run(library) }
                 if state.busy { ProgressView().controlSize(.small) }
                 Button("搜索") { state.run(library) }.hoverButtons(.borderedProminent)
             }.disabled(state.busy)

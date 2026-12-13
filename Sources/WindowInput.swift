@@ -2,10 +2,10 @@ import AppKit
 import WebKit
 
 extension NSWindow {
-    func inputView<T: NSView>(_ type: T.Type) -> T? {
+    func inputView<T: NSView>(_ type: T.Type, where matches: (T) -> Bool = { _ in true }) -> T? {
         func find(_ view: NSView) -> T? {
             guard !view.isHidden else { return nil }
-            if let target = view as? T, !target.visibleRect.isEmpty { return target }
+            if let target = view as? T, !target.visibleRect.isEmpty, matches(target) { return target }
             for child in view.subviews {
                 if let result = find(child) { return result }
             }
@@ -57,9 +57,22 @@ extension NSWindow {
             return SocialInput.handle(key.nativeEvent(event), in: self)
         }
         if key == .find || key == .global {
-            if key == .find, let search = inputView(SearchAnchor.Target.self) {
-                search.focus?()
-                return true
+            if event.isARepeat { return true }
+            if let text = firstResponder as? NSTextView, text.hasMarkedText() { return false }
+            if key == .find {
+                let toolbarSearch = toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first
+                if let library, library.presentation.main === self,
+                   toolbarSearch?.searchField.currentEditor() != nil || !library.query.isEmpty {
+                    toolbarSearch?.endSearchInteraction()
+                    if library.query.isEmpty { library.search = "" }
+                    else { library.select(library.section) }
+                    return true
+                }
+                // Multiple filters can be visible together in the following feed.
+                if let search = inputView(SearchAnchor.Target.self, where: { $0.focused }) ?? inputView(SearchAnchor.Target.self) {
+                    search.toggle?()
+                    return true
+                }
             }
             guard let library, let main = library.presentation.main else { return false }
             library.presentation.focusMain()
@@ -67,7 +80,7 @@ extension NSWindow {
                 search.beginSearchInteraction()
                 main.makeFirstResponder(search.searchField)
             } else {
-                library.presentation.focusSearch.send()
+                library.presentation.focusSearch.send(key == .find)
             }
             return true
         }

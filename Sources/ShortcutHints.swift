@@ -1,16 +1,59 @@
 import SwiftUI
-import Combine
 
-// Keep a held modifier local to the window, outside the scrolling model.
+// Each window tracks two complete, unmodified taps. A shortcut like ⌘F
+// cancels a tap before the Command key goes up.
+@MainActor final class ShortcutGuide: ObservableObject {
+    @Published private(set) var visible = false
+    private var down: TimeInterval?
+    private var firstTap: TimeInterval?
+
+    func reset() {
+        down = nil
+        firstTap = nil
+        if visible { visible = false }
+    }
+
+    func handle(_ event: NSEvent) -> Bool {
+        if event.type == .keyUp { return false }
+        guard event.type == .flagsChanged else {
+            guard down != nil || firstTap != nil || visible else { return false }
+            let dismissOnly = visible && event.isBackKey
+            reset()
+            return dismissOnly
+        }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control, .function])
+        let time = event.timestamp
+        if event.keyCode == 54 || event.keyCode == 55 {
+            if flags == .command, down == nil {
+                down = time
+                return false
+            }
+            if flags.isEmpty, let start = down, time - start < 0.3 {
+                down = nil
+                if let last = firstTap, start - last <= NSEvent.doubleClickInterval {
+                    firstTap = nil
+                    if UserDefaults.standard.object(forKey: "showCommandHints") as? Bool != false {
+                        visible.toggle()
+                    }
+                } else {
+                    firstTap = time
+                }
+                return false
+            }
+        }
+        down = nil
+        firstTap = nil
+        return false
+    }
+}
+
 struct ShortcutHints: View {
-    let signal: PassthroughSubject<Bool, Never>
+    @ObservedObject var guide: ShortcutGuide
     let kind: String
     weak var library: Library?
     weak var panel: ReadingPanel?
     @AppStorage("showCommandHints") private var enabled = true
     @Environment(\.appearsActive) private var active
-    private var pressed = State(initialValue: false)
-    private var showing = State(initialValue: false)
 
     private typealias Hint = (String, String)
     private func binding(_ key: BrowseKey, _ title: String? = nil) -> Hint {
@@ -73,7 +116,7 @@ struct ShortcutHints: View {
     var body: some View {
         Color.clear
             .overlay {
-                if enabled && showing.wrappedValue {
+                if enabled && guide.visible {
                     let rows = hints
                     GeometryReader { proxy in
                         let count = min(3, max(1, Int((proxy.size.width + 8) / 182)))
@@ -102,15 +145,7 @@ struct ShortcutHints: View {
                 }
             }
             .allowsHitTesting(false).accessibilityHidden(true)
-            .onReceive(signal) { pressed.wrappedValue = $0 }
-            .onChange(of: active) { _, active in if !active { pressed.wrappedValue = false } }
-            .task(id: pressed.wrappedValue) {
-                showing.wrappedValue = false
-                guard enabled, pressed.wrappedValue else { return }
-                do {
-                    try await Task.sleep(for: .milliseconds(300))
-                    showing.wrappedValue = true
-                } catch is CancellationError {} catch { assertionFailure(error.localizedDescription) }
-            }
+            .onChange(of: active) { _, active in if !active { guide.reset() } }
+            .onChange(of: enabled) { _, _ in guide.reset() }
     }
 }

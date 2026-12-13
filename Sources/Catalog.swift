@@ -278,14 +278,11 @@ struct CatalogView: View {
         } else {
             VStack {
                 HStack {
-                    TextField(kind.prompt, text: $model.entry).localSearchTarget().pointerHighlight().onSubmit(submit)
+                    LocalSearchField(kind.prompt, text: $model.entry, onExit: reset).pointerHighlight().onSubmit(submit)
                     Button(kind == .articles || kind == .matches ? "搜索" : "打开", action: submit).hoverButtons(
                         .borderedProminent)
                     if !model.entry.isEmpty {
-                        Button("重置") {
-                            model.entry = ""
-                            submit()
-                        }
+                        Button("重置", action: reset)
                     }
                 }
                 CatalogBody(library: library, model: model)
@@ -294,6 +291,11 @@ struct CatalogView: View {
                 model.navigate(.browse(kind, initial))
             }
         }
+    }
+    private func reset() {
+        guard !model.entry.isEmpty else { return }
+        model.entry = ""
+        submit()
     }
     func submit() {
         let term = model.entry.trimmingCharacters(in: .whitespacesAndNewlines)

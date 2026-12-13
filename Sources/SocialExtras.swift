@@ -174,7 +174,7 @@ struct SocialPeopleList: View {
     var body: some View {
         VStack {
             HStack {
-                TextField("筛选已加载用户", text: $state.term).localSearchTarget().pointerHighlight()
+                LocalSearchField("筛选已加载用户", text: $state.term).pointerHighlight()
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await state.load(card, reset: true) } }
                     .labelStyle(.iconOnly).disabled(state.busy)
             }

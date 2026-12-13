@@ -120,7 +120,7 @@ struct NotesView: View {
                     }
                 }
                 HStack {
-                    TextField("搜索笔记", text: $state.keyword).localSearchTarget().pointerHighlight()
+                    LocalSearchField("搜索笔记", text: $state.keyword).pointerHighlight()
                     Menu("导出") {
                         Button("Markdown 与截图…") { export(filtered(notes)) }
                         Button("全部笔记 JSON…") { _ = exportRaw() }

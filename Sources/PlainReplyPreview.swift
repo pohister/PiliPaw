@@ -6,9 +6,8 @@ import SwiftUI
     private static let font = NSFont.systemFont(ofSize: 12)
     private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let badgeSpace = UploaderBadge.size.width + 4
-    private static func nickname(_ reply: Comment) -> String {
-        reply.byline.uploader ? reply.author : reply.author + "："
-    }
+    private static let colon: NSString = "："
+    private static let colonWidth = ceil(colon.size(withAttributes: [.font: nameFont]).width)
     private static let accent = NSColor(Color.bili)
     private static let line = ceil(font.ascender - font.descender)
     private static let nameBaseline = NSLayoutManager().defaultBaselineOffset(for: nameFont)
@@ -49,13 +48,14 @@ import SwiftUI
         for (i, reply) in highlights.enumerated() {
             if i == rows.count {
                 let name = Item(), body = Item()
+                name.isName = true
                 addSubview(body)
                 addSubview(name)
                 rows.append((name, body))
             }
             let row = rows[i]
             row.name.isEnabled = reply.authorID > 0
-            row.name.bind(Self.nickname(reply), font: Self.nameFont, color: reply.vip ? .systemRed : .linkColor,
+            row.name.bind(reply.author, font: Self.nameFont, color: reply.vip ? .systemRed : .linkColor,
                           uploader: reply.byline.uploader) {
                 library.show(.author(reply.authorID))
             }
@@ -74,8 +74,9 @@ import SwiftUI
         let usable = max(1, width - 18)
         var metrics = Metrics()
         for reply in highlights {
-            let name = NSAttributedString(string: nickname(reply), attributes: [.font: nameFont])
-            let nameWidth = min(ceil(name.size().width) + (reply.byline.uploader ? badgeSpace : 0), floor(usable * 0.5))
+            let name = NSAttributedString(string: reply.author, attributes: [.font: nameFont])
+            let nameWidth = min(ceil(name.size().width) + colonWidth + (reply.byline.uploader ? badgeSpace : 0),
+                                floor(usable * 0.5))
             let indent = nameWidth + 3
             let top, height: CGFloat
             if reply.pieces.isEmpty {
@@ -134,6 +135,7 @@ import SwiftUI
         private var indent: CGFloat = 0
         private var textColor: NSColor?
         private var uploader = false
+        var isName = false
         var isLink = false
         var linkWidth: CGFloat { ceil(label.size().width) + 8 }
         private var activate: (() -> Void)?
@@ -213,10 +215,16 @@ import SwiftUI
             if let runs { runs.draw() }
             else {
                 var text = bounds
-                if uploader && bounds.width >= PlainReplyPreview.badgeSpace {
+                // Only the nickname may truncate. Keep the badge and separator next to the message.
+                if isName, let textColor {
+                    text.size.width = max(0, text.width - PlainReplyPreview.colonWidth)
+                    PlainReplyPreview.colon.draw(at: NSPoint(x: text.maxX, y: text.minY),
+                        withAttributes: [.font: PlainReplyPreview.nameFont, .foregroundColor: textColor])
+                }
+                if uploader && text.width >= PlainReplyPreview.badgeSpace {
                     text.size.width -= PlainReplyPreview.badgeSpace
                     let badge = UploaderBadge.size
-                    BadgeArt.uploader.draw(in: NSRect(x: bounds.maxX - badge.width, y: round(bounds.midY - badge.height / 2),
+                    BadgeArt.uploader.draw(in: NSRect(x: text.maxX + 4, y: round(bounds.midY - badge.height / 2),
                                                        width: badge.width, height: badge.height),
                                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 }
