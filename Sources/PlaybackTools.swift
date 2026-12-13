@@ -34,26 +34,23 @@ struct BulletControl: View {
     @ObservedObject var player: Playback
 
     var body: some View {
-        HStack(spacing: 1) {
-            let title = player.showBullets ? "关闭弹幕" : "开启弹幕"
-            Button {
-                player.showBullets.toggle()
-                player.reveal()
-            } label: {
-                Image(systemName: player.showBullets ? "text.bubble.fill" : "text.bubble")
-                    .foregroundStyle(player.showBullets ? Color.bili : Color.white)
-                    .frame(width: 21, height: 20).contentShape(Rectangle())
-            }.help(title + "（D）").accessibilityLabel(title)
-            Menu {
-                if !player.local {
-                    Button("发送弹幕", systemImage: "paperplane") {
-                        library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
-                    }
+        let title = player.showBullets ? "关闭弹幕" : "开启弹幕"
+        Button {
+            player.showBullets.toggle()
+            player.reveal()
+        } label: {
+            Image(systemName: player.showBullets ? "text.bubble.fill" : "text.bubble")
+                .foregroundStyle(player.showBullets ? Color.bili : Color.white)
+                .frame(width: 21, height: 20).contentShape(Rectangle())
+        }
+        .help(title + "（D）" + (player.local ? "" : " · 按回车键或右键写弹幕"))
+        .accessibilityLabel(title)
+        .contextMenu {
+            if !player.local {
+                Button("写弹幕…") {
+                    library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
                 }
-                Button("弹幕列表", systemImage: "list.bullet") { library.show(.bullets, player: player) }
-            } label: { ControlChevron() }
-                .buttonStyle(.automatic).fixedSize().accessibilityLabel("弹幕操作")
-                .help(player.local ? "弹幕列表" : "发送弹幕与弹幕列表")
+            }
         }
     }
 }
@@ -87,6 +84,15 @@ struct PlaybackTools: View {
                     }
                 }
             }
+            if !player.local, let part = player.part {
+                Button("DLNA 投屏…", systemImage: "tv") {
+                    library.show(.cast(player.video, part, player.source?.id ?? 80), player: player)
+                }.help("DLNA 投屏")
+            }
+            if !player.local || player.hasOfflineText {
+                Button("弹幕列表", systemImage: "list.bullet") { library.show(.bullets, player: player) }
+            }
+            Divider()
             Toggle("播放信息", isOn: $player.statsVisible)
             if !player.audioOnly {
                 Menu("Anime4K 超分辨率") {
@@ -137,13 +143,9 @@ struct PlaybackTools: View {
     }
 
     @ViewBuilder private var windowActions: some View {
-        if !player.local, let part = player.part {
-            Button("DLNA 投屏…", systemImage: "tv") {
-                library.show(.cast(player.video, part, player.source?.id ?? 80))
-            }.help("DLNA 投屏")
-        }
         if let pip = player.pip, !player.audioOnly {
-            Button("画中画", systemImage: "pip", action: pip.toggle).help("画中画（P）")
+            Button(player.showingPiP ? "收回画中画" : "画中画",
+                   systemImage: player.showingPiP ? "pip.exit" : "pip", action: pip.toggle).help("画中画（P）")
         }
         Button("迷你播放器", systemImage: "macwindow.on.rectangle", action: player.toggleMini)
             .disabled(player.fullScreen).help("迷你播放器")

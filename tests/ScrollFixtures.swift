@@ -56,7 +56,7 @@ final class FixtureWheel: NSEvent {
 
 @MainActor func loadScrollComments(_ player: Playback, mixed: Bool = false) {
     player.video = Video(id: "BV0000000001", title: "滚动对照")
-    player.detail = Detail(video: player.video, aid: 3, summary: "", parts: [], avatar: "", likes: 0, comments: 180)
+    player.detail = Detail(video: player.video, aid: 3, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 180))
     player.comments = (1...180).map { i -> Comment in
         let message = String(repeating: "这是一条用来测量快速滚动的评论，包含中文、English 和数字 123。", count: i % 7 == 0 ? 5 : 1)
         var row = Comment(id: i, author: "评论用户 \(i)", avatar: mixed ? "https://fixture.invalid/avatar-\(i).jpg" : "", vip: i.isMultiple(of: 2),

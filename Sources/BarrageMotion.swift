@@ -56,7 +56,9 @@ struct BarrageMotion: Hashable {
     static func points(for item: Bullet, font: Double) -> [Bullet] {
         if item.mode == 7 { return legacy(item, font: font).map { [$0] } ?? [] }
         if item.mode == 9 { return bas(item) }
-        return [item]
+        var standard = item
+        if font == 18 { standard.fontSize = 18 }
+        return [standard]
     }
 
     private static func legacy(_ item: Bullet, font: Double) -> Bullet? {

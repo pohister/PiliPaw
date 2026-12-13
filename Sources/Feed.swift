@@ -64,15 +64,8 @@ struct Feed: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .pullToRefresh(id: [library.section.rawValue, library.query, library.category, library.sort],
-                       enabled: library.canPullRefresh) {
+                       enabled: library.canPullRefresh, refreshing: library.refreshing) {
             library.refreshHead()
-        }
-        .overlay(alignment: .top) {
-            if library.refreshing {
-                ProgressView().controlSize(.small).padding(8)
-                    .background(.regularMaterial, in: .circle)
-                    .padding(.top, 8).allowsHitTesting(false)
-            }
         }
     }
 

@@ -4,13 +4,19 @@ import SwiftUI
 struct PlayerSidebar<Content: View>: View {
     @Binding var selection: Panel
     let tabs: [Panel]
+    let commentCount: Int?
     let content: (Panel) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var displayed = State<Panel?>(initialValue: nil)
     private var outgoing = State<Panel?>(initialValue: nil)
     private var warmed = State(initialValue: false)
     private var drag = State(initialValue: CGFloat.zero)
-    private let tabWidth: CGFloat = 50
+    private func tabWidth(_ tab: Panel) -> CGFloat {
+        if tab == .comments, let commentCount {
+            return 44 + CGFloat(countText(commentCount).count) * 7
+        }
+        return tabs.count == 5 ? 40 : 50
+    }
 
     private var active: Panel { displayed.wrappedValue ?? selection }
     private var index: Int { tabs.firstIndex(of: active) ?? 0 }
@@ -33,13 +39,24 @@ struct PlayerSidebar<Content: View>: View {
     }
 
     private var picker: some View {
-        HStack(spacing: 0) {
+        let widths = tabs.map(tabWidth)
+        let marker = min(max(0, position), CGFloat(tabs.count - 1))
+        let slot = Int(marker), progress = marker - CGFloat(slot)
+        let left = widths.prefix(slot).reduce(0, +) + progress * widths[slot]
+        let width = widths[slot] + progress * (widths[min(slot + 1, tabs.count - 1)] - widths[slot])
+        return HStack(spacing: 0) {
             ForEach(tabs) { tab in
                 Button { selection = tab } label: {
-                    Text(tab.rawValue)
-                        .foregroundStyle(active == tab ? Color.white : .primary)
-                        .frame(width: tabWidth, height: 24)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 3) {
+                        Text(tab.rawValue)
+                        if tab == .comments, let commentCount {
+                            Text(countText(commentCount)).font(.caption.monospacedDigit())
+                                .help("\(commentCount) 条评论").accessibilityLabel("\(commentCount) 条")
+                        }
+                    }
+                    .foregroundStyle(active == tab ? Color.white : .primary)
+                    .frame(width: tabWidth(tab), height: 24)
+                    .lineLimit(1).contentShape(Rectangle())
                 }
                 .hoverButtons(.plain)
                 .accessibilityAddTraits(active == tab ? .isSelected : [])
@@ -47,7 +64,7 @@ struct PlayerSidebar<Content: View>: View {
         }
         .background(alignment: .leading) {
             RoundedRectangle(cornerRadius: 6).fill(Color.bili)
-                .frame(width: tabWidth).offset(x: position * tabWidth)
+                .frame(width: width).offset(x: left)
         }
         .background(.primary.opacity(0.08), in: .rect(cornerRadius: 6))
         .accessibilityElement(children: .contain).accessibilityLabel("视频内容")

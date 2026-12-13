@@ -119,7 +119,7 @@ struct ReplyEditor: View {
             guard uid == library.account?.mid else { return }
             library.presentation.close(space.id)
             library.commentsChanged.send(.init(type: type, oid: aid, root: root, delta: 1))
-            if type == 1 { library.refreshComments(for: aid) }
+            if type == 1 { library.refreshComments(for: aid, delta: 1) }
             library.flash(warning ?? "评论已提交")
         }
     }

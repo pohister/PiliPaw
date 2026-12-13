@@ -246,8 +246,8 @@ final class BulletView: NSView {
 
     private func makeText(_ item: Bullet, style: BulletStyle, duration: Double) -> CATextLayer? {
         if let motion = item.motion { return animated(item, motion, style: style) }
-        let font = style.size
-        let line = ceil(font * 1.4)
+        let font = style.size * Double(item.fontSize) / 25
+        let line = ceil(style.size * 1.4)
         let top = item.mode == 4 ? floor(bounds.height * style.coverage) - 2 * line : 8 + line * Double(item.lane)
         if top < 0 || top + line > bounds.height * style.coverage { return nil }
         let color = paint(item.color)

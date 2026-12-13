@@ -40,7 +40,7 @@ extension LoadingCheck {
         library.folders = [Folder(id: 7, title: "示例收藏夹")]
         let player = library.idlePlayer
         player.tags = ["旅行摄影", "电影", "音乐"]
-        let detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", likes: 0, comments: 1)
+        let detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 1))
         let root = NSHostingView(rootView:
             VStack(alignment: .leading, spacing: 0) {
                 FeedControls(library: library).frame(height: 52)
@@ -101,6 +101,7 @@ extension LoadingCheck {
     }
 
     @MainActor static func checkPointer(_ library: Library, api: BiliService) async throws {
+        if CommandLine.arguments.contains("--bullet-send") { try await checkBulletSend(library); return }
         if CommandLine.arguments.contains("--library") { try await libraryControls(library); return }
         if CommandLine.arguments.contains("--playback-menu") { try await PlaybackMenuCheck(library).run(); return }
         if CommandLine.arguments.contains("--subtitle-menu") {
@@ -109,7 +110,7 @@ extension LoadingCheck {
         }
         if CommandLine.arguments.contains("--transport") { try await PlaybackMenuCheck(library).transport(library); return }
         let player = library.idlePlayer
-        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", likes: 0, comments: 1)
+        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 1))
         let window = ReadingPanel(contentRect: NSRect(x:0, y:0, width:520, height:256),
                                   styleMask: [.titled], backing:.buffered, defer:false)
         window.player = player
@@ -226,6 +227,62 @@ extension LoadingCheck {
             if coins == 0 { try await Task.sleep(for:.seconds(NSEvent.doubleClickInterval)) }
         }
         print("PASS coin menu commands, remaining allowance, playback confirmation and web payload")
+        player.engagement = Engagement()
+        player.detail?.counts = .init(likes: 8647, comments: 360, coins: 80, favorites: 200, shares: 78)
+        func hold(_ ms: Int, dragOut: Bool = false) async throws {
+            NSApp.postEvent(event(.leftMouseDown, x: 34, top: 32), atStart: false)
+            try await Task.sleep(for: .milliseconds(420))
+            if dragOut { NSApp.postEvent(event(.leftMouseDragged, x: 250, top: 110), atStart: false) }
+            try await Task.sleep(for: .milliseconds(ms - 420))
+            NSApp.postEvent(event(.leftMouseUp, x: 34, top: 32), atStart: false)
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        try await hold(500)
+        try await hold(1570, dragOut: true)
+        try ContractCheck.check(!player.engagement.liked && player.engagement.coins == 0, "提前松开或移出仍触发操作")
+        try await hold(1650)
+        try ContractCheck.check(player.hasTriple && player.detail?.counts.likes == 8648 &&
+            player.detail?.counts.coins == 82 && player.detail?.counts.favorites == 201 && library.presentation.spaces.isEmpty,
+            "长按三连或计数不正确 \(library.notice ?? "")")
+        print("PASS held like completes one triple, release early and drag-out cancel without toggling")
+    }
+
+    @MainActor private static func checkBulletSend(_ library: Library) async throws {
+        let player = library.idlePlayer
+        player.video = Video(id: "BV0000000007", title: "弹幕表单")
+        player.ready = true
+        player.clock.time = 14.5
+        let window = ReadingPanel(contentRect: .init(x: 100, y: 118, width: 550, height: 320),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        defer { window.orderOut(nil) }
+        func enter() -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        }
+        window.makeKeyAndOrderFront(nil)
+        player.window = window
+        let handled = player.handlePlaybackKey(enter(), library: library)
+        guard handled, let space = library.presentation.spaces.first,
+              case .bullet(_, let part, let time) = space.route, part?.id == 8, time == 14.5 else {
+            throw ClientError("回车未打开当前分 P 的弹幕窗口")
+        }
+        let state = SheetState()
+        state.mode = 6
+        state.color = 0x123456
+        state.bulletSize = 18
+        state.message = "彩色逆向弹幕"
+        let host = NSHostingView(rootView: WorkPanel(library: library, space: space, state: state))
+        host.sizingOptions = []
+        window.contentView = host
+        try await Task.sleep(for: .milliseconds(230))
+        NSApp.sendEvent(enter())
+        let until = Date().addingTimeInterval(2)
+        while player.bullets.isEmpty && Date() < until { try await Task.sleep(for: .milliseconds(10)) }
+        try ContractCheck.check(player.bullets == [Bullet(start: 14.5, text: "彩色逆向弹幕", color: 0x123456, lane: 1,
+                                                         mode: 6, fontSize: 18)] && library.presentation.spaces.isEmpty,
+                                "弹幕样式、时间或表单关闭异常 " + (state.error ?? ""))
+        print("PASS Return route, native editor submit and local styled bullet after mock receipt")
     }
 }
 
@@ -314,17 +371,22 @@ private struct MenuFixture: View {
             try await Task.sleep(for: .milliseconds(200))
             try await snapshot("transport-\(width)")
             let items = buttons()
-            let mandatory = ["播放队列与分集", "弹幕操作", "字幕", "1080P 60", "播放速度", "更多选项"]
+            let mandatory = ["播放队列与分集", "字幕", "1080P 60", "播放速度", "更多选项"]
             try ContractCheck.check(mandatory.allSatisfy { items[$0].map { window.contentView!.bounds.contains($0) } == true }
-                && (items["截图与动图"] != nil) == (width >= 690), "菜单缺失或超出播放区 \(width)")
+                && (items["截图与动图"] != nil) == (width >= 690), "菜单缺失或超出播放区 \(width) \(items)")
+            player.mute()
+            try await Task.sleep(for: .milliseconds(100))
+            let muted = buttons()
+            try ContractCheck.check(mandatory.allSatisfy { muted[$0] == items[$0] } && items["弹幕操作"] == nil
+                && items["DLNA 投屏"] == nil && items["发送弹幕"] == nil, "静音位置变化或旧按钮仍存在 \(width)")
+            player.mute()
             if width == 459 || width == 830 {
                 let more = try await inspect("更多选项", snapshot: "more-\(width)")
                 try ContractCheck.check(more.contains("播放信息") && more.contains("进度与片段")
                     && more.contains("画面与窗口") == (width == 459)
-                    && Set(["播放队列", "播放线路", "发送弹幕", "弹幕列表", "字幕", "保存当前帧…"]).isDisjoint(with: more),
+                    && more.contains("弹幕列表") && more.contains("DLNA 投屏…")
+                    && Set(["播放队列", "播放线路", "发送弹幕", "字幕", "保存当前帧…"]).isDisjoint(with: more),
                     "新旧菜单重复或窄窗口没有折叠入口")
-                let bullet = try await inspect("弹幕操作")
-                try ContractCheck.check(bullet.contains("发送弹幕") && bullet.contains("弹幕列表"), "弹幕按钮菜单不完整")
             }
         }
         let source = try await inspect("1080P 60")
@@ -344,8 +406,8 @@ private struct MenuFixture: View {
         window.setContentSize(NSSize(width: 740, height: 270))
         try await Task.sleep(for: .milliseconds(200))
         try await snapshot("live")
-        let live = try await inspect("弹幕操作")
-        try ContractCheck.check(live.contains("发送弹幕") && !buttons().keys.contains("字幕"), "直播操作混入点播选项")
+        let live = try await inspect("更多选项")
+        try ContractCheck.check(live.contains("弹幕列表") && !live.contains("DLNA 投屏…") && !buttons().keys.contains("字幕"), "直播操作混入点播选项")
         print("PASS compact and expanded transport, queue, live, source, capture, paused GIF, bullets")
     }
 

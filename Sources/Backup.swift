@@ -25,7 +25,7 @@ struct SettingsArchive: Codable {
         "defaultShowComment", "antiGoodsReply", "blockAtOnlyReply", "filterIntro", "autoPlayEnable",
         "alwaysExpandIntroPanel", "showRelatedVideo", "keyboardControl", "enableLongShowControl", "autoFullScreen",
         "autoExitFullScreen", "cacheDanmaku", "cacheSubtitles", "pauseOnMinimize", "wheelVolume", "doubleTapSeek",
-        "showSidebarNames", "trackpadActions", "showCommandHints",
+        "showSidebarNames", "trackpadActions", "pullToRefresh", "showCommandHints",
         "regex.recommendationTitles", "regex.recommendationZones", "regex.banWordForDyn", "regex.banWordForReply",
         "recommendationExempt", "recommendationRelated", "recommendationRetain", "savedRcmdTip", "bulletClick", "bulletHover",
     ]

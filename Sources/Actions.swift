@@ -102,8 +102,8 @@ enum Interaction {
     case replyVote(Int, Int, Bool, Bool)
     case deleteReply(Int, Int)
     case pinReply(Int, Int, Int, Bool)
-    case danmaku(String, Int, Int, String, Int, Int)
-    case liveMessage(String, String)
+    case danmaku(String, Int, Int, String, Int, Int, fontSize: Int = 25)
+    case liveMessage(String, String, mode: Int = 1, color: Int = 0xffffff)
     case dmLike(Int, String, Bool)
     case favorite([Int], Set<Int>, Set<Int>)
     case folder(Int?, String, String, Bool, String)
@@ -178,22 +178,22 @@ enum Interaction {
             return ("/x/v2/reply/top", ["type":String(type), "oid":String(oid), "rpid":String(id), "action":pin ? "1":"0"])
         case .deleteReply(let aid, let rid):
             return ("/x/v2/reply/del", ["type": "1", "oid": "\(aid)", "rpid": "\(rid)"])
-        case .danmaku(let bv, let cid, let ms, let text, let mode, let color):
+        case .danmaku(let bv, let cid, let ms, let text, let mode, let color, let fontSize):
             return (
                 "/x/v2/dm/post",
                 [
                     "type": "1", "oid": "\(cid)", "bvid": bv, "progress": "\(ms)", "msg": text, "mode": "\(mode)",
-                    "color": "\(color)", "fontsize": "25", "pool": "0",
+                    "color": "\(color)", "fontsize": "\(fontSize)", "pool": "0",
                     "rnd": "\(Int(Date().timeIntervalSince1970 * 1e6))",
                 ]
             )
         case .dmLike(let cid, let id, let on):
             return ("/x/v2/dm/thumbup/add", ["op": on ? "1" : "2", "dmid": id, "oid": "\(cid)", "platform": "web_player"])
-        case .liveMessage(let room, let text):
+        case .liveMessage(let room, let text, let mode, let color):
             return (
                 "/msg/send",
                 [
-                    "roomid": room, "msg": text, "color": "16777215", "bubble": "0", "mode": "1", "fontsize": "25",
+                    "roomid": room, "msg": text, "color": "\(color)", "bubble": "0", "mode": "\(mode)", "fontsize": "25",
                     "rnd": "\(Int(Date().timeIntervalSince1970))",
                 ]
             )
@@ -256,6 +256,7 @@ enum Interaction {
 
 extension BiliService {
     @discardableResult func submit(_ action: Interaction, user: Int, replyType: Int = 1,
+                                   onTriple: (@MainActor @Sendable (TripleReceipt) -> Void)? = nil,
                                    extras: ReplyExtras? = nil, submitted: (@Sendable (ReplyArchive) -> Void)? = nil) async throws -> String? {
         let (path, params) = try action.payload(user: user)
         switch action {
@@ -283,9 +284,16 @@ extension BiliService {
                 do { try ReplyArchive.remove(id, user: user) }
                 catch { return "公开评论已删除，本机记录更新失败 · " + error.localizedDescription }
             }
-        case .episodeTriple(let id):
-            _ = try await request(path, referer: "https://www.bilibili.com/bangumi/play/ep" + String(id), form: params, user: user)
-        case .liveMessage(let room, _):
+        case .triple, .episodeTriple:
+            let referer: String
+            if case .episodeTriple(let id) = action { referer = "https://www.bilibili.com/bangumi/play/ep" + String(id) }
+            else { referer = "https://www.bilibili.com/" }
+            let root = try await request(path, referer: referer, form: params, user: user)
+            let data = root.object("data").isEmpty ? root.object("result") : root.object("data")
+            let receipt = TripleReceipt(data)
+            await onTriple?(receipt)
+            return receipt.warning
+        case .liveMessage(let room, _, _, _):
             _ = try await request(
                 path, ["web_location": "444.8"], signed: true, host: "api.live.bilibili.com",
                 referer: "https://live.bilibili.com/" + room, form: params, user: user)

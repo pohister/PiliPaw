@@ -159,7 +159,7 @@ extension Playback {
             do { try await Task.sleep(for: .milliseconds(255)) } catch { return }
             guard let self, let library else { return }
             input.charging = true
-            if engagement.liked && engagement.coins > 0 && engagement.favorite {
+            if hasTriple {
                 library.flash("已完成三连")
                 return
             }
@@ -170,12 +170,18 @@ extension Playback {
         }
     }
 
-    func confirmTriple(_ library: Library) {
+    func confirmTriple(_ library: Library, held: Bool = false) {
+        guard aid > 0 else { return }
+        guard !hasTriple else { library.flash("已完成三连"); return }
         let action: Interaction
         if video.season {
             guard let episode = part?.episode else { library.flash("缺少番剧分集编号"); return }
             action = .episodeTriple(episode)
         } else { action = .triple(aid) }
+        if held {
+            library.perform(action, "三连成功")
+            return
+        }
         let name = video.title + (video.season ? " · " + (part?.name ?? "") : "")
         library.show(.confirm("确认三连", "将为「\(name)」点赞、投币并收藏，投出的硬币无法撤回。",
                               action), login: true, player: self)
@@ -219,7 +225,7 @@ extension Playback {
                     library.show(.confirm("取消收藏", "从已选择的 \(selected.count) 个收藏夹中移除「\(video.title)」？",
                                           .favorite([aid], [], selected)), player: self)
                 } else if let first = folders.first {
-                    library.perform(.favorite([aid], [first.id], []), "已收藏至「\(first.title)」", then: refreshEngagement)
+                    library.perform(.favorite([aid], [first.id], []), "已收藏至「\(first.title)」")
                 } else {
                     library.show(.favorite([aid], nil), player: self)
                 }
@@ -314,7 +320,7 @@ extension Playback {
         case " ": toggle()
         case "d": showBullets.toggle()
         case "p":
-            guard !immersive else { return true }
+            guard !immersive || pip?.active == true else { return true }
             if let pip { controlsLocked = false; pip.toggle() }
             else { pipError = "当前画面暂不支持画中画" }
         case "m":

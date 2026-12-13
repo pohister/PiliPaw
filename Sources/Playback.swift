@@ -25,6 +25,7 @@ enum Panel: String, CaseIterable, Identifiable {
 @MainActor final class Playback: ObservableObject {
     @Published var engine: VideoEngine?
     @Published var pip: PictureInPicture?
+    @Published var showingPiP = false
     @Published var pipError: String?
     @Published var video = Video(id: "", title: "")
     @Published var detail: Detail?
@@ -59,7 +60,9 @@ enum Panel: String, CaseIterable, Identifiable {
     var report: ((Video, Part, Int) -> Void)?
     private var lastReported = Date.distantPast
     private var engagementTask: Task<Void, Never>?
-    private var likeRevision = 0
+    private var reactionRevision = 0
+    private var countsTask: Task<Void, Never>?
+    @Published var countsError: String?
     private var liveTask: Task<Void, Never>?
     var user: Int? {
         didSet {
@@ -215,6 +218,18 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var fullScreen = false {
         didSet { if !fullScreen && !theater && controlsLocked { controlsLocked = false } }
     }
+    // The geometry reader receives each live window size. Keep the sidebar
+    // at its final width as it slides in, without publishing every frame.
+    struct WindowReturn {
+        let start, end: CGSize
+        func progress(at size: CGSize) -> CGFloat {
+            let dx = start.width - end.width, dy = start.height - end.height
+            let distance = dx * dx + dy * dy
+            guard distance > 1 else { return 1 }
+            return min(1, max(0, ((start.width - size.width) * dx + (start.height - size.height) * dy) / distance))
+        }
+    }
+    var windowReturn: WindowReturn?
     private var pauseOnStart = false
 
     private var releaseOnPause = false
@@ -258,6 +273,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func togglePresentation(inWindow: Bool) {
+        guard windowReturn == nil else { return }
         if mini { toggleMini(); return }
         if fullScreen || window?.styleMask.contains(.fullScreen) == true {
             theater = false
@@ -544,23 +560,64 @@ enum Panel: String, CaseIterable, Identifiable {
     @Published var tagError: String?
     @Published var engagementError: String?
 
-    func confirmLike(_ liked: Bool) {
-        likeRevision &+= 1
-        engagement.liked = liked
+    func applyReaction(liked: Bool? = nil, coins: Int = 0, favorite: Bool? = nil) {
+        reactionRevision &+= 1
+        var flags = engagement
+        var counts = detail?.counts ?? VideoCounts()
+        if let liked, liked != flags.liked {
+            counts.likes = counts.likes.map { max(0, $0 + (liked ? 1 : -1)) }
+            flags.liked = liked
+        }
+        if let favorite, favorite != flags.favorite {
+            counts.favorites = counts.favorites.map { max(0, $0 + (favorite ? 1 : -1)) }
+            flags.favorite = favorite
+        }
+        if coins > 0 {
+            counts.coins = counts.coins.map { $0 + coins }
+            flags.coins += coins
+        }
+        if detail?.counts != counts { detail?.counts = counts }
+        engagement = flags
+    }
+
+    // The season API supplies aggregate figures. Request only the playing
+    // episode's archive, and discard a response after an episode change.
+    func readCounts() {
+        countsTask?.cancel()
+        countsError = nil
+        guard aid > 0, detail != nil else { return }
+        let previous = detail?.counts
+        countsTask = Task { [weak self, api, aid] in
+            do {
+                var values = try await api.videoCounts(aid)
+                guard let self, !Task.isCancelled, self.aid == aid, let current = detail?.counts else { return }
+                if current.likes != previous?.likes { values.likes = current.likes }
+                if current.favorites != previous?.favorites { values.favorites = current.favorites }
+                if current.coins != previous?.coins { values.coins = current.coins }
+                if current.comments != previous?.comments { values.comments = current.comments }
+                if current.shares != previous?.shares { values.shares = current.shares }
+                detail?.counts = values
+            } catch {
+                if !Task.isCancelled, self?.aid == aid { self?.countsError = error.localizedDescription }
+            }
+        }
     }
 
     func refreshEngagement() {
         engagementTask?.cancel()
         engagementError = nil
         guard user != nil, aid > 0 else { return }
-        let revision = likeRevision
+        let revision = reactionRevision
         let readLater = laterRevision
         engagementTask = Task {
             do {
                 var flags = try await api.engagement(video, aid: aid, episode: part?.episode)
                 guard !Task.isCancelled else { return }
-                // A read started before a successful like/unlike can still supply the other flags.
-                if revision != likeRevision { flags.liked = engagement.liked }
+                if revision != reactionRevision {
+                    flags.liked = engagement.liked
+                    flags.favorite = engagement.favorite
+                    flags.coins = engagement.coins
+                }
                 if let later = flags.watchLater, readLater == laterRevision { setLater(later) }
                 engagement = flags
             } catch { if !Task.isCancelled { engagementError = error.localizedDescription } }
@@ -734,6 +791,8 @@ enum Panel: String, CaseIterable, Identifiable {
         part = next
         loadPreview()
         if video.season {
+            detail?.counts = VideoCounts()
+            readCounts()
             resetComments()
             engagement = Engagement()
             laterKnown = false
@@ -1180,7 +1239,7 @@ enum Panel: String, CaseIterable, Identifiable {
     private var pausedByWindow = false
     func minimized(_ minimized: Bool) {
         if minimized {
-            guard UserDefaults.standard.bool(forKey: "pauseOnMinimize"), ready, !clock.ended, !clock.paused else {
+            guard pip?.active != true, UserDefaults.standard.bool(forKey: "pauseOnMinimize"), ready, !clock.ended, !clock.paused else {
                 return
             }
             pausedByWindow = true
@@ -1319,6 +1378,8 @@ enum Panel: String, CaseIterable, Identifiable {
         initialStream?.cancel()
         initialStream = nil
         engagementTask?.cancel()
+        countsTask?.cancel()
+        countsError = nil
         relatedTask?.cancel()
         fetchingRelated = false
         tagError = nil

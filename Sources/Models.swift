@@ -297,14 +297,31 @@ struct CollectionEntry {
     let stats: EpisodeStats
 }
 
+struct VideoCounts: Equatable {
+    var likes: Int?
+    var comments: Int?
+    var coins: Int?
+    var favorites: Int?
+    var shares: Int?
+
+    static func read(_ stat: Object) -> Self {
+        func count(_ key: String) -> Int? {
+            guard let value = Int(stat.text(key)), value >= 0 else { return nil }
+            return value
+        }
+        return Self(likes: count("like"), comments: count("reply"), coins: count("coin"),
+                    favorites: count("favorite"), shares: count("share"))
+    }
+}
+
 struct Detail {
     let video: Video
     let aid: Int
     let summary: String
     let parts: [Part]
     let avatar: String
-    let likes: Int
-    let comments: Int
+    var counts = VideoCounts()
+    var published = 0
     var collection: [CollectionEntry] = []
 }
 

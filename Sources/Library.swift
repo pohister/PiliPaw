@@ -511,7 +511,7 @@ import WebKit
     @Published private(set) var libraryReady = false
     let localIndex = LocalSearchIndex()
     var pendingSpotlight: String?
-    private let api: BiliService
+    let api: BiliService
     private var accountRefresh = 0
     private let defaults = UserDefaults.standard
 
@@ -1194,7 +1194,7 @@ extension Library {
                 switch target {
                 case .video(let aid):
                     for player in presentation.players + [idlePlayer] where player.aid == aid {
-                        player.confirmLike(on)
+                        player.applyReaction(liked: on)
                     }
                 case .post(let id):
                     following?.applyLike(id, liked: on)
@@ -1222,12 +1222,11 @@ extension Library {
         case .pauseHistory, .removeHistory, .clearRecords: usesHistory = true
         default: usesHistory = false
         }
-        let service = usesHistory ? historyService : api
         guard let user = (usesHistory ? historyProfile : account)?.mid else { showLogin = true; return }
         Task {
             do {
                 guard (usesHistory ? historyProfile : account)?.mid == user else { return }
-                let warning = try await service.submit(action, user: user)
+                let warning = try await usesHistory ? historyService.submit(action, user: user) : submitInteraction(action, user: user)
                 guard user == (usesHistory ? historyProfile : account)?.mid else { return }
                 switch action {
                 case .later(let video, let on): markLater([video], added: on)
@@ -1253,8 +1252,13 @@ extension Library {
             presentation.open(Workspace(destination, player: origin), library: self)
         }
     }
-    func refreshComments(for aid: Int) {
-        for session in presentation.players where session.aid == aid { session.resetComments() }
+    func refreshComments(for aid: Int, delta: Int = 0) {
+        for session in presentation.players where session.aid == aid {
+            if delta != 0, let count = session.detail?.counts.comments {
+                session.detail?.counts.comments = max(0, count + delta)
+            }
+            session.resetComments()
+        }
     }
     private var sessionKey: String { identity + "." + String(account?.mid ?? 0) + localSuffix }
 

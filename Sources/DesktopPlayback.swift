@@ -136,7 +136,10 @@ struct MiniTransport: View {
                            in: 0...max(clock.duration, 1), onEditingChanged: { player.scrub($0) })
                         .accessibilityLabel("进度")
                 } else { Spacer(); Text("直播中"); Spacer() }
-                Button(action: player.mute) { Image(systemName: player.volume > 0 ? "speaker.wave.2.fill" : "speaker.slash.fill") }
+                Button(action: player.mute) {
+                    Image(systemName: player.volume > 0 ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .frame(width: 23, height: 20).contentShape(Rectangle())
+                }.accessibilityLabel(player.volume == 0 ? "取消静音" : "静音")
                 if library.hasNext { Button("下一个", systemImage: "forward.end.fill") { library.playNext(in: player) }.labelStyle(.iconOnly) }
                 Button("退出迷你播放器", systemImage: "rectangle.expand.vertical", action: player.toggleMini).labelStyle(.iconOnly)
             }.buttonStyle(.plain).foregroundStyle(.white).padding(12)

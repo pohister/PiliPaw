@@ -225,7 +225,16 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         frameKey = "panel.frame." + kind
         let root = NSHostingView(rootView: PanelPage(page: content, panel: self))
         root.sizingOptions = []
-        contentView = root
+        if playbackHost != nil {
+            // AVKit interprets the content layer's return rect in bottom-left
+            // coordinates. NSHostingView is flipped, putting a top-aligned
+            // video at the bottom of the window on the way back from PiP.
+            let container = NSView(frame: CGRect(origin: .zero, size: size))
+            root.frame = container.bounds
+            root.autoresizingMask = [.width, .height]
+            container.addSubview(root)
+            contentView = container
+        } else { contentView = root }
         contentMinSize = playbackHost == nil
             ? CGSize(width: min(size.width, 390), height: min(size.height, 245))
             : CGSize(width: 740, height: 390)
@@ -367,6 +376,8 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         if let host = playbackHost, host.keyPlayer === player { host.focus(nil) }
     }
     private var playbackFrame: NSRect?
+    private var exitMotion: (from: CGRect, to: CGRect, time: TimeInterval, duration: TimeInterval)?
+    private var exitLink: CADisplayLink?
     func windowWillEnterFullScreen(_ notification: Notification) {
         guard playbackHost != nil, let player else { return }
         // AppKit captures the destination layout during the transition. Waiting
@@ -384,20 +395,52 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
     }
     func window(_ window: NSWindow, startCustomAnimationToExitFullScreenWithDuration duration: TimeInterval) {
         guard let playbackFrame else { return }
-        // AppKit's default crossfade stretches two whole-window snapshots of
-        // different aspect ratios. Keep the live video layer and commit its
-        // windowed frame and sidebar together as the desktop returns.
+        // Resize the live surface on display ticks. A whole-window snapshot
+        // would stretch as the video and the two-column page change aspect.
         styleMask.remove(.fullScreen)
+        let target = constrainFrameRect(playbackFrame, to: screen)
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && duration > 0 && target != frame
+        if animate, let contentView {
+            player?.windowReturn = .init(start: contentView.bounds.size, end: contentRect(forFrameRect: target).size)
+        }
         player?.fullScreen = false
-        setFrame(constrainFrameRect(playbackFrame, to: screen), display: false)
+        guard animate, let contentView else {
+            setFrame(target, display: true)
+            return
+        }
+        contentView.layoutSubtreeIfNeeded()
+        exitMotion = (frame, target, CACurrentMediaTime(), duration * 0.82)
+        let link = contentView.displayLink(target: self, selector: #selector(advanceExit(_:)))
+        exitLink = link
+        link.add(to: .main, forMode: .common)
+    }
+    @objc private func advanceExit(_ link: CADisplayLink) {
+        guard let motion = exitMotion else { return }
+        let time = min(1, max(0, (link.targetTimestamp - motion.time) / motion.duration))
+        let t = time * time * (3 - 2 * time)
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+        let start = motion.from, end = motion.to
+        let next = CGRect(x: mix(start.minX, end.minX), y: mix(start.minY, end.minY),
+                          width: mix(start.width, end.width), height: mix(start.height, end.height))
+        if time == 1 { endExit() }
+        setFrame(time == 1 ? end : next, display: false)
         contentView?.layoutSubtreeIfNeeded()
         displayIfNeeded()
     }
+    private func endExit() {
+        guard exitLink != nil else { return }
+        exitLink?.invalidate()
+        exitLink = nil
+        exitMotion = nil
+        player?.windowReturn = nil
+    }
     func windowDidExitFullScreen(_ notification: Notification) {
+        if let target = exitMotion?.to { endExit(); setFrame(target, display: true) }
         playbackFrame = nil
         if playbackHost != nil, player?.fullScreen == true { player?.fullScreen = false }
     }
     func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        endExit()
         if playbackHost != nil { player?.fullScreen = true }
     }
     func windowDidMove(_ notification: Notification) { remember() }
@@ -407,6 +450,7 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        endExit()
         remember()
         if playbackHost != nil { player?.cancelPlaybackInput() }
         if let monitor { NSEvent.removeMonitor(monitor) }

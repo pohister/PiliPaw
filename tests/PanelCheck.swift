@@ -338,6 +338,8 @@ private struct BindingFixture: View {
     }
 
     static func run() async throws {
+        if CommandLine.arguments.contains("--bullet-list") { return try await bulletList() }
+        if CommandLine.arguments.contains("--bullet-editor") { return try await bulletEditor() }
         if CommandLine.arguments.contains("--comment-media") {
             try await commentMedia()
             return
@@ -432,6 +434,9 @@ private struct BindingFixture: View {
         if CommandLine.arguments.contains("--online-window") {
             try await onlineWindow(library, main: main)
             return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--pip") {
+            return try await pictureInPicture(library, path: CommandLine.arguments[index + 1])
         }
         if let index = CommandLine.arguments.firstIndex(of: "--fullscreen") {
             try await fullscreen(library, path: CommandLine.arguments[index + 1])
@@ -890,7 +895,7 @@ extension PanelCheck {
         // Switch only the metadata to a deterministic online-layout fixture.
         // The rendered video continues to come from the generated local file.
         second.video = Video(id: "BV0000000000", title: "测试视频")
-        second.detail = Detail(video: second.video, aid: 42, summary: "简介", parts: [], avatar: "", likes: 2, comments: 1)
+        second.detail = Detail(video: second.video, aid: 42, summary: "简介", parts: [], avatar: "", counts: .init(likes: 2, comments: 1))
         second.comments = [Comment(id: 1, author: "用户", avatar: "", vip: false, text: "测试评论", likes: 1)]
         second.moreComments = false
         second.related = [RelatedVideo(video: items[0])]
@@ -997,7 +1002,7 @@ extension PanelCheck {
                 ["rpid": 3, "root": 1, "parent": 2, "member": ["uname": "第二层"], "content": ["message": "0:01:05 第二层"]]
             ]])
         player.video.id = "BV0000000001"
-        player.detail = Detail(video: player.video, aid: 42, summary: "", parts: [], avatar: "", likes: 0, comments: 3)
+        player.detail = Detail(video: player.video, aid: 42, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 3))
         player.comments = [thread]
         player.moreComments = false
         player.panel = .comments
@@ -1327,7 +1332,8 @@ extension PanelCheck {
             let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-            if type == .mouseMoved { view.mouseMoved(with: event) } else { NSApp.sendEvent(event) }
+            // Let the window route movement to the playback tracking area.
+            NSApp.sendEvent(event)
         }
         mouse(.rightMouseDown, inside)
         try check(!player.theater, "右键在按下时就切换了")
@@ -1702,6 +1708,14 @@ private final class AspectProbe: NSObject, SCStreamOutput {
             throw ClientError("未采到退出前后的测试画面")
         }
         let ratios = frames.map { $0.width / $0.height }
+        let widths = Set(frames.map(\.width))
+        let largestStep = zip(frames, frames.dropFirst()).map { abs($0.width - $1.width) }.max() ?? 0
+        print("distinct widths", widths.count, "largest step", largestStep)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard widths.count >= 6 && largestStep < (first.width - last.width) / 2 else {
+                throw ClientError("退出动画没有连续的中间画面")
+            }
+        }
         let worst = ratios.map { abs($0 * 9 / 16 - 1) }.max()!
         print("visible frames", frames.count, "from", first, "to", last,
               "aspect", ratios.min()!, ratios.max()!, "max deviation", worst)

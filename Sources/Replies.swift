@@ -158,6 +158,7 @@ struct MyReplies: View {
                             do {
                                 let warning = try await BiliService.shared.submit(
                                     .deleteReply(row.oid, row.id), user: uid, replyType: row.type)
+                                if row.type == 1 { library.refreshComments(for: row.oid, delta: -1) }
                                 model.read(uid)
                                 if let warning { model.problem = warning }
                             } catch { model.problem = error.localizedDescription }
@@ -711,7 +712,7 @@ struct ContentReplies<Original: View>: View {
             if let warning { library.flash(warning) }
             model.comments.removeAll { $0.id == id }
             library.commentsChanged.send(.init(type: type, oid: oid, root: model.parent?.threadRoot ?? 0, delta: -1))
-            if type == 1 { library.refreshComments(for: oid) }
+            if type == 1 { library.refreshComments(for: oid, delta: -1) }
         }
     }
 

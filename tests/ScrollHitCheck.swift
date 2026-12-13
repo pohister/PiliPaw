@@ -310,7 +310,7 @@ extension PagingCheck {
         player.video.mid = 123
         let parts = [1, 2].map { Part(id: $0, name: "分集 \($0)", duration: 60) }
         player.detail = Detail(video: player.video, aid: 3, summary: "视频简介", parts: parts,
-                               avatar: "fixture:author", likes: 20, comments: 32)
+                               avatar: "fixture:author", counts: .init(likes: 20, comments: 32))
         player.comments = (1...32).map {
             Comment(id: $0, author: "评论用户 \($0)", avatar: "", vip: false, text: "评论正文", likes: $0, authorID: 789)
         }
@@ -639,8 +639,7 @@ extension PagingCheck {
         }
         let parts = rows.map { Part(id: $0.video.cid, name: $0.video.title, duration: $0.video.duration, stats: $0.stats) }
         player.video = rows[29].video
-        player.detail = Detail(video: player.video, aid: 3, summary: "", parts: parts, avatar: "", likes: 0,
-                               comments: 0, collection: rows)
+        player.detail = Detail(video: player.video, aid: 3, summary: "", parts: parts, avatar: "", counts: .init(likes: 0, comments: 0), collection: rows)
         player.part = parts[29]
         player.panel = .collection
         let window = host(WatchView(library: library, player: player).pointerControls()
@@ -703,8 +702,7 @@ extension PagingCheck {
         let selected = list[middle].video
         player.reversedEpisodes = false
         player.video = selected
-        player.detail = Detail(video: selected, aid: 1, summary: "", parts: [], avatar: "", likes: 0,
-                               comments: 0, collection: list)
+        player.detail = Detail(video: selected, aid: 1, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 0), collection: list)
         player.part = Part(id: selected.cid, name: selected.title, duration: selected.duration)
         player.panel = .collection
         try await Task.sleep(for: .seconds(2))
@@ -723,7 +721,7 @@ extension PagingCheck {
         let player = Playback(api: api)
         player.video = Video(id: "BV0000000001", title: "测试视频")
         player.detail = Detail(video: player.video, aid: 3, summary: "", parts: [],
-                               avatar: "", likes: 0, comments: 1)
+                               avatar: "", counts: .init(likes: 0, comments: 1))
         player.clock.time = 125
         player.moreComments = false
         player.comments = [Comment(id: 7, author: "作者", avatar: "", vip: false, text: "原评论", likes: 0)]
@@ -855,7 +853,7 @@ extension PagingCheck {
         try await verify(2)
         library.reload()
         try await verify(3)
-        try await pull(start: 50, delta: 160, events: 1)
+        try await pull(start: 50, delta: 170, events: 1)
         try await verify(4)
         library.select(.saved)
         try check(library.previousStart == nil, "其他分类出现首页刷新提示")
@@ -932,17 +930,42 @@ extension PagingCheck {
         event(.changed, -72)
         event(.ended, 0)
         event([], 120, inertia: .changed)
+        event(.began, 20)
+        event(.changed, 91)
+        event(.ended, 0)
         try await Task.sleep(for: .milliseconds(260))
         try check(PagingFixture.requests == [1], "中段、横向、反向或惯性滚动误触刷新")
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "pullToRefresh")
+        defer { defaults.set(previous, forKey: "pullToRefresh") }
+        defaults.set(false, forKey: "pullToRefresh")
+        try await Task.sleep(for: .milliseconds(120))
+        event(.began, 30)
+        event(.changed, 145)
+        event(.ended, 0)
+        try await Task.sleep(for: .milliseconds(260))
+        try check(PagingFixture.requests == [1], "关闭下拉刷新后仍触发")
+        defaults.set(true, forKey: "pullToRefresh")
+        try await Task.sleep(for: .milliseconds(120))
         move(0)
         event(.began, 30)
-        event(.changed, 86)
+        event(.changed, 82)
+        if let dir = ProcessInfo.processInfo.environment["PILI_PULL_SHOTS"] {
+            try await Task.sleep(for: .milliseconds(90))
+            let shot = Process()
+            shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            shot.arguments = ["-x","-o","-l" + String(window.windowNumber), dir + "/armed.png"]
+            try shot.run()
+            while shot.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+            try check(shot.terminationStatus == 0, "无法记录下拉动画")
+        }
         try check(!library.refreshing, "未松手就刷新")
         event(.ended, 0)
         event(.ended, 0)
         try await Task.sleep(for: .milliseconds(280))
         print("pull requests", PagingFixture.requests)
         try check(PagingFixture.requests == [1,1] && library.items.count == 40, "下拉未刷新或重复插入")
+        print("PASS 111 point release, disabled pull, live re-enable and one request at 112 points")
         move(613)
         let old = view.contentView.bounds.minY
         let saved = library.scrollTarget
@@ -969,7 +992,7 @@ extension PagingCheck {
               "vertical", feed.hasVerticalScroller)
         guard let active = marker(window.contentView!), let posts = library.following,
               posts.items.count == 40 else { throw ClientError("未进入关注动态") }
-        for (phase, delta): (NSEvent.Phase, Int32) in [(.began, 20), (.changed, 90), (.ended, 0)] {
+        for (phase, delta): (NSEvent.Phase, Int32) in [(.began, 20), (.changed, 100), (.ended, 0)] {
             active.observe(FixtureWheel(window, at: point, dx: 0, dy: delta, phase: phase))
         }
         try await Task.sleep(for: .milliseconds(280))

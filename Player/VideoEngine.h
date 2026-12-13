@@ -2,8 +2,11 @@
 #import <CoreImage/CoreImage.h>
 NS_ASSUME_NONNULL_BEGIN
 
+@class AVSampleBufferDisplayLayer;
 @interface VideoEngine : NSObject
 @property (nonatomic, readonly) NSView *view;
+@property (nonatomic, readonly) AVSampleBufferDisplayLayer *videoLayer;
+@property (nonatomic) CGSize pictureInPictureSize;
 @property (nonatomic) BOOL live;
 @property (nonatomic) BOOL diagnostics;
 @property (nonatomic, copy, nullable) void (^onUpdate)(NSDictionary<NSString *, id> *);

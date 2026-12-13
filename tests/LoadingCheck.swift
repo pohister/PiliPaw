@@ -14,6 +14,16 @@ private final class PageFixture: URLProtocol {
         Thread.sleep(forTimeInterval: 0.05)
         let response: String
         switch url.path {
+        case "/x/web-interface/archive/like/triple":
+            response = #"{"code":0,"data":{"like":true,"fav":true,"coin":true,"multiply":2}}"#
+        case "/pgc/season/episode/like/triple":
+            response = #"{"code":0,"result":{"like":1,"favorite":1,"coin":1,"coin_number":2}}"#
+        case "/x/web-interface/share/add":
+            response = #"{"code":0,"data":412}"#
+        case "/x/web-interface/archive/relation":
+            response = #"{"code":0,"data":{"like":true,"favorite":true,"coin":2}}"#
+        case "/x/web-interface/view":
+            response = #"{"code":0,"data":{"aid":7,"bvid":"BV0000000007","title":"样例稿件","pubdate":1700000000,"pages":[{"cid":8,"page":1,"part":"第一集","duration":60}],"stat":{"view":120003,"like":8647,"reply":360,"favorite":52,"share":411,"coin":400}}}"#
         case "/x/web-interface/wbi/index/top/feed/rcmd":
             let number = Self.count(url.path)
             response = """
@@ -136,13 +146,20 @@ enum LoadingCheck {
         let library = Library(api: api)
         library.account = Profile(name: "Fixture", avatar: "", mid: 42)
         let player = library.idlePlayer
-        let other = Playback()
+        let other = Playback(api: api)
+        let detail = try await api.detail("BV0000000007")
+        let counts = VideoCounts(likes: 8647, comments: 360, coins: 400, favorites: 52, shares: 411)
+        try ContractCheck.check(detail.counts == counts && detail.published == 1700000000, "投稿时间或互动数解析错误")
         for item in [player, other] {
+            item.detail = detail
             item.part = Part(id: 8, name: "", duration: 60, aid: 7)
             item.comments = [Comment(id: 5, author: "A", avatar: "", vip: false, text: "测试", likes: 3)]
         }
         if CommandLine.arguments.contains("--pointer") {
             try await checkPointer(library, api: api)
+            if CommandLine.arguments.contains("--bullet-send") {
+                try ContractCheck.check(PageFixture.count("/x/v2/dm/post") == 1, "模拟投稿次数错误")
+            }
             return
         }
         library.presentation.open(Workspace(.playback(other.video, nil), player: other), library: library)
@@ -161,6 +178,7 @@ enum LoadingCheck {
                 && bullet["op"] == (on ? "1" : "2") && dynamic.int("up") == (on ? 1 : 2), "取消赞参数错误")
             library.vote(.video(7), current: player.engagement.liked ? 1 : 0)
             try await wait { player.engagement.liked == on && other.engagement.liked == on }
+            try ContractCheck.check([player,other].allSatisfy { $0.detail?.counts.likes == (on ? 8648 : 8647) }, "点赞数未同步")
         }
 
         library.vote(.video(7), current: 0)
@@ -170,6 +188,42 @@ enum LoadingCheck {
         try ContractCheck.check(!other.engagement.liked && PageFixture.count("/x/web-interface/archive/relation") == 0,
                                 "重复请求旧状态或取消点赞不同步")
         print("PASS video toggles and in-flight reversal across playback windows, web request codes")
+        _ = try await library.submitInteraction(.favorite([7], [11], []), user: 42, favorited: true)
+        _ = try await library.submitInteraction(.favorite([7], [12], [11]), user: 42, favorited: true)
+        try ContractCheck.check([player,other].allSatisfy { $0.detail?.counts.favorites == 53 }, "移动收藏夹时重复计数")
+        _ = try await library.submitInteraction(.favorite([7], [], [12]), user: 42, favorited: false)
+        try ContractCheck.check([player,other].allSatisfy { $0.detail?.counts == counts }, "取消收藏时未恢复计数")
+        _ = try await library.submitInteraction(.triple(7), user: 42)
+        library.completedShare(7)
+        try await wait { player.detail?.counts.shares == 412 && other.detail?.counts.shares == 412 }
+        let updated = VideoCounts(likes: 8648, comments: 360, coins: 402, favorites: 53, shares: 412)
+        try ContractCheck.check([player,other].allSatisfy { $0.hasTriple && $0.detail?.counts == updated }, "三连或分享未同步")
+        other.part?.episode = 101
+        other.engagement = Engagement()
+        other.detail?.counts = counts
+        _ = try await library.submitInteraction(.coin(7, 1), user: 42)
+        try ContractCheck.check(other.detail?.counts.coins == 401, "未更新投币数")
+        _ = try await library.submitInteraction(.episodeTriple(101), user: 42)
+        try ContractCheck.check(other.hasTriple && other.detail?.counts.coins == 402, "番剧应按现有硬币数计算差额")
+        print("PASS publication date, like, moving folders, coin, UGC/episode triples and share receipt")
+        let keep = other.comments
+        library.refreshComments(for: 7, delta: 1)
+        try ContractCheck.check(other.detail?.counts.comments == 361, "新增评论计数错误")
+        library.refreshComments(for: 7, delta: -1)
+        try ContractCheck.check(other.detail?.counts.comments == 360, "删除评论计数错误")
+        other.comments = keep
+        let unrelatedCounts = player.detail?.counts
+        player.part?.aid = 20
+        other.user = 42
+        other.video = detail.video
+        other.part?.episode = nil
+        other.engagement.favorite = false
+        _ = try await library.submitInteraction(.favorite([7], [], [11]), user: 42)
+        try await wait { other.detail?.counts == counts && other.engagement.favorite && PageFixture.count("/x/web-interface/archive/relation") == 1 }
+        try ContractCheck.check(player.detail?.counts == unrelatedCounts,
+                                "移出一个收藏夹时误清除全部收藏，或更新了另一稿件")
+        player.part?.aid = 7
+        print("PASS comment count changes and archive status after removal from one of several folders")
         let post = PostModel()
         post.items = [Post(["id_str": "9", "modules": ["module_stat": ["like": ["count": 5, "status": 0]]]])!]
         let changes = PostModel.likeChanges.sink { change in

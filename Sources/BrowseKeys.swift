@@ -143,6 +143,7 @@ enum BrowseKey: String, CaseIterable, Identifiable {
 
 struct InputPreferences: View {
     @AppStorage("trackpadActions") private var enabled = true
+    @AppStorage("pullToRefresh") private var pullToRefresh = true
     @AppStorage("trackpadSensitivity") private var sensitivity = 1.0
     @AppStorage("showCommandHints") private var hints = true
     @StateObject private var recorder = KeyRecorder()
@@ -153,6 +154,7 @@ struct InputPreferences: View {
                 Slider(value: $sensitivity, in: 0.5...2, step: 0.1) { Text("手势灵敏度") }
                 Text(sensitivity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }.disabled(!enabled)
+            Toggle("在列表顶部下拉刷新", isOn: $pullToRefresh)
             Toggle("连按两下 ⌘，第二下按住显示窗口快捷键", isOn: $hints)
             Text("按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍显示侧栏数字键。").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("自定义浏览快捷键") {

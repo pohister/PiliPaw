@@ -14,7 +14,7 @@ static struct rusage_info_v6 usage(void) {
     require(!proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&stats), @"cannot read own process counters");
     return stats;
 }
-static int throughput(NSString *file) {
+static int throughput(NSString *file, int speed) {
     VideoEngine *engine = [VideoEngine new];
     engine.diagnostics = YES;
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(150,150,640,360)
@@ -50,11 +50,11 @@ static int throughput(NSString *file) {
         }
         state = row;
     };
-    [engine openVideo:file audio:nil start:0 rate:3 volume:0 paused:NO];
+    [engine openVideo:file audio:nil start:0 rate:speed volume:0 paused:NO];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1800 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         require((window.occlusionState & NSWindowOcclusionStateVisible) != 0, @"not visible at start");
         require([state[@"width"] intValue] == 3840 && [state[@"height"] intValue] == 2160 &&
-            [state[@"fps"] doubleValue] > 59 && [state[@"rate"] doubleValue] == 3 &&
+            [state[@"fps"] doubleValue] > 59 && [state[@"rate"] doubleValue] == speed &&
             [state[@"hw"] isEqualToString:@"videotoolbox"] && [state[@"audio"] length], @"incorrect input");
         NSDictionary *first = state;
         uint64_t cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
@@ -70,9 +70,9 @@ static int throughput(NSString *file) {
             printf("process joules %.3f, footprint %.1f MiB\n",
                 ([state[@"energyNJ"] doubleValue] - [first[@"energyNJ"] doubleValue]) / 1e9,
                 [state[@"footprint"] doubleValue] / 1048576.0);
-            printf("4K60 3x wall %.3f played %.3f frames %d rate %.2f drops %d callbackGapMS %.2f renderMS %.2f syncMS %.2f stepMS %.2f cpu %.2f%%\n",
-                wall, time, frames, frames/wall, drops, maxGap, maxRender, maxSync*1000, maxStep*1000, used*100/wall);
-            require([state[@"decoderDrops"] intValue] == 0 && [state[@"poolSkips"] intValue] == 0 && fabs(time/wall-3)<.1, @"decoder, pool or speed");
+            printf("4K60 %dx wall %.3f played %.3f frames %d rate %.2f drops %d callbackGapMS %.2f renderMS %.2f syncMS %.2f stepMS %.2f cpu %.2f%%\n",
+                speed, wall, time, frames, frames/wall, drops, maxGap, maxRender, maxSync*1000, maxStep*1000, used*100/wall);
+            require([state[@"decoderDrops"] intValue] == 0 && [state[@"poolSkips"] intValue] == 0 && fabs(time/wall-speed)<.1, @"decoder, pool or speed");
             require((window.occlusionState & NSWindowOcclusionStateVisible) != 0, @"not visible");
             [engine close];
             [window orderOut:nil];
@@ -204,7 +204,7 @@ int main(int argc, const char *argv[]) {
         NSString *stream = NSProcessInfo.processInfo.environment[@"PILI_MEMORY_STREAM"];
         if (stream.length && [file isEqualToString:@"--memory"]) return idleMemory(stream);
         require([NSFileManager.defaultManager isReadableFileAtPath:file], @"file unavailable");
-        if (argc >= 3 && !strcmp(argv[2], "--throughput")) return throughput(file);
+        if (argc >= 3 && !strcmp(argv[2], "--throughput")) return throughput(file, argc >= 4 && !strcmp(argv[3], "--normal") ? 1 : 3);
         if (argc >= 3 && !strcmp(argv[2], "--release"))
             return releaseCheck(file, argc > 3 ? [NSString stringWithUTF8String:argv[3]] : nil);
         NSMutableArray<VideoEngine *> *engines = [NSMutableArray array];

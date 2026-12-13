@@ -91,6 +91,7 @@ enum Route {
     @Published var intro = ""
     @Published var hidden = true
     @Published var color = 0xffffff
+    @Published var bulletSize = 25
     @Published var mode = 1
     @Published var folders = [Folder]()
     @Published var checked = Set<Int>()
@@ -136,7 +137,7 @@ struct WorkPanel: View {
     @ObservedObject var library: Library
     let space: Workspace
     @StateObject var state = SheetState()
-    var api: BiliService { .shared }
+    var api: BiliService { library.api }
     var player: Playback { space.player ?? library.idlePlayer }
     var route: Route { space.route }
     var layout: (CGFloat, CGFloat) {
@@ -144,7 +145,7 @@ struct WorkPanel: View {
         case .playback: (1220, 770)
         case .confirm: (450, 215)
         case .comment: (630, 412)
-        case .bullet: (550, 320)
+        case .bullet: (590, 338)
         case .folder: (500, 365)
         case .favorite: (480, 500)
         case .share, .article, .catalog, .catalogLink, .reviews, .dynamicDetail, .topic, .socialCenter: (875, 645)
@@ -167,13 +168,14 @@ struct WorkPanel: View {
         }
         .tint(.bili)
     }
-    func send(_ action: Interaction, replyType: Int = 1, success: String = "操作成功", after: (() -> Void)? = nil) {
+    func send(_ action: Interaction, replyType: Int = 1, success: String = "操作成功",
+              favorited: Bool? = nil, after: (() -> Void)? = nil) {
         guard let user = library.account?.mid else {
             state.error = "请先登录账号"
             return
         }
         state.run {
-            let warning = try await api.submit(action, user: user, replyType: replyType)
+            let warning = try await library.submitInteraction(action, user: user, replyType: replyType, favorited: favorited)
             guard user == library.account?.mid else { return }
             library.presentation.close(space.id)
             if let after { after() }
@@ -192,9 +194,11 @@ struct WorkPanel: View {
                 HStack {
                     Spacer()
                     Button(title, role: .destructive) {
-                        send(action) {
-                            player.refreshEngagement()
-                            if case .deleteReply(let oid, _) = action { library.refreshComments(for: oid) }
+                        // Quick unfavorite confirms removal from every selected folder.
+                        let remaining: Bool? = if case .favorite = action { false } else { nil }
+                        send(action, favorited: remaining) {
+                            if case .follow = action { player.refreshEngagement() }
+                            if case .deleteReply(let oid, _) = action { library.refreshComments(for: oid, delta: -1) }
                             if space.player == nil { library.reloadAfterChange() }
                         }
                     }.disabled(state.busy)
@@ -203,54 +207,21 @@ struct WorkPanel: View {
         case .comment(let aid, let parent, let type):
             ReplyEditor(library: library, space: space, state: state, aid: aid, parent: parent, type: type)
         case .bullet(let video, let part, let time):
-            VStack(alignment: .leading, spacing: 14) {
-                Text(video.title + (video.live ? "" : " · " + clockText(time))).lineLimit(1).foregroundStyle(
-                    .secondary)
-                if !video.live {
-                    HStack {
-                        Picker("位置", selection: $state.mode) {
-                            Text("滚动").tag(1)
-                            Text("顶部").tag(5)
-                            Text("底部").tag(4)
-                        }.pointerHighlight().pickerStyle(.segmented)
-                        Picker("颜色", selection: $state.color) {
-                            Text("白色").tag(0xffffff)
-                            Text("粉色").tag(0xfb7299)
-                            Text("黄色").tag(0xffff00)
-                            Text("蓝色").tag(0x00a1d6)
-                            Text("绿色").tag(0x00ff80)
-                        }.pointerHighlight().frame(width: 140)
+            BulletComposer(state: state, video: video, part: part, time: time,
+                           cancel: { library.presentation.close(space.id) }) { message in
+                if video.live {
+                    send(.liveMessage(String(video.id.dropFirst(5)), message.text, mode: message.mode,
+                                      color: message.color), success: "已发送直播弹幕")
+                } else if let part {
+                    let command = Interaction.danmaku(part.bvid ?? video.id, part.id, Int(time * 1000), message.text,
+                                                      message.mode, message.color, fontSize: message.fontSize)
+                    send(command, success: "已发送弹幕") {
+                        guard player.part?.id == part.id else { return }
+                        let position = player.bullets.firstIndex { $0.start > message.start } ?? player.bullets.endIndex
+                        player.bullets.insert(message, at: position)
                     }
                 }
-                TextField("弹幕内容", text: $state.message, axis: .vertical).pointerHighlight().lineLimit(2...4).textFieldStyle(
-                    .roundedBorder)
-                HStack {
-                    Text("将以当前账号公开发送").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("发送弹幕") {
-                        if video.live {
-                            send(.liveMessage(String(video.id.dropFirst(5)), state.clean), success: "已发送直播弹幕")
-                        } else if let part {
-                            let text = state.clean
-                            send(
-                                .danmaku(
-                                    part.bvid ?? video.id, part.id, Int(time * 1000), text, state.mode, state.color),
-                                success: "已发送弹幕"
-                            ) {
-                                if player.part?.id == part.id {
-                                    player.bullets =
-                                        (player.bullets + [
-                                            Bullet(
-                                                start: time, text: text, color: state.color,
-                                                lane: state.mode == 5 ? 0 : 1, mode: state.mode)
-                                        ]).sorted { $0.start < $1.start }
-                                }
-                            }
-                        }
-                    }.hoverButtons(.borderedProminent).disabled(
-                        state.busy || state.clean.isEmpty || (!video.live && part == nil))
-                }
-            }.padding(20)
+            }
         case .replies(let oid, let parent, let type):
             ContentReplies(library: library, type: type, oid: oid, parent: parent, player: space.player) { EmptyView() }
         case .favorite(let ids, let from, let later): favorites(ids, from: from, later: later)
@@ -359,8 +330,9 @@ struct WorkPanel: View {
                         library.presentation.close(space.id)
                         return
                     }
-                    send(.favorite(ids, added, deleted), success: "收藏已更新") {
-                        if space.player == nil { library.reloadAfterChange() } else { player.refreshEngagement() }
+                    send(.favorite(ids, added, deleted), success: "收藏已更新",
+                         favorited: from == nil ? !state.checked.isEmpty : true) {
+                        if space.player == nil { library.reloadAfterChange() }
                     }
                 }.hoverButtons(.borderedProminent).disabled(
                     !state.folderLoaded || state.busy || ((from != nil || later) && state.checked.isEmpty))

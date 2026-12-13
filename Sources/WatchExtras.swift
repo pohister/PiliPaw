@@ -10,6 +10,7 @@ struct VideoActions: View {
         HStack(spacing: 12) {
             if player.video.season {
                 Button("点评", systemImage: "star.bubble") { library.show(.reviews(player.video)) }
+                    .labelStyle(.iconOnly).help("点评")
                 Menu(flags.seasonFollowed ? "追番状态" : "追番", systemImage: flags.seasonFollowed ? "heart.fill" : "heart") {
                     Button(flags.seasonFollowed ? "取消追番" : "追番") { player.toggleFollow(library) }
                     if flags.seasonFollowed, let sid = Int(player.video.id.dropFirst(2)) {
@@ -19,13 +20,12 @@ struct VideoActions: View {
                             }
                         }
                     }
-                }.fixedSize()
+                }.fixedSize().labelStyle(.iconOnly).help("追番状态")
             }
             if player.aid > 0 {
-                Button(flags.liked ? "已赞" : "点赞", systemImage: flags.liked ? "hand.thumbsup.fill" : "hand.thumbsup") {
-                    library.vote(.video(player.aid), current: flags.liked ? 1 : 0)
-                }.tint(Color.reaction(flags.liked))
-                Menu(flags.coins > 0 ? "已投 \(flags.coins)" : "投币", systemImage: "centsign.circle") {
+                VideoLikeButton(player: player, library: library, count: detail.counts.likes, liked: flags.liked)
+                    .fixedSize().pointerHighlight()
+                Menu(detail.counts.coins.map(countText) ?? "—", systemImage: "centsign.circle") {
                     ForEach([1, 2], id: \.self) { count in
                         Button("投 \(count) 枚硬币") {
                             library.show(
@@ -37,23 +37,25 @@ struct VideoActions: View {
                     Button("一键三连") {
                         player.confirmTriple(library)
                     }
-                }.fixedSize().tint(Color.reaction(flags.coins > 0))
-                Button(flags.favorite ? "已收藏" : "收藏", systemImage: flags.favorite ? "star.fill" : "star") {
-                    library.show(.favorite([player.aid], nil), login: true)
-                }.tint(Color.reaction(flags.favorite))
+                }.fixedSize().tint(Color.reaction(flags.coins > 0)).accessibilityLabel("投币")
+                    .help("投币 · 共 \(detail.counts.coins.map(String.init) ?? "—") 枚，已投 \(flags.coins) 枚")
+                Button(detail.counts.favorites.map(countText) ?? "—", systemImage: flags.favorite ? "star.fill" : "star") {
+                    library.show(.favorite([player.aid], nil), login: true, player: player)
+                }.tint(Color.reaction(flags.favorite)).accessibilityLabel(flags.favorite ? "已收藏" : "收藏")
+                    .help("收藏 · \(detail.counts.favorites.map(String.init) ?? "—")")
+                Button(detail.counts.shares.map(countText) ?? "—", systemImage: "square.and.arrow.up") {
+                    library.show(.share(SharedPlayback(player)), player: player)
+                }.tint(.primary).accessibilityLabel("分享").help("分享 · \(detail.counts.shares.map(String.init) ?? "—")")
                 if !player.video.season {
-                Button(player.inWatchLater ? "移出稍后再看" : player.laterKnown ? "稍后再看" : "加入稍后再看", systemImage: player.inWatchLater ? "clock.badge.checkmark" : "clock.badge.plus") {
-                    player.toggleLater(library)
-                }.help(player.laterKnown ? "稍后再看" : "站点未返回加入状态，点击可加入")
+                    let later = player.inWatchLater ? "移出稍后再看" : "加入稍后再看"
+                    Button(later, systemImage: player.inWatchLater ? "clock.badge.checkmark" : "clock") {
+                        player.toggleLater(library)
+                    }.tint(Color.reaction(player.inWatchLater)).labelStyle(.iconOnly).help(later)
                 }
-            }
-            Button("发弹幕", systemImage: "text.bubble") {
-                library.show(.bullet(player.video, player.part, player.clock.time), login: true, player: player)
             }
             Spacer(minLength: 0)
             Menu("更多", systemImage: "ellipsis") {
                 Button("本机笔记") { library.show(.notes, player: player) }
-                Button("弹幕列表") { library.show(.bullets, player: player) }
                 Button("播放队列") { library.show(.queue, player: player) }
                 if let mid = detail.video.mid {
                     Button("私信 UP 主") { library.show(.chat(mid, detail.video.author), login: true) }
@@ -68,8 +70,13 @@ struct VideoActions: View {
                     Text(error)
                     Button("重试读取互动状态", action: player.refreshEngagement)
                 }
+                if let error = player.countsError {
+                    Text(error)
+                    Button("重试读取互动数量", action: player.readCounts)
+                }
             }.fixedSize().labelStyle(.iconOnly)
-        }.hoverButtons(.borderless).hoverMenus(.borderlessButton).menuIndicator(.hidden).font(.callout)
+        }.hoverButtons(.borderless).hoverMenus(.borderlessButton).menuIndicator(.hidden)
+            .font(.callout.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.82)
         if !player.tags.isEmpty {
             ScrollView(.horizontal) {
                 HStack {
@@ -201,41 +208,12 @@ struct BulletList: View {
                 let rows =
                     state.keyword.isEmpty
                     ? player.bullets : (search.result?.key == key ? search.result?.rows ?? [] : [])
-                List {
-                    ForEach(rows.indices, id: \.self) { index in
-                        let bullet = rows[index]
-                        HStack {
-                            Button(clockText(bullet.start)) {
-                                player.seek(bullet.start)
-                                player.window?.makeKeyAndOrderFront(nil)
-                            }.hoverButtons(.borderless)
-                            let action = BarrageAction(player: player, bullet: bullet)
-                            Text(bullet.text).textSelection(.enabled)
-                            Spacer()
-                            Menu {
-                                Button("复制弹幕", action: action.copy)
-                                if action.canReport { Button("举报…", action: action.report) }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                            }.hoverMenus(.borderlessButton).fixedSize().help("复制或举报弹幕")
-                            if action.canLike {
-                                let liked = library.likedBullets.contains(bullet.id)
-                                Button(liked ? "取消赞" : "赞") { action.like(library) }
-                                    .foregroundStyle(Color.reaction(liked))
-                            }
-                            if !bullet.owner.isEmpty {
-                                Button("屏蔽此人") {
-                                    action.block(sender: true)
-                                    state.feedback = "已屏蔽这位用户"
-                                }
-                            }
-                            Button("屏蔽") {
-                                action.block(sender: false)
-                                state.feedback = "已加入屏蔽词"
-                            }
-                        }
-                    }
-                }.task(id: key) { await search.update(key, rows: player.bullets) }
+                BulletTable(player: player, library: library, state: state, rows: rows, revision: key.revision,
+                            query: key.text, liked: library.likedBullets)
+                    .task(id: key) { await search.update(key, rows: player.bullets) }
+                if rows.isEmpty && search.result?.key == key {
+                    Text("未找到匹配的弹幕").foregroundStyle(.secondary)
+                }
                 if let feedback = state.feedback { Text(feedback) }
             }
         }.padding().onAppear {

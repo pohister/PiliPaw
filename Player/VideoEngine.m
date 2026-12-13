@@ -13,13 +13,46 @@
 #endif
 
 @interface VideoSurface : NSView
+@property (nonatomic, readonly) AVSampleBufferDisplayLayer *videoLayer;
+@property (nonatomic) CGSize pictureInPictureSize;
 @end
 @implementation VideoSurface
-- (CALayer *)makeBackingLayer {
-    AVSampleBufferDisplayLayer *layer = [AVSampleBufferDisplayLayer layer];
-    layer.videoGravity = AVLayerVideoGravityResizeAspect;
-    layer.backgroundColor = NSColor.blackColor.CGColor;
-    return layer;
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.wantsLayer = YES;
+        self.layer.backgroundColor = NSColor.blackColor.CGColor;
+        // The video needs independent render bounds while AVKit hosts its
+        // contents. Never resize the SwiftUI backing view to the PiP size.
+        _videoLayer = [AVSampleBufferDisplayLayer layer];
+        _videoLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _videoLayer.frame = self.bounds;
+        [self.layer addSublayer:_videoLayer];
+    }
+    return self;
+}
+- (void)layout {
+    [super layout];
+    [self layoutVideo];
+}
+- (void)setPictureInPictureSize:(CGSize)size {
+    _pictureInPictureSize = size;
+    [self layoutVideo];
+}
+- (void)layoutVideo {
+    CGRect frame = self.bounds;
+    if (CGRectIsEmpty(frame)) return;
+    CGSize render = _pictureInPictureSize;
+    if (render.width > 0 && render.height > 0) {
+        // AVKit draws the bounds in the floating panel, but uses the frame
+        // in the source window as its return target. Exclude letterboxing.
+        frame = AVMakeRectWithAspectRatioInsideRect(render, frame);
+    } else { render = frame.size; }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _videoLayer.bounds = (CGRect){CGPointZero,render};
+    _videoLayer.position = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    _videoLayer.affineTransform = CGAffineTransformMakeScale(frame.size.width / render.width, frame.size.height / render.height);
+    [CATransaction commit];
 }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
@@ -99,12 +132,15 @@ static void trackPeak(atomic_uint *peak, CFTimeInterval seconds) {
     CFTimeInterval _expandAfter;
 }
 
+- (CGSize)pictureInPictureSize { return ((VideoSurface *)_view).pictureInPictureSize; }
+- (void)setPictureInPictureSize:(CGSize)size { ((VideoSurface *)_view).pictureInPictureSize = size; }
+
 - (instancetype)init {
     if ((self = [super init])) {
         _view = [[VideoSurface alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
-        _view.wantsLayer = YES;
+        _videoLayer = ((VideoSurface *)_view).videoLayer;
         _allocationLimit = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @8};
-        _display = ((AVSampleBufferDisplayLayer *)_view.layer).sampleBufferRenderer;
+        _display = _videoLayer.sampleBufferRenderer;
         _control = dispatch_queue_create("native.mpv.control", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_attr_t renderAttr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL, QOS_CLASS_USER_INTERACTIVE, 0);

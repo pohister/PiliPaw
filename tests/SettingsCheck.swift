@@ -38,6 +38,7 @@ import SwiftUI
         for (query, page, block) in [
             ("无痕播放与搜索", SettingsPage.privacy, nil as String?),
             ("多窗口 内存", .network, "releasePausedVideo"),
+            ("下滑刷新", .input, "keys"), ("下拉刷新", .input, "keys"),
             ("显示相关推荐", .general, "intro"), ("还原档位", .playback, "speed"),
             ("WebDAV 密码", .backups, "webdav"), ("直播 恢复前缓存", .network, "liveBuffer"),
             ("触控板 灵敏度", .input, "keys"), ("屏蔽复制视频简介的评论", .replies, "suppress"),
@@ -53,7 +54,7 @@ import SwiftUI
         guard let window = NSApp.windows.first(where: { $0.title == "设置检查" }), let root = window.contentView
         else { throw ClientError("未创建设置窗口") }
         let directory = URL(
-            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.3/ui/settings",
+            fileURLWithPath: UserDefaults.standard.string(forKey: "out") ?? "test-results/1.0.4/ui/settings",
             isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         print("Initial", root.bounds.size)

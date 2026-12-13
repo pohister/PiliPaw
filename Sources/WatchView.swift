@@ -28,30 +28,35 @@ struct WatchView: View {
     var body: some View {
         GeometryReader { proxy in
             let videoOnly = player.mini || player.theater || player.fullScreen || player.local || player.video.live
-            let sideWidth = videoOnly || tabs.isEmpty ? 0 : min(425, max(280, proxy.size.width * 0.32))
-            let leftWidth = max(0, proxy.size.width - (sideWidth > 0 ? sideWidth + 1 : 0))
-            let height = videoOnly ? proxy.size.height : min(leftWidth * 9 / 16, proxy.size.height * 0.76)
+            let size = player.windowReturn?.end ?? proxy.size
+            let progress = player.windowReturn?.progress(at: proxy.size) ?? 1
+            let sideWidth = videoOnly || tabs.isEmpty ? 0 : min(425, max(280, size.width * 0.32))
+            let occupied = sideWidth > 0 ? sideWidth + 1 : 0
+            let leftWidth = max(0, proxy.size.width - occupied * progress)
+            let bottom = videoOnly ? 0 : size.height - min(max(0, size.width - occupied) * 9 / 16, size.height * 0.76)
+            let height = max(0, proxy.size.height - bottom * progress)
             HStack(alignment: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     stage(width: leftWidth).frame(width: leftWidth, height: height)
                     if !videoOnly {
-                        ScrollView { description }.id(player.video.id)
+                        ScrollView { description }.id(player.video.id).opacity(progress)
                     }
                 }.frame(width: leftWidth)
                 if sideWidth > 0 {
                     Divider()
                     // The two retained scroll views trade places during a swipe.
                     // Keep one pull recognizer on the stationary sidebar.
-                    PlayerSidebar(selection: $player.panel, tabs: tabs, content: panelScroll)
+                    PlayerSidebar(selection: $player.panel, tabs: tabs, commentCount: player.detail?.counts.comments, content: panelScroll)
                         .id(player.video.id)
                         .frame(width: sideWidth)
+                        .opacity(progress)
                         .pullToRefresh(id: [player.video.id, player.panel.rawValue, String(player.commentSort)],
                                        enabled: canRefreshSidebar) {
-                            if player.panel == .comments { player.resetComments() }
+                            if player.panel == .comments { player.resetComments(); player.readCounts() }
                             else if player.panel == .related { player.refreshRelated() }
                         }
                 }
-            }
+            }.frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading).clipped()
         }
         .onChange(of: player.video.title, initial: true) { _, title in player.window?.title = title }
         .onChange(of: player.video.id, initial: true) { _, id in
@@ -63,7 +68,7 @@ struct WatchView: View {
             ForEach([1, 2], id: \.self) { count in
                 if count + player.engagement.coins <= 2 {
                     Button("投 \(count) 枚硬币", role: .destructive) {
-                        library.perform(.coin(player.aid, count), "投币成功", then: player.refreshEngagement)
+                        library.perform(.coin(player.aid, count), "投币成功")
                     }
                 }
             }
@@ -149,9 +154,19 @@ struct WatchView: View {
                         Text(player.video.title).lineLimit(2)
                     }.foregroundStyle(.white).padding()
                 }
-                TimedOverlay(player: player, clock: player.clock, theater: player.toggleTheater, library: library)
-                    .allowsHitTesting(!player.controlsLocked)
-                PlayerIndicators(clock: player.clock, stats: player.statsVisible)
+                if player.showingPiP {
+                    Color.black
+                    Button { player.pip?.toggle() } label: {
+                        VStack(spacing: 10) {
+                            Image(systemName: "pip.exit").font(.system(size: 32))
+                            Text("收回画中画").font(.headline)
+                        }.padding().contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.white.opacity(0.86)).help("收回画中画（P）")
+                } else {
+                    TimedOverlay(player: player, clock: player.clock, theater: player.toggleTheater, library: library)
+                        .allowsHitTesting(!player.controlsLocked)
+                    PlayerIndicators(clock: player.clock, stats: player.statsVisible)
+                }
                 if !player.questions.isEmpty { BranchOptions(player: player, clock: player.clock) }
                 if player.controlsVisible {
                     if player.mini { MiniTransport(player: player, clock: player.clock, library: library) }
@@ -219,11 +234,13 @@ struct WatchView: View {
                         }.controlSize(.small)
                     }
                     Spacer()
-                    HStack(spacing: 12) {
-                        Label(countText(detail.video.views), systemImage: "play.rectangle")
-                        Label(countText(detail.likes), systemImage: "hand.thumbsup")
-                        Label(countText(detail.comments), systemImage: "bubble.right")
-                    }.labelStyle(CompactLabel()).foregroundStyle(.secondary).font(.callout)
+                    let published = player.video.season ? player.part?.stats.published ?? 0 : detail.published
+                    if published > 0 {
+                        let date = Date(timeIntervalSince1970: TimeInterval(published))
+                        Text(date, format: .dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
+                            .foregroundStyle(.secondary).font(.callout).lineLimit(1)
+                            .help("发布时间 · " + date.formatted(date: .long, time: .standard))
+                    }
                 }
                 VideoActions(library: library, player: player, detail: detail)
                 if !detail.summary.isEmpty {
@@ -243,9 +260,6 @@ struct WatchView: View {
                 library.toggleBookmark(player.video)
             }.help(saved ? "移除本机书签" : "加入本机书签")
             CacheButton(library: library, player: player, cache: library.cache)
-            Button("分享", systemImage: "square.and.arrow.up") {
-                library.show(.share(SharedPlayback(player)))
-            }.help("分享")
             Button("刷新", systemImage: "arrow.clockwise", action: player.reload).help("刷新（⌘R）")
         }
         .fixedSize().labelStyle(.iconOnly).hoverButtons(.borderless)
@@ -397,7 +411,8 @@ struct Transport: View {
                     HStack(spacing: 5) {
                         Button(action: player.mute) {
                             Image(systemName: player.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        }.help("静音")
+                                .frame(width: 23, height: 20).contentShape(Rectangle())
+                        }.help(player.volume == 0 ? "取消静音" : "静音").accessibilityLabel("音量开关")
                         if !compact {
                             Slider(value: $player.volume, in: 0...100, onEditingChanged: player.volumeEditing)
                                 .controlSize(.small).frame(width: 52)

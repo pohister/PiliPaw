@@ -25,6 +25,10 @@ import WebKit
                 return
             }
             NSApp.finishLaunching()
+            if CommandLine.arguments.contains("--backup") {
+                try backup()
+                return
+            }
             if CommandLine.arguments.contains("--navigation") {
                 try await LoadingCheck.run()
                 return
@@ -158,11 +162,14 @@ import WebKit
         d.set("only-local", forKey: "identity")
         d.set(true, forKey: "syncProgress")
         d.set(8.5, forKey: "bulletDuration")
+        d.set(false, forKey: "pullToRefresh")
         let result = try SettingsArchive.encode(from: d)
         let body = String(decoding: result, as: UTF8.self)
         try check(!body.contains("only-local") && !body.contains("syncProgress"), "设置备份隐私")
         d.set(1, forKey: "bulletDuration")
+        d.set(true, forKey: "pullToRefresh")
         try SettingsArchive.restore(result, into: d)
+        try check(!d.bool(forKey: "pullToRefresh"), "未恢复下拉刷新开关")
         try check(d.double(forKey: "bulletDuration") == 8.5 && d.bool(forKey: "incognito"), "恢复设置")
         let wrong = SettingsArchive(version: 1, toggles: [:], numbers: ["bulletDuration": -2], strings: [:])
         do {

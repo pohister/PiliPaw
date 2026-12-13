@@ -2,12 +2,14 @@ import SwiftUI
 
 struct SharedPlayback {
     let video: Video
+    let aid: Int
     let page: Int?
     let time: Int
     @MainActor init(_ player: Playback) {
         var snapshot = player.video
         if let episode = player.part?.episode ?? player.offline?.episode { snapshot.requestedEpisode = episode }
         video = snapshot
+        aid = snapshot.live ? 0 : player.aid
         if let part = player.part, let detail = player.detail, detail.parts.count > 1, !snapshot.season,
             let index = detail.parts.firstIndex(where: { $0.id == part.id })
         {
@@ -53,11 +55,19 @@ private struct VideoShareContent: View {
                 }
                 Spacer()
                 if let url = target.link(timed: model.timed) {
-                    ShareLink(item: url) { Label("系统分享", systemImage: "square.and.arrow.up") }
+                    SystemVideoShare(url: url) { error in
+                        if let error {
+                            model.error = error.localizedDescription
+                        } else {
+                            library.completedShare(target.aid)
+                        }
+                    }.fixedSize()
                     Button("复制链接") {
                         NSPasteboard.general.clearContents()
-                        model.status =
-                            NSPasteboard.general.setString(url.absoluteString, forType: .string) ? "链接已复制" : "无法写入剪贴板"
+                        if NSPasteboard.general.setString(url.absoluteString, forType: .string) {
+                            model.status = "链接已复制"
+                            library.completedShare(target.aid)
+                        } else { model.error = "无法写入剪贴板" }
                     }
                 }
             }
@@ -96,14 +106,66 @@ private struct VideoShareContent: View {
     }
 }
 
+// ShareLink doesn't report whether the system picker completed or was cancelled.
+private struct SystemVideoShare: NSViewRepresentable {
+    let url: URL
+    let finish: (Error?) -> Void
+
+    final class ShareButton: NSButton, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+        var item: SystemVideoShare?
+        @objc func share() {
+            guard let item else { return }
+            let picker = NSSharingServicePicker(items: [item.url])
+            picker.delegate = self
+            picker.show(relativeTo: bounds, of: self, preferredEdge: .minY)
+        }
+        func sharingServicePicker(_ picker: NSSharingServicePicker,
+                                  delegateFor service: NSSharingService) -> NSSharingServiceDelegate? { self }
+        func sharingService(_ service: NSSharingService, didShareItems items: [Any]) { item?.finish(nil) }
+        func sharingService(_ service: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+            if (error as NSError).code != NSUserCancelledError { item?.finish(error) }
+        }
+    }
+    func makeNSView(context: Context) -> ShareButton {
+        let button = ShareButton(title: "系统分享", target: nil, action: #selector(ShareButton.share))
+        button.target = button
+        button.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        return button
+    }
+    func updateNSView(_ view: ShareButton, context: Context) { view.item = self }
+}
+
+extension Library {
+    func completedShare(_ aid: Int) {
+        guard aid > 0 else { return }
+        let user = account?.mid
+        Task {
+            do {
+                var count: Int?
+                if let user {
+                    let response = try await api.request("/x/web-interface/share/add", form: ["aid": String(aid)], user: user)
+                    count = Int(response.text("data"))
+                }
+                if count == nil { count = try await api.videoCounts(aid).shares }
+                guard let count, count >= 0 else { throw ClientError("站点未返回分享数") }
+                for player in presentation.players + [idlePlayer] where player.aid == aid {
+                    player.detail?.counts.shares = count
+                }
+            } catch { flash("分享已完成，更新分享数失败 · " + error.localizedDescription) }
+        }
+    }
+}
+
 struct VideoSharePlan: Identifiable {
     let id = UUID()
     let owner: Int
     let recipients: [CommunityRow]
     let card: Video
+    let aid: Int
     let message: String
 
-    init(owner: Int, recipients: [CommunityRow], card: Video, note: String, link: URL?) throws {
+    init(owner: Int, recipients: [CommunityRow], card: Video, note: String, link: URL?, aid: Int? = nil) throws {
         guard owner > 0, !recipients.isEmpty,
             recipients.allSatisfy({ $0.mid > 0 && $0.mid != owner }),
             Set(recipients.map(\.mid)).count == recipients.count
@@ -115,6 +177,7 @@ struct VideoSharePlan: Identifiable {
         self.owner = owner
         self.recipients = recipients
         self.card = card
+        self.aid = aid ?? card.aid ?? 0
         self.message = [link?.absoluteString, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
     func check(_ user: Int?) throws {
@@ -150,8 +213,8 @@ struct VideoSharePlan: Identifiable {
                 status = ""
             }
             do {
-                let video = try await BiliService.shared.publicShareVideo(target.video)
-                let plan = try VideoSharePlan(owner: owner, recipients: rows, card: video, note: text, link: link)
+                let video = try await library.api.publicShareVideo(target.video)
+                let plan = try VideoSharePlan(owner: owner, recipients: rows, card: video, note: text, link: link, aid: target.aid)
                 try plan.check(library.account?.mid)
                 review = plan
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
@@ -174,12 +237,13 @@ struct VideoSharePlan: Identifiable {
                 var sent = false
                 do {
                     try plan.check(library.account?.mid)
-                    try await BiliService.shared.chatSend(.share(plan.card), to: entry.mid, user: plan.owner)
+                    try await library.api.chatSend(.share(plan.card), to: entry.mid, user: plan.owner)
                     sent = true
                     try plan.check(library.account?.mid)
+                    if done == 0 { library.completedShare(plan.aid) }
                     selected.removeAll { $0.mid == entry.mid }
                     if !plan.message.isEmpty {
-                        try await BiliService.shared.chatSend(.text(plan.message), to: entry.mid, user: plan.owner)
+                        try await library.api.chatSend(.text(plan.message), to: entry.mid, user: plan.owner)
                         try plan.check(library.account?.mid)
                     }
                     done += 1

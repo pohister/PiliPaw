@@ -409,8 +409,14 @@ actor BiliService {
         guard !parts.isEmpty else { throw ClientError("没有找到可用分集") }
         return Detail(
             video: video, aid: data.int("aid"), summary: data.text("desc"), parts: parts,
-            avatar: https(data.object("owner").text("face")), likes: data.object("stat").int("like"),
-            comments: data.object("stat").int("reply"), collection: Self.collection(data, author: video.author))
+            avatar: https(data.object("owner").text("face")), counts: .read(data.object("stat")),
+            published: data.int("pubdate"), collection: Self.collection(data, author: video.author))
+    }
+
+    func videoCounts(_ aid: Int) async throws -> VideoCounts {
+        let data = try await request("/x/web-interface/view", ["aid": String(aid)]).object("data")
+        guard data.int("aid") == aid, !data.object("stat").isEmpty else { throw ClientError("该视频暂无互动数据") }
+        return .read(data.object("stat"))
     }
 
     private var requestedQuality: String {
@@ -658,8 +664,7 @@ extension BiliService {
         info.views = data.object("stat").int("views")
         return Detail(
             video: info, aid: first.aid ?? 0, summary: data.text("evaluate"), parts: parts,
-            avatar: https(up.text("avatar")), likes: data.object("stat").int("likes"),
-            comments: data.object("stat").int("reply"), collection: Self.collection(data, author: video.author))
+            avatar: https(up.text("avatar")), collection: Self.collection(data, author: video.author))
     }
 
     func episodeSources(_ ep: Int, cid: Int, preferHEVC: Bool) async throws -> [Source] {

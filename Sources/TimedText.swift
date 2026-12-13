@@ -11,6 +11,7 @@ struct Bullet: Hashable {
     var weight = 0
     var motion: BarrageMotion?
     var isEmoji = false
+    var fontSize = 25
     var rolling: Bool { mode == 1 || mode == 6 }
 
     // Animated nodes may carry hundreds of keyframes. Equality still checks the

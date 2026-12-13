@@ -196,11 +196,11 @@ import zlib
             throw ClientError("无效表达式被接受")
         } catch let issue as ClientError where issue.message.contains("正则") {}
         print("PASS · account keyword, regular expression validation and UID CRC32 (offline)")
-        // Fields 2 (progress), 3 (mode), 5 (RGB), 7 (content), 9 (weight), 12 (id).
-        let row: [UInt8] = [16, 0xdc, 11, 24, 6, 40, 0x80, 0x02, 58, 3, 97, 98, 99, 72, 7, 98, 2, 49, 50]
+        // Fields 2 (progress), 3 (mode), 4 (size), 5 (RGB), 7 (content), 9 (weight), 12 (id).
+        let row: [UInt8] = [16, 0xdc, 11, 24, 6, 32, 18, 40, 0x80, 0x02, 58, 3, 97, 98, 99, 72, 7, 98, 2, 49, 50]
         let parsed = try BarrageDecoder.segment(Data([10, UInt8(row.count)] + row))
         try check(
-            parsed.count == 1 && parsed[0].start == 1.5 && parsed[0].mode == 6 && parsed[0].color == 256
+            parsed.count == 1 && parsed[0].start == 1.5 && parsed[0].mode == 6 && parsed[0].color == 256 && parsed[0].fontSize == 18
                 && parsed[0].text == "abc" && parsed[0].weight == 7 && parsed[0].id == "12", "分段弹幕")
         for invalid: [UInt8] in [[10, 20, 1], [0x80], [10, 2, 58, 80], [10] + Array(repeating: 0xff, count: 10)] {
             do {
