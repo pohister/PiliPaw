@@ -348,7 +348,9 @@ final class PagingFixture: URLProtocol {
         let library = Library()
         let child = SheetState()
         let next = CommentPageRequest(oid: 42, type: 17, root: 1, sort: 2, page: 2, user: nil)
-        _ = child.commentPreview.prepare(key: next) { _ in [reply(3, to: 2), reply(4, to: 3)] }
+        _ = child.commentPreview.prepare(key: next) { _ in
+            CommentPage(rows: [reply(3, to: 2), reply(4, to: 3)], more: false)
+        }
         try await child.fetchComments(42, in: library, type: 17, parent: state.nestedComment(selected))
         try check(child.page == 2 && !child.more && state.page == 1 && child.displayedComments(parent: selected).map(\.id) == [4, 3],
                   "嵌套回复没有复用同根续页、去重或找回先到达的后代")
@@ -484,10 +486,15 @@ final class PagingFixture: URLProtocol {
         _ = NSApplication.shared
         let taps = CommandLine.arguments.contains("--dynamic-taps")
         let profile = CommandLine.arguments.contains("--space")
-        if taps || profile || CommandLine.arguments.contains("--scroll-hit") {
+        let discussion = CommandLine.arguments.contains("--discussion")
+        let threadScroll = CommandLine.arguments.contains("--thread-scroll")
+        if threadScroll { NSApp.setActivationPolicy(.accessory) }
+        if taps || profile || discussion || threadScroll || CommandLine.arguments.contains("--scroll-hit") {
             Task { @MainActor in
                 do {
-                    if profile { try await space() }
+                    if threadScroll { try await measureThread() }
+                    else if discussion { try await discussionWindows() }
+                    else if profile { try await space() }
                     else if taps { try await dynamicTaps() }
                     else { try await scrollHit() }
                     exit(0)
@@ -501,6 +508,11 @@ final class PagingFixture: URLProtocol {
         }
         NSApp.finishLaunching()
         do {
+            if let i = CommandLine.arguments.firstIndex(of: "--public-thread"),
+               let oid = CommandLine.arguments.dropFirst(i + 1).first.flatMap(Int.init) {
+                try await publicThread(oid)
+                return
+            }
             if CommandLine.arguments.contains("--dynamic-scroll") {
                 try await dynamicScroll()
                 return

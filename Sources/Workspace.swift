@@ -25,7 +25,7 @@ enum Route {
     case catalogLink(CatalogKind, String)
     case reviews(Video)
     case repliesFor(Int, Int, String)
-    case dynamicDetail(String)
+    case dynamicDetail(String, comments: Bool = false)
     case topic(SocialTarget)
     case socialCenter, liveTools, myReplies, privacy, devices, sponsors, playbackRoutes
     case shelves(Int?)
@@ -96,7 +96,7 @@ enum Route {
     @Published var folders = [Folder]()
     @Published var checked = Set<Int>()
     @Published var comments = [Comment]()
-    let commentPreview = PageBuffer<[Comment]>()
+    let commentPreview = PageBuffer<CommentPage>()
     @Published var page = 0
     @Published var more = true
     @Published var sort = 2
@@ -109,11 +109,12 @@ enum Route {
     @Published var confirmDelete = false
     @Published var confirmRemove = false
     @Published var selected: Int?
-    let api = BiliService.shared
+    let api: BiliService
     var clean: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var operationTask: Task<Void, Never>?
-    init(parent: Comment? = nil) {
+    init(parent: Comment? = nil, api: BiliService = .shared) {
+        self.api = api
         self.parent = parent
         sort = parent?.previewSort ?? 2
     }
@@ -245,7 +246,8 @@ struct WorkPanel: View {
         case .catalog(let kind): CatalogView(library: library, kind: kind)
         case .catalogLink(let kind, let input): CatalogView(library: library, kind: kind, initial: input)
         case .reviews(let video): ReviewsView(library: library, video: video)
-        case .dynamicDetail(let id): DynamicView(library: library, mid: nil, initialID: id)
+        case .dynamicDetail(let id, let comments):
+            DynamicView(library: library, mid: nil, initialID: id, startAtComments: comments)
         case .topic(let topic): DynamicView(library: library, mid: nil, initialTopic: topic)
         case .socialCenter: SocialCenter(library: library)
         case .liveTools: LiveTools(library: library, player: player)

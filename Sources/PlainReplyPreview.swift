@@ -26,8 +26,6 @@ import SwiftUI
         super.init(frame: frame)
         thread.isLink = true
         addSubview(thread)
-        thread.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
-            .mouseEnteredAndExited], owner: thread))
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -122,7 +120,8 @@ import SwiftUI
             row.body.frame = NSRect(x: 9 + leading, y: y, width: max(1, usable - leading), height: height)
             y += height + 7
         }
-        thread.frame = NSRect(x: 5, y: y, width: min(usable + 8, thread.linkWidth), height: 17)
+        let top = rows.isEmpty ? 0 : y - 7
+        thread.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -137,14 +136,13 @@ import SwiftUI
         private var uploader = false
         var isName = false
         var isLink = false
-        var linkWidth: CGFloat { ceil(label.size().width) + 8 }
+        override var pressedAlpha: CGFloat { isLink ? 1 : super.pressedAlpha }
         private var activate: (() -> Void)?
         private var pieces = [Comment.Piece]()
         private var runs: CommentRuns?
         private var duration: Double = 0
         private var aid: Int?
         private weak var player: Playback?
-        private var hovered = false { didSet { needsDisplay = true } }
         override var isFlipped: Bool { true }
 
         func bind(_ text: String, font: NSFont, color: NSColor, uploader: Bool = false, action: @escaping () -> Void) {
@@ -202,16 +200,7 @@ import SwiftUI
             }
         }
         @objc private func trigger() { activate?() }
-        override func mouseEntered(with event: NSEvent) { hovered = true }
-        override func mouseExited(with event: NSEvent) { hovered = false }
         override func draw(_ dirtyRect: NSRect) {
-            if hovered && isEnabled {
-                let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-                PlainReplyPreview.accent.withAlphaComponent(0.12).setFill()
-                shape.fill()
-                PlainReplyPreview.accent.withAlphaComponent(0.44).setStroke()
-                shape.stroke()
-            }
             if let runs { runs.draw() }
             else {
                 var text = bounds
@@ -228,7 +217,7 @@ import SwiftUI
                                                        width: badge.width, height: badge.height),
                                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 }
-                if isLink { text = text.insetBy(dx: 4, dy: 1) }
+                if isLink { text = text.insetBy(dx: 9, dy: floor((text.height - 15) / 2)) }
                 label.draw(with: text, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
             }
         }

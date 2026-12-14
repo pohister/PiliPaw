@@ -467,16 +467,15 @@ private struct BindingFixture: View {
             }
             root.previewPage = 1
             var panel = try await open(.replies(42, root, type: 17)).panel
-            func findScroll(_ view: NSView) -> NSScrollView? {
-                if let scroll = view as? NSScrollView { return scroll }
-                return view.subviews.compactMap(findScroll).first
+            func body(_ view: NSView, _ text: String) -> NSView? {
+                if let button = view as? PlainComment.TextButton, button.accessibilityLabel() == text { return button }
+                for child in view.subviews { if let match = body(child, text) { return match } }
+                return nil
             }
             for id in 2...3 {
                 try await Task.sleep(for: .milliseconds(280))
-                guard let scroll = findScroll(panel.contentView!) else { throw ClientError("评论区未挂载") }
-                let clip = scroll.contentView
-                // First reply body in a fixed, one-line comment fixture.
-                let point = clip.convert(CGPoint(x: 40, y: clip.isFlipped ? 192 : clip.bounds.height - 192), to: nil)
+                guard let row = body(panel.contentView!, "第\(id)层回复的完整正文") else { throw ClientError("缺少回复正文") }
+                let point = row.convert(CGPoint(x: 16, y: row.bounds.midY), to: nil)
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
@@ -1082,6 +1081,22 @@ extension PanelCheck {
         try capture("rich-expanded")
         try check(show.title == "收起", "无法展开")
         print("PASS rich expansion")
+
+        let plain = Comment(id: 46, author: "长评", avatar: "", vip: false,
+                            text: (1...12).map { "换行 \($0) 👍🏼" }.joined(separator: "\n"), likes: 5)
+        player.comments = [plain]
+        try await Task.sleep(for: .milliseconds(150))
+        guard let message = all(v).compactMap({ $0 as? PlainComment.TextButton })
+            .first(where: { $0.accessibilityLabel() == plain.text }),
+            let toggle = message.superview?.subviews.compactMap({ $0 as? NSButton })
+                .first(where: { $0.title == "显示更多" && !$0.isHidden }) else { throw ClientError("换行长评未折叠") }
+        let collapsed = message.frame.height
+        toggle.performClick(nil)
+        try await wait("纯文本长评展开后缺行") { message.frame.height > collapsed * 1.8 && toggle.title == "收起" }
+        try capture("plain-expanded")
+        toggle.performClick(nil)
+        try await wait("纯文本长评未能再次折叠") { message.frame.height == collapsed && toggle.title == "显示更多" }
+        print("PASS plain paragraphs, emoji, expand and collapse")
 
         // The preview combines Latin, CJK and two sizes of inline attachments.
         // Exercise decorated → plain reuse at fixed width, without account data.

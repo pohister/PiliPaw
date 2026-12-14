@@ -254,7 +254,7 @@ struct TimelineCard: NSViewRepresentable {
             } else if button === topic, let tag = post.topic {
                 row.openTopic(tag)
             } else {
-                row.library.show(.dynamicDetail(post.id))
+                row.library.show(.dynamicDetail(post.id, comments: button === reply))
             }
         }
 

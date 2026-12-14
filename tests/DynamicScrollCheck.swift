@@ -214,8 +214,8 @@ extension PagingCheck {
         for point in [(32, 72), (68, 72)] {
             guard case .author(32)? = try await clickRow(point.0, point.1) else { throw ClientError("作者入口被遮挡") }
         }
-        guard case .dynamicDetail("135")? = try await clickRow(35, 104) else { throw ClientError("正文未打开详情") }
-        guard case .dynamicDetail("135")? = try await clickRow(123, 299) else { throw ClientError("评论入口被遮挡") }
+        guard case .dynamicDetail("135", false)? = try await clickRow(35, 104) else { throw ClientError("正文未打开详情") }
+        guard case .dynamicDetail("135", true)? = try await clickRow(123, 299) else { throw ClientError("评论入口被遮挡") }
         guard case nil = try await clickRow(780, 210), ReadingPanel.openWindows.isEmpty else {
             throw ClientError("空白处触发了详情")
         }
@@ -252,7 +252,7 @@ extension PagingCheck {
         try check(item.video?.cover == cover, "封面未保留")
         guard case nil = try await clickRow(690, 148) else { throw ClientError("点击视频右侧留白误触播放") }
         print("PASS video metadata and whitespace")
-        guard case .dynamicDetail("138")? = try await clickRow(35, 104) else { throw ClientError("视频配文未打开详情") }
+        guard case .dynamicDetail("138", false)? = try await clickRow(35, 104) else { throw ClientError("视频配文未打开详情") }
         guard case .playback(let selected, nil)? = try await clickRow(179, 148), selected.id == item.video?.id else {
             throw ClientError("点击视频标题没有打开对应视频")
         }
@@ -353,16 +353,16 @@ extension PagingCheck {
         try await Task.sleep(for:.milliseconds(180))
         try snapshot(window, "topic-interaction")
         guard case .author(43)? = try await click(40, 130),
-              case .dynamicDetail("148")? = try await click(119, 130)
+              case .dynamicDetail("148", false)? = try await click(119, 130)
         else { throw ClientError("图文精华评论昵称或正文点击目标有误") }
         posts.items = [row]
         try await Task.sleep(for:.milliseconds(180))
         try snapshot(window, "repost")
         guard case .author(41)? = try await click(91, 142),
-              case .dynamicDetail("147")? = try await click(101, 171),
+              case .dynamicDetail("147", false)? = try await click(101, 171),
               case .playback(let video, nil)? = try await click(198, 214), video.id == "BV0000000001",
               case .author(43)? = try await click(40, 290),
-              case .dynamicDetail("147")? = try await click(116, 290)
+              case .dynamicDetail("147", false)? = try await click(116, 290)
         else { throw ClientError("原作者、转发正文、视频或精华评论点击目标有误") }
         print("PASS original author, original text, media, featured author and comment body hit targets")
         let full = PostReading(dynamic: row.id, body: [
@@ -438,7 +438,7 @@ extension PagingCheck {
             try await Task.sleep(for: .milliseconds(130))
         }
         try await click(33)
-        guard case .dynamicDetail(let post)? = library.presentation.spaces.last?.route,
+        guard case .dynamicDetail(let post, false)? = library.presentation.spaces.last?.route,
               post == (native ? "72" : "73") else {
             throw ClientError("普通正文未打开详情")
         }

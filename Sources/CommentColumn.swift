@@ -1,15 +1,48 @@
+import Combine
 import SwiftUI
 
 // Keep the native scroll view, pull gesture and paging trigger. Only mount
 // controls near the viewport, reusing them when a row leaves the screen.
 struct CommentColumn: NSViewRepresentable {
-    let library: Library
-    let player: Playback
+    let player: Playback?
     var entries: [Comment]
     let limit: Int
     var highlights: [[Comment]]
+    private let depths: [Int]
+    private let deepest: Int
+    private let actions: (Comment) -> ReplyActions
+    private let open: (Comment) -> Void
     @StateObject private var display = CommentDisplay()
     private var unfolded = State(initialValue: Set<Int>())
+
+    init(library: Library, player: Playback, entries: [Comment], limit: Int, highlights: [[Comment]]) {
+        self.player = player
+        self.entries = entries
+        self.limit = limit
+        self.highlights = highlights
+        depths = []
+        deepest = 0
+        actions = { PlainComment.actions(library: library, player: player, entry: $0) }
+        open = { [aid = player.aid] in library.show(.replies(aid, $0), player: player) }
+    }
+
+    init(thread: [ThreadReply], player: Playback?, limit: Int, actions: @escaping (Comment) -> ReplyActions,
+         open: @escaping (Comment) -> Void) {
+        self.player = player
+        self.limit = limit
+        self.actions = actions
+        self.open = open
+        entries = thread.map(\.comment)
+        depths = thread.map(\.depth)
+        deepest = depths.max() ?? 0
+        highlights = Array(repeating: [], count: thread.count)
+    }
+
+    private func size(at i: Int, width: CGFloat, expanded: Set<Int>) -> PlainComment.Size {
+        let guides = depths.isEmpty ? nil : ReplyGuides(layout: ReplyIndent(width: width, deepest: deepest), depth: depths[i])
+        return PlainComment.Row.size(entry: entries[i], highlights: highlights[i], width: width,
+                                     limit: limit, expanded: expanded.contains(entries[i].id), guides: guides)
+    }
 
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ view: Surface, context: Context) {
@@ -30,7 +63,6 @@ struct CommentColumn: NSViewRepresentable {
         private var display: CommentDisplay?
         private var expanded = Set<Int>()
         private var enabled = true
-        private let label = PlainComment.TextButton().label
         private var sizes: [PlainComment.Size] = []
         private var offsets: [CGFloat] = [0]
         private var measuredWidth: CGFloat = 0
@@ -40,6 +72,8 @@ struct CommentColumn: NSViewRepresentable {
         private weak var clip: NSClipView?
         private var refresh = true
         private var mounted = 0..<0
+        private var pendingShift: CGFloat = 0
+        private var timing: AnyCancellable?
 
         override var isFlipped: Bool { true }
         override init(frame: NSRect) {
@@ -69,7 +103,43 @@ struct CommentColumn: NSViewRepresentable {
                 let start = CACurrentMediaTime()
                 defer { ScrollTrace.event("column", start) }
             #endif
-            if let old = column, old.limit == next.limit {
+            // A detached thread can appear before its player is ready. Keep
+            // timestamp links current without updating on every playback tick.
+            if !next.depths.isEmpty && column?.player !== next.player {
+                timing = next.player.map { player in
+                    player.$ready.combineLatest(player.clock.$duration)
+                        .removeDuplicates(by: { $0 == $1 }).dropFirst()
+                        .sink { [weak self] _ in
+                            self?.refresh = true
+                            self?.needsLayout = true
+                        }
+                }
+            }
+            if let old = column, !next.depths.isEmpty, old.depths != next.depths, !sizes.isEmpty {
+                // New descendants are inserted under their parents. Keep the
+                // first visible reply fixed and reuse sizes by ID across moves.
+                let first = index(at: visibleRect.minY + 1)
+                let keep = next.entries.count > old.entries.count && visibleRect.minY > 0 && first < sizes.count
+                let before = keep ? offsets[first] : 0
+                let indices = Dictionary(uniqueKeysWithValues: sizes.indices.map { (old.entries[$0].id, $0) })
+                let sameLayout = old.limit == next.limit &&
+                    ReplyIndent(width: measuredWidth, deepest: old.deepest) == ReplyIndent(width: measuredWidth, deepest: next.deepest)
+                let measured = sizes
+                offsets = [0]
+                sizes = next.entries.indices.map { i in
+                    let entry = next.entries[i]
+                    if keep && old.entries[first].id == entry.id { pendingShift += offsets[i] - before }
+                    let size: PlainComment.Size
+                    if sameLayout, let j = indices[entry.id], old.entries[j] == entry, old.depths[j] == next.depths[i],
+                       self.expanded.contains(entry.id) == expanded.contains(entry.id) {
+                        size = measured[j]
+                    } else {
+                        size = next.size(at: i, width: measuredWidth, expanded: expanded)
+                    }
+                    offsets.append(offsets[i] + size.height)
+                    return size
+                }
+            } else if let old = column, old.limit == next.limit {
                 let common = min(sizes.count, next.entries.count)
                 sizes.removeLast(sizes.count - common)
                 offsets.removeLast(offsets.count - common - 1)
@@ -77,8 +147,7 @@ struct CommentColumn: NSViewRepresentable {
                     let entry = next.entries[i]
                     if old.entries[i] != entry || old.highlights[i] != next.highlights[i]
                         || self.expanded.contains(entry.id) != expanded.contains(entry.id) {
-                        sizes[i] = PlainComment.Row.size(entry: entry, highlights: next.highlights[i], width: measuredWidth,
-                                                       limit: next.limit, expanded: expanded.contains(entry.id), label: label)
+                        sizes[i] = next.size(at: i, width: measuredWidth, expanded: expanded)
                     }
                     offsets[i + 1] = offsets[i] + sizes[i].height
                 }
@@ -106,9 +175,7 @@ struct CommentColumn: NSViewRepresentable {
                 defer { ScrollTrace.event("measure", start) }
             #endif
             for i in sizes.count..<column.entries.count {
-                let entry = column.entries[i]
-                let size = PlainComment.Row.size(entry: entry, highlights: column.highlights[i], width: width,
-                                                 limit: column.limit, expanded: expanded.contains(entry.id), label: label)
+                let size = column.size(at: i, width: width, expanded: expanded)
                 sizes.append(size)
                 offsets.append(offsets[i] + size.height)
             }
@@ -126,7 +193,10 @@ struct CommentColumn: NSViewRepresentable {
 
         private func jump(_ direction: Int) {
             guard let clip, !sizes.isEmpty else { return }
-            let index = index(at: visibleRect.minY + 1) + direction
+            // A long original can fill the viewport before reply 1 is visible.
+            let viewport = convert(clip.bounds, from: clip)
+            let first = viewport.maxY <= 0 ? -1 : index(at: viewport.minY + 1)
+            let index = first + direction
             guard index < sizes.count else { return }
             let origin = convert(.zero as NSPoint, to: clip.documentView)
             clip.scroll(to: NSPoint(x: 0, y: index < 0 ? 0 : origin.y + offsets[index]))
@@ -138,6 +208,12 @@ struct CommentColumn: NSViewRepresentable {
             guard bounds.width > 37 else { return }
             _ = measure(bounds.width)
             keys.frame = bounds
+            if pendingShift != 0, let clip {
+                let y = clip.bounds.minY + pendingShift
+                pendingShift = 0
+                clip.scroll(to: NSPoint(x: 0, y: y))
+                enclosingScrollView?.reflectScrolledClipView(clip)
+            }
             scrolled()
         }
 
@@ -172,13 +248,11 @@ struct CommentColumn: NSViewRepresentable {
                 display.prepare(entry)
                 for reply in column.highlights[i] { display.prepare(reply) }
                 let id = entry.id
-                let player = column.player, library = column.library
                 let binding = column.unfolded.projectedValue
-                let aid = player.aid
-                let model = PlainComment(actions: PlainComment.actions(library: library, player: player, entry: entry),
-                    player: player, display: display, highlights: column.highlights[i], limit: column.limit, expanded: expanded.contains(id),
+                let model = PlainComment(actions: column.actions(entry), player: column.player,
+                    display: display, highlights: column.highlights[i], limit: column.limit, expanded: expanded.contains(id),
                     toggle: { binding.wrappedValue.formSymmetricDifference([id]) },
-                    open: { library.show(.replies(aid, $0), player: player) })
+                    open: column.open)
                 row.update(model, size: sizes[i], enabled: enabled)
                 row.frame = NSRect(x: 0, y: offsets[i], width: bounds.width, height: sizes[i].height)
                 if row.superview == nil { addSubview(row) }

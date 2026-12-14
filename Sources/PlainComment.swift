@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor struct PlainComment {
     let actions: ReplyActions
-    let player: Playback
+    let player: Playback?
     let display: CommentDisplay
     let highlights: [Comment]
     let limit: Int
@@ -10,7 +10,6 @@ import SwiftUI
     let toggle: () -> Void
     let open: (Comment) -> Void
 
-    // Measure with the actual wrapping cell including paragraph breaks.
     final class TextButton: ReplyButton {
         var runs: CommentRuns?
         override var isFlipped: Bool { true }
@@ -26,11 +25,10 @@ import SwiftUI
                 super.mouseUp(with: event)
             }
         }
-        let label = NSTextField(wrappingLabelWithString: "")
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            isBordered = false
-            title = ""
+        // Timeline highlights need a plain label. Comment rows draw their
+        // measured TextKit runs directly, so they skip this extra view.
+        lazy var label: NSTextField = {
+            let label = NSTextField(wrappingLabelWithString: "")
             label.isBordered = false
             label.isEditable = false
             label.drawsBackground = false
@@ -42,6 +40,12 @@ import SwiftUI
             label.frame = bounds
             label.setAccessibilityElement(false)
             addSubview(label)
+            return label
+        }()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            isBordered = false
+            title = ""
         }
         required init?(coder: NSCoder) { fatalError() }
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -92,28 +96,27 @@ import SwiftUI
         }
 
         func update(_ next: PlainComment, size: Size, enabled: Bool) {
+            if self.size?.guides != size.guides {
+                needsDisplay = true
+                setAccessibilityHelp(size.guides.map { "第 \($0.depth) 层回复" })
+            }
             self.size = size
             let old = row?.actions.entry
             let entry = next.actions.entry
             header.bind(entry, library: next.actions.library, enabled: enabled)
             let player = next.player
-            let duration = !player.ready || player.video.live || player.window == nil
-                ? 0 : player.clock.duration
+            let duration: Double
+            if let player, player.ready, !player.video.live, player.window != nil, player.aid == next.actions.oid {
+                duration = player.clock.duration
+            } else { duration = 0 }
             if old?.text != entry.text || old?.pieces != entry.pieces || self.duration != duration || row?.limit != next.limit {
                 self.duration = duration
-                message.label.isHidden = !entry.pieces.isEmpty
-                if entry.pieces.isEmpty {
-                    message.runs = nil
-                    message.setAccessibilityCustomActions([])
-                    message.label.stringValue = entry.text
-                } else {
-                    let aid = next.actions.oid
-                    let seek: (Int) -> Void = { [weak player] seconds in
-                        guard let player, player.ready, !player.video.live, player.window != nil, player.aid == aid,
-                              Double(seconds) <= player.clock.duration else { return }
-                        player.seek(Double(seconds))
-                    }
-                    message.runs = CommentRuns(entry.pieces, duration: duration, button: message, library: next.actions.library, seek: seek)
+                let aid = next.actions.oid
+                message.runs = CommentRuns(Self.content(entry), duration: duration, button: message,
+                                           library: next.actions.library) { [weak player] seconds in
+                    guard let player, player.ready, !player.video.live, player.window != nil, player.aid == aid,
+                          Double(seconds) <= player.clock.duration else { return }
+                    player.seek(Double(seconds))
                 }
                 message.setAccessibilityLabel(entry.text)
                 message.needsDisplay = true
@@ -121,7 +124,7 @@ import SwiftUI
             if !entry.pictures.isEmpty {
                 let pictures = album ?? CommentAlbum()
                 if album == nil { addSubview(pictures); album = pictures }
-                pictures.bind(entry.pictures, display: next.display, enabled: enabled)
+                pictures.bind(entry.pictures, display: next.display, enabled: enabled) { next.open(entry) }
             } else if let album {
                 album.removeFromSuperview()
                 self.album = nil
@@ -143,33 +146,28 @@ import SwiftUI
             needsLayout = true
         }
 
+        // Use the same line breaking for measurement, drawing and hit testing.
+        // Measuring a separate text field twice per plain reply stalls cold pages.
+        private static func content(_ entry: Comment) -> [Comment.Piece] {
+            entry.pieces.isEmpty ? [.text(entry.text)] : entry.pieces
+        }
+
         static func size(entry: Comment, highlights: [Comment], width: CGFloat, limit: Int,
-                         expanded: Bool, label: NSTextField) -> Size {
-            let w = max(1, width - CommentHeader.indent)
-            let h: CGFloat
-            let overflow: Bool
-            if entry.pieces.isEmpty {
-                let rect = NSRect(x: 0, y: 0, width: w + 4, height: .greatestFiniteMagnitude)
-                label.stringValue = entry.text
-                label.maximumNumberOfLines = 0
-                let full = ceil(label.cell!.cellSize(forBounds: rect).height)
-                label.maximumNumberOfLines = limit
-                let shown = limit == 0 ? full : ceil(label.cell!.cellSize(forBounds: rect).height)
-                h = expanded ? full : shown
-                overflow = shown + 1 < full
-            } else {
-                let runs = CommentRuns(entry.pieces, duration: 0, button: nil)
-                let result = runs.measure(w, limit: expanded ? 0 : limit)
-                h = result.height
-                overflow = expanded || result.overflow
-            }
+                         expanded: Bool, guides: ReplyGuides? = nil) -> Size {
+            let w = max(1, width - (guides?.width ?? 0) - CommentHeader.indent)
+            let runs = CommentRuns(content(entry), duration: 0, button: nil)
+            let result = runs.measure(w, limit: expanded ? 0 : limit)
             let photos = entry.pictures.isEmpty ? 0 : CommentPictureLayout(entry.pictures, width: w).height + 7
             let preview = entry.replyLinkTitle() == nil ? nil : PlainReplyPreview.measure(w, highlights: highlights)
-            return Size(name: entry.byline.hasDetails ? 37 : CommentHeader.nameHeight, text: h,
-                        overflow: overflow, photos: photos,
+            let name = guides == nil ? CommentHeader.nameHeight : 25
+            return Size(guides: guides, name: entry.byline.hasDetails ? 37 : name, text: result.height,
+                        overflow: expanded || result.overflow, photos: photos,
                         actions: max(17, ceil(ReplyActions.Bar.font.pointSize * 1.6)), preview: preview)
         }
         private var size: Size?
+        override func draw(_ dirtyRect: NSRect) {
+            size?.guides?.draw(height: max(0, bounds.height - 32))
+        }
         override func layout() {
             super.layout()
             guard let row, let size else { return }
@@ -177,15 +175,13 @@ import SwiftUI
                 let start = CACurrentMediaTime()
                 defer { ScrollTrace.event("row", start) }
             #endif
-            let left = CommentHeader.indent
+            let insetX = size.guides?.width ?? 0
+            let left = insetX + CommentHeader.indent
             let w = max(1, bounds.width - left)
-            header.frame = .init(x: 0, y: 0, width: bounds.width, height: row.actions.entry.byline.hasDetails ? 40 : 31)
+            header.frame = .init(x: insetX, y: 0, width: bounds.width - insetX, height: row.actions.entry.byline.hasDetails ? 40 : 31)
             let limit = row.expanded ? 0 : row.limit
-            let text = message.label
-            if text.maximumNumberOfLines != limit { text.maximumNumberOfLines = limit }
-            let inset: CGFloat = message.runs == nil ? 2 : 0
-            if let runs = message.runs { _ = runs.measure(w, limit: limit) }
-            message.frame = .init(x: left - inset, y: size.name + 10, width: w + 2 * inset, height: size.text)
+            _ = message.runs?.measure(w, limit: limit)
+            message.frame = .init(x: left, y: size.name + 10, width: w, height: size.text)
             disclosure.isHidden = !size.overflow
             if size.overflow {
                 let width = min(w, ceil(disclosure.attributedTitle.size().width) + 10)
@@ -199,6 +195,7 @@ import SwiftUI
     }
 
     struct Size {
+        let guides: ReplyGuides?
         let name, text: CGFloat
         let overflow: Bool
         let photos, actions: CGFloat

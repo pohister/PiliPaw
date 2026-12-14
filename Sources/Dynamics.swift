@@ -60,20 +60,22 @@ struct DynamicView: View {
     @ObservedObject var library: Library
     let mid: Int?
     let initialID: String?
+    let startAtComments: Bool
     let initialTopic: SocialTarget?
     let isFollowingFeed: Bool
     @StateObject var model: PostModel
 
     init(
         library: Library, mid: Int?, initialID: String? = nil, initialTopic: SocialTarget? = nil,
-        following: PostModel? = nil
+        following: PostModel? = nil, startAtComments: Bool = false
     ) {
         self.library = library
         self.mid = mid
         self.initialID = initialID
+        self.startAtComments = startAtComments
         self.initialTopic = initialTopic
         isFollowingFeed = following != nil
-        _model = StateObject(wrappedValue: following ?? PostModel())
+        _model = StateObject(wrappedValue: following ?? PostModel(api: library.api))
     }
     @AppStorage("regex.banWordForDyn") private var useRegex = false
     @AppStorage("banWordForDyn") private var words = ""
@@ -205,7 +207,8 @@ struct DynamicView: View {
         if let post = model.items.first {
             ScrollViewReader { reader in
                 ContentReplies(library: library, type: post.commentType, oid: post.commentID,
-                               revision: model.commentRevision, refreshPost: refreshDetail) {
+                               revision: model.commentRevision, refreshPost: refreshDetail,
+                               startAtComments: startAtComments && !model.busy) {
                     if let error = model.error { Text(error).foregroundStyle(.red) }
                     postHeader(post)
                     postBody(post)
@@ -681,7 +684,7 @@ struct DynamicView: View {
             }
             if post.commentType > 0 && post.commentID > 0 {
                 action("评论", icon: "bubble.left", count: post.commentCount) {
-                    if let showComments { showComments() } else { library.show(.dynamicDetail(post.id)) }
+                    if let showComments { showComments() } else { library.show(.dynamicDetail(post.id, comments: true)) }
                 }
             }
             if initialID != nil && !post.originalID.isEmpty {

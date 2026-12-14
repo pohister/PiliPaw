@@ -11,6 +11,7 @@ import SwiftUI
     // Each gallery already retains its visible photo and both neighbors.
     // Share those originals across open windows without pinning them after close.
     private let originals = NSMapTable<NSString, ImageAsset>.strongToWeakObjects()
+    private let picturePreviews = NSMapTable<NSString, ImageAsset>.strongToWeakObjects()
     private let session: URLSession
     private var flights = [String: Flight]()
     private var previews = [Task<Void, Never>]()
@@ -69,6 +70,10 @@ import SwiftUI
     func cachedAsset(_ source: String, width: Int, use: ImageAsset.Use) -> ImageAsset? {
         cachedAsset(source + "@\(width)" + use.rawValue)
     }
+    func galleryPreview(_ source: String) -> ImageAsset? {
+        picturePreviews.object(forKey: source as NSString) ?? cachedAsset(source, width: 400, use: .still)
+    }
+    func cachedOriginal(_ source: String) -> ImageAsset? { cachedAsset(source + "@original") }
     private func cachedAsset(_ key: String) -> ImageAsset? {
         cache.object(forKey: key as NSString) ?? originals.object(forKey: key as NSString)
     }
@@ -149,23 +154,39 @@ import SwiftUI
             let ext = use == .still ? nil : URL(string: source)?.pathExtension.lowercased()
             let original = ext == "webp" || ext == "png"
             let url = try Self.url(source, width: original ? nil : width)
+            let originalFile = use == .picture && url.absoluteString == https(source)
             group = Flight(
                 Task {
-                    #if SCROLL_CHECK
-                        let fetchStart = CACurrentMediaTime()
-                    #endif
-                    let (data, response) = try await session.data(from: url)
-                    #if SCROLL_CHECK
-                        ScrollTrace.event("network", fetchStart)
-                    #endif
-                    try Task.checkCancellation()
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ClientError("无法加载图片") }
-                    let bitmap = try await Self.thumbnail(data, width: width ?? 4096, use: use, on: decoder)
+                    let data: Data
+                    if originalFile, let saved = picturePreviews.object(forKey: source as NSString)?.sourceData {
+                        data = saved
+                    } else {
+                        #if SCROLL_CHECK
+                            let fetchStart = CACurrentMediaTime()
+                        #endif
+                        let response: URLResponse
+                        (data, response) = try await session.data(from: url)
+                        #if SCROLL_CHECK
+                            ScrollTrace.event("network", fetchStart)
+                        #endif
+                        try Task.checkCancellation()
+                        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ClientError("无法加载图片") }
+                    }
+                    let bitmap = try await Self.thumbnail(data, width: width, use: use, originalFile: originalFile, on: decoder)
                     try Task.checkCancellation()
                     if width == nil {
                         originals.setObject(bitmap, forKey: key as NSString)
                     } else {
                         cache.setObject(bitmap, forKey: key as NSString, cost: bitmap.cost)
+                        if use == .picture {
+                            let previous = picturePreviews.object(forKey: source as NSString)
+                            if bitmap.poster.width >= (previous?.poster.width ?? 0) {
+                                picturePreviews.setObject(bitmap, forKey: source as NSString)
+                            }
+                            if originalFile && bitmap.sourceData == nil {
+                                originals.setObject(bitmap, forKey: (source + "@original") as NSString)
+                            }
+                        }
                     }
                     return bitmap
                 })
@@ -188,7 +209,8 @@ import SwiftUI
             }
         }
     }
-    private static func thumbnail(_ data: Data, width: Int, use: ImageAsset.Use, on queue: OperationQueue) async throws -> ImageAsset {
+    private static func thumbnail(_ data: Data, width: Int?, use: ImageAsset.Use, originalFile: Bool,
+                                  on queue: OperationQueue) async throws -> ImageAsset {
         let operation = BlockOperation()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -201,7 +223,9 @@ import SwiftUI
                         let decodeStart = CACurrentMediaTime()
                         defer { ScrollTrace.event("decode", decodeStart) }
                     #endif
-                    continuation.resume(with: Result { try ImageAsset.decode(data, limit: width, use: use) })
+                    continuation.resume(with: Result {
+                        try ImageAsset.decode(data, limit: width, use: use, originalFile: originalFile)
+                    })
                 }
             }
         } onCancel: {

@@ -208,11 +208,12 @@ struct ReplyActionHover: ViewModifier {
 // a separate tracking loop. Native keyboard and accessibility activation
 // continue to use the same target and action.
 class ReplyButton: NSButton {
+    var pressedAlpha: CGFloat { 0.6 }
     override func mouseDown(with event: NSEvent) {
-        if isEnabled { alphaValue = 0.6 }
+        if isEnabled { alphaValue = pressedAlpha }
     }
     override func mouseDragged(with event: NSEvent) {
-        alphaValue = isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) ? 0.6 : 1
+        alphaValue = isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) ? pressedAlpha : 1
     }
     override func mouseUp(with event: NSEvent) {
         alphaValue = 1
@@ -456,7 +457,7 @@ struct ThreadReply: Identifiable {
 // Use the same spacing across the whole tree so siblings align. When even
 // tightly spaced guides would crowd the body, show the actual depth followed
 // by the most recent guides. The work per visible row is bounded by its width.
-struct ReplyIndent {
+struct ReplyIndent: Equatable {
     let budget: CGFloat
     let step: CGFloat
 
@@ -472,32 +473,28 @@ struct ReplyIndent {
     }
 }
 
-private struct ReplyGuides: View {
-    private static let colors: [Color] = [.blue, .orange, .teal, .purple, .pink, .indigo]
+struct ReplyGuides: Equatable {
+    private static let colors: [NSColor] = [.systemBlue, .systemOrange, .systemTeal, .systemPurple, .systemPink, .systemIndigo]
     let layout: ReplyIndent
     let depth: Int
+    var width: CGFloat { layout.width(depth) }
 
-    var body: some View {
+    func draw(height: CGFloat) {
         let levels = layout.guides(depth)
-        HStack(spacing: 0) {
-            if levels.lowerBound > 0 {
-                Text("第 \(depth) 层").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.65)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.top, 5)
-            }
-            Canvas { context, size in
-                for level in levels {
-                    let color = Self.colors[level % Self.colors.count]
-                    let rect = CGRect(x: CGFloat(level - levels.lowerBound) * layout.step,
-                                      y: 0, width: 2, height: size.height)
-                    let opacity: Double = level == depth - 1 ? 0.84 : level >= depth - 4 ? 0.28 : 0.13
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color.opacity(opacity)))
-                }
-            }.frame(width: layout.step * CGFloat(levels.count))
+        let start = width - layout.step * CGFloat(levels.count)
+        if levels.lowerBound > 0 {
+            let label = NSAttributedString(string: "第 \(depth) 层", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ])
+            label.draw(in: NSRect(x: 0, y: 5, width: start, height: 16))
         }
-        .frame(width: layout.width(depth))
-        .allowsHitTesting(false).accessibilityLabel("第 \(depth) 层回复")
+        for level in levels {
+            let x = start + CGFloat(level - levels.lowerBound) * layout.step
+            let opacity: CGFloat = level == depth - 1 ? 0.84 : level >= depth - 4 ? 0.28 : 0.13
+            Self.colors[level % Self.colors.count].withAlphaComponent(opacity).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x, y: 0, width: 2, height: height), xRadius: 1, yRadius: 1).fill()
+        }
     }
 }
 
@@ -559,13 +556,18 @@ extension Array where Element == Comment {
         }
     }
 
-    /// A full response can repeat the previous page. Only advance if a new reply was inserted.
-    mutating func appendCommentPage(_ rows: [Comment]) -> Bool {
+    mutating func appendCommentPage(_ page: CommentPage) -> Bool {
         var ids = Set(map(\.id))
-        let fresh = rows.filter { ids.insert($0.id).inserted }
+        let fresh = page.rows.filter { ids.insert($0.id).inserted }
         append(contentsOf: fresh)
-        return rows.count >= 20 && !fresh.isEmpty
+        return page.more ?? !fresh.isEmpty
     }
+}
+
+struct CommentPage {
+    let rows: [Comment]
+    // nil only for an unnumbered full response. Repeating it must not loop.
+    let more: Bool?
 }
 
 /// A warmed page is valid only for the exact conversation, order and account.
@@ -577,8 +579,8 @@ struct CommentPageRequest: Hashable {
     let page: Int
     let user: Int?
 
-    func read(using api: BiliService) async throws -> [Comment] {
-        try await api.comments(oid, page: page, sort: sort, root: root, type: type)
+    func read(using api: BiliService) async throws -> CommentPage {
+        try await api.commentPage(oid, page: page, sort: sort, root: root, type: type)
     }
 }
 
@@ -665,6 +667,34 @@ struct CommentChange {
 
 enum DiscussionAnchor { case top, comments }
 
+// A thread can grow inside existing branches, not just below the last row.
+// Start the next read while there is still room to scroll. If a whole batch
+// has no visible descendants, leave the cursor available for manual paging.
+private struct ThreadPaging: ViewModifier {
+    let page: Int
+    let count: Int
+    let ready: Bool
+    let load: () -> Void
+    private var nearEnd = State(initialValue: false)
+    private var requestedCount = State(initialValue: -1)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let view = PageViewport(geometry)
+                return view.height > 0 && view.limit - view.y < 3 * view.height
+            } action: { _, near in
+                nearEnd.wrappedValue = near
+            }
+            .onChange(of: ready && page > 0 && (page < 3 || nearEnd.wrappedValue) ? page : 0) { _, demand in
+                guard demand > 0, demand < 3 || requestedCount.wrappedValue != count else { return }
+                requestedCount.wrappedValue = count
+                load()
+            }
+    }
+}
+
 // Dynamic posts, top-level replies and deeper conversations all have one
 // scroll surface. A long original scrolls away with its images and controls.
 struct ContentReplies<Original: View>: View {
@@ -676,21 +706,23 @@ struct ContentReplies<Original: View>: View {
     let oid: Int
     let revision: Int
     let refreshPost: (() -> Void)?
+    let startAtComments: Bool
     let player: Playback?
     let original: () -> Original
     @StateObject private var model: SheetState
     @StateObject private var display = CommentDisplay()
 
     init(library: Library, type: Int, oid: Int, parent: Comment? = nil, player: Playback? = nil, revision: Int = 0,
-         refreshPost: (() -> Void)? = nil, @ViewBuilder original: @escaping () -> Original) {
+         refreshPost: (() -> Void)? = nil, startAtComments: Bool = false, @ViewBuilder original: @escaping () -> Original) {
         self.library = library
         self.type = type
         self.oid = oid
         self.revision = revision
         self.refreshPost = refreshPost
+        self.startAtComments = startAtComments
         self.player = player
         self.original = original
-        _model = StateObject(wrappedValue: SheetState(parent: parent))
+        _model = StateObject(wrappedValue: SheetState(parent: parent, api: library.api))
     }
 
     private var enabled: Bool { type > 0 && oid > 0 }
@@ -744,6 +776,27 @@ struct ContentReplies<Original: View>: View {
         }.padding(.horizontal, 16).padding(.vertical, 9)
     }
 
+    private func actions(_ row: Comment, original: Bool) -> ReplyActions {
+        ReplyActions(library: library, type: type, oid: oid, entry: row,
+                     reply: original ? nil : { write(row) }) {
+            Button("复制评论") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(row.text, forType: .string)
+            }
+            if type == 1, let player, player.window != nil, oid == player.aid {
+                Button("保存到本机笔记") {
+                    library.saveComment(player, "\(row.author) · \(row.text)")
+                }
+            }
+            if !original && row.authorID == library.account?.mid {
+                Button("删除评论", role: .destructive) {
+                    model.selected = row.id
+                    model.confirmDelete = true
+                }.disabled(model.busy)
+            }
+        }
+    }
+
     private func comment(_ source: Comment, original: Bool = false) -> some View {
         let row = display.display(source)
         let highlights = model.parent == nil ? replyFilter.apply(source.highlights) : []
@@ -757,26 +810,10 @@ struct ContentReplies<Original: View>: View {
                 } else {
                     ReplyBody(library: library, entry: row, timeline: timeline, limit: replyLimit) { open(row) }
                 }
-                if !row.pictures.isEmpty { CommentGrid(pictures: row.pictures, display: display) }
-                ReplyActions(library: library, type: type, oid: oid, entry: row,
-                             reply: original ? nil : { write(row) }) {
-                    Button("复制评论") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(row.text, forType: .string)
-                    }
-                    if type == 1, let player, player.window != nil, oid == player.aid {
-                        Button("保存到本机笔记") {
-                            library.saveComment(player, "\(row.author) · \(row.text)")
-                        }
-                    }
-                    if !original && row.authorID == library.account?.mid {
-                        Button("删除评论", role: .destructive) {
-                            model.selected = row.id
-                            model.confirmDelete = true
-                        }.disabled(model.busy)
-                    }
+                if !row.pictures.isEmpty {
+                    CommentGrid(pictures: row.pictures, display: display, openDetail: original ? nil : { open(row) })
                 }
-                    .padding(.top, 6)
+                actions(row, original: original).padding(.top, 6)
                 if model.parent == nil, let title = row.replyLinkTitle() {
                     ReplyFooter(library: library, entry: row, highlights: highlights.map(display.display),
                                 title: title, timeline: timeline, open: open)
@@ -795,18 +832,13 @@ struct ContentReplies<Original: View>: View {
         }
     }
 
-    @ViewBuilder private func replies(_ rows: [Comment], threaded: [ThreadReply], width: CGFloat) -> some View {
+    @ViewBuilder private func replies(_ rows: [Comment], threaded: [ThreadReply]) -> some View {
         Divider().id(DiscussionAnchor.comments)
         Text(model.parent == nil ? "评论" : "回复").font(.headline)
         if model.parent != nil {
-            let indent = ReplyIndent(width: width, deepest: threaded.lazy.map(\.depth).max() ?? 0)
-            ForEach(threaded) { reply in
-                VStack(alignment: .leading, spacing: 12) {
-                    comment(reply.comment)
-                        .padding(.leading, indent.width(reply.depth))
-                        .overlay(alignment: .leading) { ReplyGuides(layout: indent, depth: reply.depth) }
-                    Divider()
-                }
+            if !threaded.isEmpty {
+                CommentColumn(thread: threaded, player: type == 1 ? player : nil, limit: replyLimit,
+                              actions: { actions($0, original: false) }, open: open)
             }
         } else {
             ForEach(rows) { row in
@@ -818,9 +850,40 @@ struct ContentReplies<Original: View>: View {
         }
         if let error = model.error {
             SocialPageFailure(message: error) { fetch(reset: model.page == 0) }
+        } else if model.more && model.page > 0 && (model.parent != nil || rows.isEmpty) {
+            Button(model.parent == nil ? "继续加载评论" : "继续加载回复") { fetch() }
+                .disabled(model.busy).frame(maxWidth: .infinity)
         } else if rows.isEmpty && model.page > 0 && !model.busy {
-            Text(model.more ? "向下滚动继续查看回复" : (model.parent == nil ? "暂无评论" : "暂无回复"))
+            Text(model.parent == nil ? "暂无评论" : "暂无回复")
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func discussion(_ rows: [Comment]) -> some View {
+        if let parent = model.parent {
+            // A thread has one measured, recycling column. Keep the selectable
+            // original and all of its descendants on the same scroll surface.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    original()
+                    comment(parent, original: true)
+                    if enabled { replies(rows, threaded: rows.threadedReplies()) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            }
+            .modifier(ThreadPaging(page: model.page, count: rows.count,
+                ready: enabled && model.more && !model.busy && model.error == nil, load: { fetch() }))
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    original()
+                    if enabled { replies(rows, threaded: []) }
+                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+            }
+            .automaticPaging(id: [type, oid, model.sort, library.account?.mid ?? 0],
+                more: enabled && model.page > 0 && model.more, busy: model.busy, error: model.error,
+                prepare: { model.prepareComments(oid, in: library, type: type) }
+            ) { fetch() }
+            .modifier(CommentSteps(entries: rows, startAtComments: startAtComments && (model.page > 0 || model.error != nil)))
         }
     }
 
@@ -829,25 +892,11 @@ struct ContentReplies<Original: View>: View {
             tools
             Divider()
             let rows = replyFilter.apply(model.displayedComments(parent: model.parent))
-            let threaded = model.parent == nil ? [] : rows.threadedReplies()
-            GeometryReader { area in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        original()
-                        if let parent = model.parent { comment(parent, original: true) }
-                        if enabled { replies(rows, threaded: threaded, width: area.size.width - 32) }
-                    }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
-                }
-            }
-            .modifier(CommentSteps(entries: model.parent == nil ? rows : threaded.map(\.comment)))
+            discussion(rows)
             .pullToRefresh(id: [type, oid, model.parent?.id ?? 0, model.sort],
                            enabled: !model.busy && (enabled || refreshPost != nil)) {
                 if let refreshPost { refreshPost() } else { fetch(reset: true) }
             }
-            .automaticPaging(id: [type, oid, model.parent?.id ?? 0, model.sort, library.account?.mid ?? 0],
-                more: enabled && model.page > 0 && model.more, busy: model.busy, error: model.error,
-                prepare: { model.prepareComments(oid, in: library, type: type, parent: model.parent) }
-            ) { fetch() }
         }
         .onAppear { if model.page == 0 && model.error == nil { fetch() } }
         .onChange(of: model.sort) { _, _ in fetch(reset: true) }

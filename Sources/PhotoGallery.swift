@@ -29,22 +29,39 @@ struct PhotoGrid: View {
 @MainActor final class PhotoGallery: ObservableObject {
     let sources: [String]
     @Published private(set) var index: Int
+    private let widths: [Int]
     @Published private(set) var images = [Int: ImageAsset]()
     @Published private(set) var error: String?
     var asset: ImageAsset? { images[index] }
     var image: CGImage? { asset?.poster }
+    // A preview is for display only. Saving and copying always require the original.
+    private var preview: ImageAsset?
+    var visibleAsset: ImageAsset? { asset ?? preview }
 
-    init(_ sources: [String], at index: Int) {
+    init(_ sources: [String], at index: Int, widths: [Int] = []) {
         self.sources = sources
         self.index = index
+        self.widths = widths
+        showCachedImage()
+    }
+
+    func pixelWidth(at index: Int, for asset: ImageAsset) -> CGFloat {
+        if widths.indices.contains(index), widths[index] > 0 { return CGFloat(widths[index]) }
+        return asset.pixelSize.width
+    }
+
+    private func showCachedImage() {
+        let source = sources[index]
+        if asset == nil, let original = ImageStore.shared.cachedOriginal(source) { images[index] = original }
+        preview = asset == nil ? ImageStore.shared.galleryPreview(source) : nil
     }
 
     // A gallery stays independent of its originating discussion or post.
-    static func open(_ sources: [String], at index: Int, in owner: NSWindow? = nil) {
+    static func open(_ sources: [String], at index: Int, in owner: NSWindow? = nil, widths: [Int] = []) {
         guard let owner = owner ?? NSApp.currentEvent?.window ?? NSApp.keyWindow else { return }
         let panel = ReadingPanel()
         let size = owner.screen?.visibleFrame.size ?? owner.frame.size
-        let view = PhotoViewer(model: PhotoGallery(sources, at: index)) { [weak panel] in panel?.close() }
+        let view = PhotoViewer(model: PhotoGallery(sources, at: index, widths: widths)) { [weak panel] in panel?.close() }
             .tint(.bili)
         panel.titleVisibility = .hidden
         panel.present(view, title: "查看图片", kind: "gallery",
@@ -55,6 +72,7 @@ struct PhotoGrid: View {
         error = nil
         images = images.filter { abs($0.key - newIndex) <= 1 }
         index = newIndex
+        showCachedImage()
     }
 
     func load() async {
@@ -65,6 +83,7 @@ struct PhotoGrid: View {
                 let result = try await ImageStore.shared.loadAsset(sources[requested], width: nil)
                 guard !Task.isCancelled, index == requested else { return }
                 images[requested] = result
+                preview = nil
             } catch {
                 if !Task.isCancelled && index == requested { self.error = error.localizedDescription }
                 return
@@ -97,17 +116,23 @@ private struct PhotoViewer: View {
             .task(id: model.index) { await model.load() }
             .overlay {
                 if let error = model.error {
-                    Text(error + " · ⌘R 重试").foregroundStyle(.secondary).allowsHitTesting(false)
-                } else if model.image == nil {
+                    Text(error + " · ⌘R 重试").padding(10).background(.regularMaterial, in: .rect(cornerRadius: 8))
+                        .allowsHitTesting(false)
+                } else if model.visibleAsset == nil {
                     ProgressView().controlSize(.small).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .bottom) {
-                Text("\(model.index + 1) / \(model.sources.count)")
-                    .font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(.black.opacity(0.58), in: .capsule)
-                    .padding(.bottom, 14).allowsHitTesting(false)
+                HStack(spacing: 6) {
+                    if model.image == nil && model.visibleAsset != nil && model.error == nil {
+                        ProgressView().controlSize(.mini).colorScheme(.dark)
+                    }
+                    Text("\(model.index + 1) / \(model.sources.count)")
+                }
+                .font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(.black.opacity(0.58), in: .capsule)
+                .padding(.bottom, 14).allowsHitTesting(false)
             }
             .onExitCommand(perform: close)
             .preference(key: PanelControls.self, value: .init(refresh: {
@@ -136,6 +161,7 @@ final class PhotoCanvas: NSView {
         var displayedBitmap: CGImage? { photo.contents.map { $0 as! CGImage } }
     #endif
     private let neighbor = CALayer()
+    private var useOpeningFrame = true
     private var zoom: CGFloat = 1
     private var offset = CGPoint.zero
     private var dragStart: CGPoint?
@@ -174,8 +200,17 @@ final class PhotoCanvas: NSView {
         return CGSize(width: width * scale, height: height * scale)
     }
 
+    private func openingZoom(_ asset: ImageAsset, at index: Int) -> CGFloat {
+        let source = asset.pixelSize
+        var pixels = model.pixelWidth(at: index, for: asset)
+        guard pixels > 100, source.height > source.width * 2.6 else { return 1 }
+        if model.images[index] != nil { pixels = min(pixels, CGFloat(asset.poster.width)) }
+        let width = pixels / (window?.backingScaleFactor ?? 1)
+        return max(1, min(bounds.width, width) / fitted(asset.poster).width)
+    }
+
     private var panLimit: CGPoint {
-        guard let image = model.image else { return .zero }
+        guard let image = model.visibleAsset?.poster else { return .zero }
         let size = fitted(image, zoom: zoom)
         return CGPoint(x: max(0, (size.width - bounds.width) / 2),
                        y: max(0, (size.height - bounds.height) / 2))
@@ -187,11 +222,11 @@ final class PhotoCanvas: NSView {
         defer { CATransaction.commit() }
         strip.bounds = bounds
         strip.position = CGPoint(x: slide, y: 0)
-        if displayed !== model.asset {
+        if displayed !== model.visibleAsset {
             playback?.cancel()
-            displayed = model.asset
-            photo.contents = model.image
-            if let file = displayed?.animation {
+            displayed = model.visibleAsset
+            photo.contents = displayed?.poster
+            if let file = model.asset?.animation {
                 playback = Task { [weak self] in
                     await file.play(visible: { self?.canAnimateImage == true }) { image in
                         CATransaction.begin()
@@ -202,8 +237,14 @@ final class PhotoCanvas: NSView {
                 }
             }
         }
-        if let image = model.image {
-            let size = fitted(image, zoom: zoom)
+        if let displayed, !bounds.isEmpty {
+            // SwiftUI can lay out a tiny provisional frame before the panel
+            // gets its actual size. Follow layout until the user moves the photo.
+            if useOpeningFrame {
+                zoom = openingZoom(displayed, at: model.index)
+                offset = CGPoint(x: 0, y: -panLimit.y)
+            }
+            let size = fitted(displayed.poster, zoom: zoom)
             let limit = panLimit
             offset.x = min(limit.x, max(-limit.x, offset.x))
             offset.y = min(limit.y, max(-limit.y, offset.y))
@@ -213,12 +254,14 @@ final class PhotoCanvas: NSView {
         }
         if slide != 0 {
             let step = slide < 0 ? 1 : -1
-            let image = model.images[model.index + step]?.poster
-            if (neighbor.contents as AnyObject?) !== image { neighbor.contents = image }
-            if let image {
-                let size = fitted(image)
+            let target = model.index + step
+            let next = model.images[target] ?? ImageStore.shared.galleryPreview(model.sources[target])
+            if (neighbor.contents as AnyObject?) !== next?.poster { neighbor.contents = next?.poster }
+            if let next {
+                let size = fitted(next.poster, zoom: openingZoom(next, at: target))
                 neighbor.frame = CGRect(x: bounds.midX + CGFloat(step) * bounds.width - size.width / 2,
-                                        y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+                                        y: min(bounds.midY - size.height / 2, bounds.maxY - size.height),
+                                        width: size.width, height: size.height)
             }
         }
     }
@@ -237,6 +280,7 @@ final class PhotoCanvas: NSView {
             neighbor.frame = photo.frame.offsetBy(dx: -page, dy: 0)
             distance += page
             model.select(model.index + step)
+            useOpeningFrame = true
             zoom = 1
             offset = .zero
         }
@@ -261,7 +305,7 @@ final class PhotoCanvas: NSView {
             slide = 0
             direction = .finished
             model.select(next)
-            fit()
+            fit(opening: true)
         case .reset: fit()
         case .larger, .smaller:
             zoom(by: key == .larger ? 1.25 : 0.8, around: CGPoint(x: bounds.midX, y: bounds.midY))
@@ -302,7 +346,8 @@ final class PhotoCanvas: NSView {
         return true
     }
 
-    private func fit() {
+    private func fit(opening: Bool = false) {
+        useOpeningFrame = opening
         zoom = 1
         offset = .zero
         dragStart = nil
@@ -314,8 +359,10 @@ final class PhotoCanvas: NSView {
     }
 
     private func zoom(by factor: CGFloat, around point: CGPoint) {
-        guard model.image != nil else { return }
-        let newZoom = min(6, max(0.25, zoom * factor))
+        guard let asset = model.visibleAsset, !bounds.isEmpty else { return }
+        useOpeningFrame = false
+        let maxZoom = max(6, openingZoom(asset, at: model.index) * 3)
+        let newZoom = min(maxZoom, max(0.25, zoom * factor))
         // Keep the pinched image pixel under the pointer.
         let ratio = newZoom / zoom
         offset.x = offset.x * ratio + (point.x - bounds.midX) * (1 - ratio)
@@ -334,6 +381,7 @@ final class PhotoCanvas: NSView {
     }
     override func mouseDragged(with event: NSEvent) {
         guard let start = dragStart else { return }
+        useOpeningFrame = false
         let point = event.locationInWindow
         offset.x += point.x - start.x
         offset.y += point.y - start.y
@@ -347,6 +395,7 @@ final class PhotoCanvas: NSView {
         if !event.momentumPhase.isEmpty || event.phase.isEmpty {
             // Momentum may finish panning but cannot carry a swipe across pages.
             if zoom > 1, slide == 0 {
+                useOpeningFrame = false
                 offset.x += dx
                 offset.y -= dy
                 positionImages()
@@ -372,6 +421,7 @@ final class PhotoCanvas: NSView {
             dy = travel.y
             direction = abs(dx) > abs(dy) * 1.3 ? .horizontal : .vertical
         }
+        useOpeningFrame = false
         offset.y -= dy
         offset.x += dx
         if direction == .horizontal {

@@ -9,33 +9,45 @@ final class ImageAsset {
     let poster: CGImage
     let animation: AnimatedImage?
     let pixelSize: CGSize
-    var cost: Int { poster.bytesPerRow * poster.height + (animation?.data.count ?? 0) }
+    // A downsampled comment photo may already have downloaded the original.
+    // Account for the encoded file in the same bounded cache as its poster.
+    let sourceData: Data?
+    var cost: Int { poster.bytesPerRow * poster.height + (sourceData?.count ?? animation?.data.count ?? 0) }
 
-    init(_ poster: CGImage, size: CGSize? = nil, animation: AnimatedImage? = nil) {
+    init(_ poster: CGImage, size: CGSize? = nil, animation: AnimatedImage? = nil, sourceData: Data? = nil) {
         self.poster = poster
         self.animation = animation
         self.pixelSize = size ?? CGSize(width: poster.width, height: poster.height)
+        self.sourceData = sourceData
     }
 
-    static func decode(_ data: Data, limit: Int, use: Use) throws -> ImageAsset {
+    static func decode(_ data: Data, limit: Int?, use: Use, originalFile: Bool) throws -> ImageAsset {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw ClientError("无法解码图片") }
+        var pixels = limit ?? 4096
         if use == .still {
-            guard let image = thumbnail(source, index: 0, limit: limit) else { throw ClientError("无法解码图片") }
+            guard let image = thumbnail(source, index: 0, limit: pixels) else { throw ClientError("无法解码图片") }
             return ImageAsset(image)
         }
         let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
-        let height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        // ImageIO constrains the longest side. For a tall comment image we
-        // need enough pixels across the short side before cropping the top.
-        var pixels = limit
+        var width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        var height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        if (props?[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 { swap(&width, &height) }
         if use == .picture && width > 0 && height > width {
-            pixels = Int(min(4096, Double(limit) * Double(height) / Double(width)))
+            // ImageIO limits the long edge. Budget by area instead for long
+            // stills, keeping text legible without exceeding a 4096² original.
+            let ratio = Double(height) / Double(width)
+            var edge = 4096.0
+            if ratio > 2.6 && CGImageSourceGetCount(source) == 1 {
+                let side = limit == nil ? 4096.0 : 2048.0
+                edge = min(limit == nil ? 32768 : 16384, side * sqrt(ratio))
+            }
+            pixels = Int(min(edge, ceil(Double(min(width, pixels)) * ratio)))
         }
         guard let poster = thumbnail(source, index: 0, limit: pixels) else { throw ClientError("无法解码图片") }
         let size = width > 0 && height > 0 ? CGSize(width: width, height: height) : nil
         let animation = AnimatedImage(source, data: data, limit: pixels)
-        return ImageAsset(poster, size: size, animation: animation)
+        let keep = originalFile && limit != nil && (poster.width != width || poster.height != height)
+        return ImageAsset(poster, size: size, animation: animation, sourceData: keep ? data : nil)
     }
 
     static func thumbnail(_ source: CGImageSource, index: Int, limit: Int) -> CGImage? {

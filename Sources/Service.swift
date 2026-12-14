@@ -516,6 +516,10 @@ actor BiliService {
     }
 
     func comments(_ aid: Int, page: Int, sort: Int = 2, root: Int = 0, type: Int = 1) async throws -> [Comment] {
+        try await commentPage(aid, page: page, sort: sort, root: root, type: type).rows
+    }
+
+    func commentPage(_ aid: Int, page: Int, sort: Int, root: Int, type: Int) async throws -> CommentPage {
         let data = try await request(
             root == 0 ? "/x/v2/reply" : "/x/v2/reply/reply",
             [
@@ -525,7 +529,8 @@ actor BiliService {
             ]
         ).object("data")
         let uploader = data.object("upper").int("mid")
-        var rows = data.items("replies").map { Comment.parse($0, uploader: uploader) }
+        let replies = data.items("replies")
+        var rows = replies.map { Comment.parse($0, uploader: uploader) }
         let pinned = data.object("top").object("upper")
         if root == 0 && page == 1 && pinned.int("rpid") > 0 {
             var comment = Comment.parse(pinned, uploader: uploader)
@@ -533,7 +538,18 @@ actor BiliService {
             rows.removeAll { $0.id == comment.id }
             rows.insert(comment, at: 0)
         }
-        return rows
+        // A moderated page can be short, and a pinned reply can add a row.
+        // Use the server's cursor before looking at the unpinned payload size.
+        let cursor = data.object("page")
+        let size = cursor.int("size"), count = cursor.int("count")
+        let next: Bool?
+        if size > 0, cursor["count"] != nil {
+            let current = cursor["num"] == nil ? page : cursor.int("num")
+            next = current == page && count > 0 && page <= (count - 1) / size
+        } else {
+            next = replies.count >= 20 ? nil : false
+        }
+        return CommentPage(rows: rows, more: next)
     }
 
     func subtitles(_ bvid: String, cid: Int) async throws -> [Subtitle] {

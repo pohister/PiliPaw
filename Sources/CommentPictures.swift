@@ -34,9 +34,10 @@ struct CommentPictureLayout {
 struct CommentGrid: NSViewRepresentable {
     let pictures: [Comment.Picture]
     let display: CommentDisplay
+    var openDetail: (() -> Void)?
     func makeNSView(context: Context) -> CommentAlbum { CommentAlbum() }
     func updateNSView(_ view: CommentAlbum, context: Context) {
-        view.bind(pictures, display: display, enabled: context.environment.isEnabled)
+        view.bind(pictures, display: display, enabled: context.environment.isEnabled, openDetail: openDetail)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CommentAlbum, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
@@ -49,8 +50,10 @@ struct CommentGrid: NSViewRepresentable {
     private var pictures = [Comment.Picture]()
     private var buttons = [CommentPhoto]()
     private weak var display: CommentDisplay?
+    private var openDetail: (() -> Void)?
     override var isFlipped: Bool { true }
-    func bind(_ items: [Comment.Picture], display: CommentDisplay, enabled: Bool) {
+    func bind(_ items: [Comment.Picture], display: CommentDisplay, enabled: Bool, openDetail: (() -> Void)?) {
+        self.openDetail = enabled ? openDetail : nil
         if pictures != items || self.display !== display {
             self.display = display
             pictures = items
@@ -71,6 +74,14 @@ struct CommentGrid: NSViewRepresentable {
         }
         for button in buttons { button.isEnabled = enabled }
     }
+    // The child buttons handle the tiles, including their badges. Only the
+    // remaining area of the album should open the surrounding discussion.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { openDetail != nil }
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point), !buttons.contains(where: { $0.frame.contains(point) }) else { return }
+        openDetail?()
+    }
     override func layout() {
         super.layout()
         guard let display, bounds.width > 0 else { return }
@@ -86,7 +97,7 @@ struct CommentGrid: NSViewRepresentable {
         }
     }
     @objc private func open(_ sender: NSButton) {
-        PhotoGallery.open(pictures.map(\.url), at: sender.tag, in: window)
+        PhotoGallery.open(pictures.map(\.url), at: sender.tag, in: window, widths: pictures.map(\.width))
     }
 }
 

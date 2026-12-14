@@ -336,7 +336,7 @@ enum Panel: String, CaseIterable, Identifiable {
     private weak var trackedMenu: NSMenu?
     private var commentPage = 0
     private var commentTask: Task<Void, Never>?
-    private let commentPreview = PageBuffer<[Comment]>()
+    private let commentPreview = PageBuffer<CommentPage>()
     var localSuffix = ""
     private(set) var offline: CachedItem?
     private var cachedText = OfflineText()

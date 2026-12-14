@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 private final class CommentFixture: URLProtocol {
     static var files = [String: Data]()
     static var detailReads = 0
+    static var longReads = 0
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -14,6 +15,7 @@ private final class CommentFixture: URLProtocol {
             Self.detailReads += 1
             data = Data(#"{"code":0,"data":{"bvid":"BV1YRxn6jE6e","aid":123,"title":"夜幕下的城市","pages":[{"cid":22}]}}"#.utf8)
         } else if let value = Self.files[url.lastPathComponent] {
+            if url.lastPathComponent == "strip.png" { Self.longReads += 1 }
             data = value
         } else {
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
@@ -47,6 +49,15 @@ private final class CommentFixture: URLProtocol {
                 c.setFillColor(colors[1])
                 c.fill(CGRect(x: 0, y: 0, width: w, height: h * 0.5))
             }
+            if height > 16000 {
+                // A one-pixel resolution target at the top of the strip.
+                c.setFillColor(CGColor(gray: 1, alpha: 1))
+                c.fill(CGRect(x: 20, y: h - 240, width: w - 40, height: 220))
+                c.setFillColor(CGColor(gray: 0, alpha: 1))
+                for x in stride(from: 36, to: width - 36, by: 2) {
+                    c.fill(CGRect(x: CGFloat(x), y: h - 220, width: 1, height: 180))
+                }
+            }
             c.setFillColor(CGColor(gray: 1, alpha: 0.93))
             let size = min(w, h) * 0.35
             c.fillEllipse(in: CGRect(x: w * (index == 0 ? 0.30 : 0.70) - size / 2, y: h * 0.78 - size / 2,
@@ -67,6 +78,8 @@ extension PanelCheck {
             "day.gif": try CommentFixture.picture(.gif, 640, 320, animate: true), "emoji.webp": webp,
             "cloud.png": try CommentFixture.picture(.png, 240, 360, animate: true),
             "long.png": try CommentFixture.picture(.png, 200, 1200),
+            "strip.png": try CommentFixture.picture(.png, 540, 21600),
+            "still.jpg@200w_85q.webp": try CommentFixture.picture(.jpeg, 200, 100),
             "still.jpg": try CommentFixture.picture(.jpeg, 600, 300)
         ]
         ImageStore.fixture = CommentFixture.self
@@ -167,11 +180,12 @@ extension PanelCheck {
             "message": "示例链接", "jump_url": ["示例链接": ["title": label, "pc_url": path]]
         ]])
         first.preview = [featured]
-        let pair = Comment(id: 63, author: "散步的人", avatar: "", vip: false, text: "两张图并排", likes: 5,
-                       pictures: [portrait, still])
+        first.replies = 12
+        let single = Comment(id: 63, author: "散步的人", avatar: "", vip: false, text: "竖图旁的空白", likes: 5,
+                             pictures: [portrait])
         let view = NSHostingView(rootView: HStack(alignment: .top, spacing: 24) {
             ScrollView {
-                CommentColumn(library: library, player: library.idlePlayer, entries: [first, pair],
+                CommentColumn(library: library, player: library.idlePlayer, entries: [first, single],
                               limit: 5, highlights: [[featured], []])
                     .frame(width: 390)
             }.frame(width: 396)
@@ -180,7 +194,7 @@ extension PanelCheck {
                     Text("四张图").font(.headline)
                     CommentGrid(pictures: [gif, portrait, long, still], display: display)
                     Text("长图预览").font(.headline)
-                    CommentGrid(pictures: [long], display: display)
+                    CommentGrid(pictures: [long], display: display) { library.show(.replies(7, featured)) }
                 }.frame(width: 320)
             }.frame(width: 330)
         }.padding(20).frame(height: 744).background(.background))
@@ -194,7 +208,7 @@ extension PanelCheck {
         func descendants(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(descendants) }
         func photos() -> [CommentPhoto] { descendants(view).compactMap { $0 as? CommentPhoto } }
         try await wait("未完成动图绑定") {
-            photos().count == 8 && photos().allSatisfy { $0.displayedBitmap != nil }
+            photos().count == 7 && photos().allSatisfy { $0.displayedBitmap != nil }
         }
         try await Task.sleep(for: .milliseconds(120))
         try await wait("缺失接口宽高时未按实际横图重排") { photos().contains { $0.bounds.width > 300 && $0.bounds.height < 200 } }
@@ -262,10 +276,27 @@ extension PanelCheck {
         details.orderOut(nil)
         print("PASS clicking sidebar topic, featured link, nested video and nested body routes each exactly once")
         window.makeKeyAndOrderFront(nil)
+        guard let footer = descendants(view).compactMap({ $0 as? ReplyButton }).first(where: {
+            $0.accessibilityLabel() == "共12条回复 ›"
+        }), let side = buttons.first(where: { $0.bounds.height > 220 && $0.bounds.height < 300 })?.superview,
+              let grid = tall.superview else { throw ClientError("缺少回复或图片入口") }
+        try check(footer.pressedAlpha == 1 && footer.frame.width == footer.superview?.bounds.width, "回复行仍有选中效果或宽度不足")
+        for (target, id) in [(footer as NSView, 61), (side, 63), (grid, 62)] {
+            let n = library.presentation.spaces.count
+            let area = target.bounds.intersection(target.visibleRect)
+            // The last few pixels can belong to the system scrollbar.
+            try click(target, x: area.maxX - 20, y: area.midY)
+            try await wait("图片空白或回复末端未响应 \(id)") { library.presentation.spaces.count > n }
+            guard case .replies(_, let row, _)? = library.presentation.spaces.last?.route, row.id == id,
+                  library.presentation.spaces.count == n + 1 else { throw ClientError("错误的评论详情目标") }
+        }
+        print("PASS right edge of reply count and whitespace in both sidebar and discussion albums")
         let group = buttons.filter { abs($0.bounds.width - 103) < 1.5 }
         guard let cell = group.first else { throw ClientError("缺少四图按钮") }
-        cell.performClick(nil)
+        let beforeGallery = library.presentation.spaces.count
+        try click(cell, x: cell.bounds.midX, y: cell.bounds.midY)
         try await wait("大图查看器未加载") { ReadingPanel.openWindows.last?.inputView(PhotoCanvas.self)?.displayedBitmap != nil }
+        try check(library.presentation.spaces.count == beforeGallery, "点击图片误开评论")
         let gallery = ReadingPanel.openWindows.last!
         let canvas = gallery.inputView(PhotoCanvas.self)!
         let original = canvas.displayedBitmap!
@@ -281,5 +312,43 @@ extension PanelCheck {
         try check(staticImage === canvas.displayedBitmap, "前一张动图覆盖了当前图片")
         gallery.close()
         print("PASS animated original, GIF to APNG to still transition, no stale updates")
+        let url = root + "strip.png"
+        let thumbnail = try await ImageStore.shared.loadAsset(url, width: 320)
+        let start = CACurrentMediaTime()
+        let model = PhotoGallery([url], at: 0)
+        let surface = PhotoCanvas(model)
+        surface.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        surface.positionImages()
+        surface.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        surface.positionImages()
+        let firstFrame = (CACurrentMediaTime() - start) * 1000
+        guard let layer = surface.layer?.sublayers?.first?.sublayers?.first, model.image == nil,
+              surface.displayedBitmap === thumbnail.poster && thumbnail.poster.width == 320,
+              layer.frame.width == 540, layer.frame.maxY == 600 else { throw ClientError("长图未立即从顶部清晰预览") }
+        let initial = layer.frame
+        await model.load()
+        surface.positionImages()
+        try check(model.image?.width == 540 && model.image?.height == 21600 && initial == layer.frame
+                  && CommentFixture.longReads == 1, "长图丢失分辨率、重复下载或替换时跳动")
+        try check(surface.keyAction(.larger, repeated: false) && layer.frame.width > 540, "长图放大被旧倍率上限截断")
+        try check(surface.keyAction(.reset, repeated: false) && layer.frame.height == 600, "长图未能恢复全图")
+        print("PASS 540x21600 strip, preview 320x12800, one download, first layer ms", firstFrame)
+        let cdn = "https://i0.hdslb.com/bfs/still.jpg"
+        let sample = try await ImageStore.shared.loadAsset(cdn, width: 200)
+        let full = PhotoGallery([cdn], at: 0)
+        try check(full.visibleAsset === sample && full.image == nil, "CDN 缩略图被用作原图")
+        await full.load()
+        try check(full.image?.width == 600 && full.visibleAsset !== sample, "未替换成高清原图")
+        print("PASS CDN preview is immediately visible but never used for save or copy")
+        PhotoGallery.open([url], at: 0, in: window)
+        guard let panel = ReadingPanel.openWindows.last else { throw ClientError("缺失长图窗口") }
+        defer { panel.close() }
+        try await Task.sleep(for: .milliseconds(260))
+        guard let canvas = panel.inputView(PhotoCanvas.self), let photo = canvas.layer?.sublayers?.first?.sublayers?.first
+        else { throw ClientError("长图未上屏") }
+        let pixels = photo.frame.width * panel.backingScaleFactor
+        try check(abs(pixels - 540) < 1 && abs(photo.frame.maxY - canvas.bounds.maxY) < 1, "长图未按屏幕倍率从顶部显示")
+        try await capture(panel, "long-top")
+        print("PASS native width in window", pixels, "pixels at", panel.backingScaleFactor, "x")
     }
 }
