@@ -63,7 +63,7 @@ struct Feed: View {
             FeedControls(library: library).background { VerticalScrollRelay() }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .pullToRefresh(id: [library.section.rawValue, library.query, library.category, library.sort],
+        .pullToRefresh(id: [library.section.rawValue, library.query, library.category, library.span, library.sort],
                        enabled: library.canPullRefresh, refreshing: library.refreshing) {
             library.refreshHead()
         }
@@ -72,6 +72,7 @@ struct Feed: View {
     var emptyTitle: String {
         if !library.query.isEmpty { return "未找到相关视频" }
         switch library.section {
+        case .live: return library.category == "following" ? "关注的主播暂未开播" : "暂无直播"
         case .history: return "暂无观看记录"
         case .downloads: return "暂无离线视频"
         case .saved: return "右键点击视频卡片即可添加书签"

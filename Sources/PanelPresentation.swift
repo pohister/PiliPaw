@@ -379,9 +379,29 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
     private var playbackFrame: CGRect?
     private var fullSize: CGSize?
     private var motion: PlaybackTransition?
+    private var stageBackdrop: NSPanel?
 
     func customWindowsToEnterFullScreen(for window: NSWindow) -> [NSWindow]? {
-        playbackHost != nil && player != nil ? [window] : nil
+        guard playbackHost != nil, player != nil else { return nil }
+        guard let screen, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return [self] }
+        // The outgoing desktop slides behind our transparent canvas before
+        // the first animation tick. Keep its title bars out of the letterbox.
+        if let stageBackdrop { return [self, stageBackdrop] }
+        var rect = screen.frame
+        rect.size.height -= screen.safeAreaInsets.top
+        let shade = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        shade.level = level
+        shade.backgroundColor = .black
+        shade.isOpaque = true
+        shade.hasShadow = false
+        shade.ignoresMouseEvents = true
+        shade.isReleasedWhenClosed = false
+        shade.animationBehavior = .none
+        shade.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle, .transient]
+        shade.order(.below, relativeTo: windowNumber)
+        stageBackdrop = shade
+        return [self, shade]
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
@@ -468,6 +488,10 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
     }
 
     private func endMotion(completed: Bool = false) {
+        defer {
+            stageBackdrop?.close()
+            stageBackdrop = nil
+        }
         if let motion {
             self.motion = nil
             if completed && motion.entering { player?.fullScreen = true }

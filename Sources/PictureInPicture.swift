@@ -10,8 +10,9 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     private weak var sourceWindow: NSWindow?
     private weak var floatingWindow: NSWindow?
     private weak var handoffView: NSView?
+    private var landing: PiPLanding?
     private var preview: AVSampleBufferDisplayLayer?
-    private var returnPanel: NSPanel?
+    private var handoffPanel: NSPanel?
     private var pendingRestore: ((Bool) -> Void)?
     private var transitioning = false
     private var controller: AVPictureInPictureController?
@@ -40,7 +41,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         // Observe only that panel; the user can freely resize either window.
         let origin = window.convertToScreen(view.convert(view.bounds, to: nil))
         floatingWindow = NSApp.windows.first {
-            $0 !== window && $0 is NSPanel && !$0.canBecomeKey &&
+            $0 !== window && $0 !== handoffPanel && $0 is NSPanel && !$0.canBecomeKey &&
                 abs($0.frame.midX - origin.midX) <= 1 && abs($0.frame.midY - origin.midY) <= 1 &&
                 (abs($0.frame.width - origin.width) <= 1 || abs($0.frame.height - origin.height) <= 1)
         }
@@ -60,25 +61,31 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
 
     @objc private func resizeVideo(_ notification: Notification? = nil) {
         guard let root = floatingWindow?.contentView, let engine else { return }
-        let size = root.bounds.size
-        guard size.width > 0 && size.height > 0 else { return }
-        if transitioning {
-            // The system animates its panel to the inline video rect. Keep
-            // the decoder's render size stable and scale the hosted picture
-            // with that panel, including the very first enlarged frame.
-            let render = engine.pictureInPictureSize
-            guard render.width > 0 && render.height > 0 else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            root.layer?.sublayerTransform = CATransform3DMakeScale(size.width / render.width, size.height / render.height, 1)
-            CATransaction.commit()
-            return
+        guard !root.bounds.isEmpty, let aspect = playback?.clock.videoSize, aspect.width > 0, aspect.height > 0 else { return }
+        let fit = AVMakeRect(aspectRatio: aspect, insideRect: root.bounds)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !transitioning {
+            // Keep the decoded aspect ratio independent of AVKit's integral
+            // window bounds. Rounding those back into the source is visible
+            // as a vertical step when the inline layer takes over.
+            engine.pictureInPictureSize = fit.size
         }
-        engine.pictureInPictureSize = size
+        let render = engine.pictureInPictureSize
+        let scale = fit.width / render.width
+        var transform = CATransform3DMakeScale(scale, scale, 1)
+        transform.m41 = fit.minX
+        transform.m42 = fit.minY
+        root.layer?.sublayerTransform = transform
+        CATransaction.commit()
+        if transitioning { return }
         if handoffView?.window === root.window { revealHandoff() }
         // didResize may arrive only after a live resize ends. Start the
         // handoff as soon as the panel has its actual floating bounds.
-        if notification != nil && preview?.opacity == 1 { finishEntry() }
+        if notification != nil {
+            if landing != nil { endPreview() }
+            else if preview?.opacity == 1 { finishEntry() }
+        }
     }
 
     private func revealHandoff() {
@@ -96,42 +103,70 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
 
     @objc private func finishEntry() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: floatingWindow)
-        fadePreview()
+        guard let window = sourceWindow, let engine, let floatingWindow else { endPreview(); return }
+        let source = window.convertToScreen(engine.view.convert(engine.videoLayer.frame, to: nil))
+        let destination = AVMakeRect(aspectRatio: source.size, insideRect: floatingWindow.frame)
+        fadePreview(from: source, to: destination, canvas: destination.size)
     }
 
-    private func fadePreview() {
-        guard let preview, let screen = returnPanel?.screen ?? sourceWindow?.screen else { endPreview(); return }
+    private func fadePreview(from: CGRect, to: CGRect, canvas: CGSize) {
+        guard let preview, let panel = handoffPanel, let screen = panel.screen else { endPreview(); return }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
         fade.duration = 3.0 / Double(max(60, screen.maximumFramesPerSecond))
-        fade.timingFunction = returnPanel == nil
-            ? CAMediaTimingFunction(name: .easeIn)
-            : CAMediaTimingFunction(controlPoints: 0.95, 0, 1, 0)
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.92, 0, 1, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { [weak self, weak preview] in
-            DispatchQueue.main.async {
-                if self?.preview === preview { self?.endPreview() }
-            }
+        if !transitioning && to.width < from.width && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Start shrinking the live cover as AVKit insets the picture.
+            let shrink = CABasicAnimation(keyPath: "transform.scale")
+            shrink.fromValue = 1
+            shrink.toValue = 1 + (to.width / from.width - 1) * 0.09
+            shrink.duration = fade.duration
+            shrink.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            preview.add(shrink, forKey: "start")
         }
         preview.opacity = 0
         preview.add(fade, forKey: "handoff")
         CATransaction.commit()
+
+        // AVKit's parent transaction can outlive its first frame. Schedule
+        // the landing independently, once the system window is in flight.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(190)) { [weak self, weak preview] in
+            guard let self, let preview, self.preview === preview else { return }
+            self.landing = PiPLanding(from: from, to: to, canvas: canvas, panel: panel, preview: preview) { [weak self] in
+                self?.endPreview()
+            }
+            if self.landing == nil { self.endPreview() }
+        }
     }
 
     private func endPreview() {
+        landing?.hold()
+        landing = nil
         guard let preview else { return }
         preview.removeFromSuperlayer()
         engine?.mirrorVideo(to: nil)
         self.preview = nil
-        returnPanel?.close()
-        returnPanel = nil
+        handoffPanel?.close()
+        handoffPanel = nil
     }
 
-    private func reset() {
+    private func reset(restored: Bool = false) {
         revealHandoff()
-        endPreview()
+        if restored, let preview, let landing {
+            // didStop can arrive a frame before the inline picture is on screen.
+            landing.hold()
+            let handoff = 2 / Double(max(60, sourceWindow?.screen?.maximumFramesPerSecond ?? 60))
+            CATransaction.setCompletionBlock { [weak self, weak preview] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + handoff) {
+                    if self?.preview === preview { self?.endPreview() }
+                }
+            }
+        } else {
+            endPreview()
+        }
         NotificationCenter.default.removeObserver(self)
         pendingRestore?(false)
         pendingRestore = nil
@@ -139,7 +174,6 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         floatingWindow?.contentView?.layer?.sublayerTransform = CATransform3DIdentity
         floatingWindow = nil
         sourceWindow = nil
-        layer?.videoGravity = .resizeAspect
         engine?.pictureInPictureSize = .zero
         if playback?.showingPiP == true { playback?.showingPiP = false }
     }
@@ -147,7 +181,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        reset()
+        reset(restored: true)
         CATransaction.commit()
         playback?.controlsLocked = false
         playback?.reveal()
@@ -161,26 +195,34 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
             // button. Restore and resize only once, in the delegate callback.
             controller.stopPictureInPicture()
         } else if controller.isPictureInPicturePossible, let engine, let window = engine.view.window,
-                  let host = window.contentView, let aspect = playback?.clock.videoSize,
+                  let aspect = playback?.clock.videoSize, !engine.view.bounds.isEmpty,
                   aspect.width > 0, aspect.height > 0 {
+            endPreview()
             sourceWindow = window
             transitioning = true
             engine.pictureInPictureSize = AVMakeRect(aspectRatio: aspect, insideRect: engine.view.bounds).size
-            layer?.videoGravity = .resize
-            // AVKit covers the inline video with its placeholder before the
-            // system panel exists. Keep presenting the same decoded buffers
-            // at the inline position until the panel takes its first frame.
-            mirror(engine, in: host, frame: engine.view.convert(engine.view.bounds, to: host))
+            // A live picture above both windows covers the placeholder while
+            // the system creates its panel. It uses the same decoded buffers.
+            let frame = window.convertToScreen(engine.view.convert(engine.view.bounds, to: nil))
+            mirror(engine, at: frame)
         } else {
             playback?.pipError = "当前画面暂不支持画中画"
         }
     }
 
-    private func mirror(_ engine: VideoEngine, in host: NSView, frame: CGRect) {
+    private func mirror(_ engine: VideoEngine, at frame: CGRect) {
+        let panel = PiPLanding.makePanel(frame.integral)
+        guard let host = panel.contentView else {
+            panel.close()
+            reset()
+            playback?.pipError = "无法创建画中画过渡窗口"
+            return
+        }
+        host.wantsLayer = true
+        handoffPanel = panel
         let copy = AVSampleBufferDisplayLayer()
-        copy.frame = frame
-        copy.zPosition = 100
-        if returnPanel != nil {
+        copy.frame = frame.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY)
+        if pendingRestore != nil {
             copy.cornerCurve = .continuous
             copy.cornerRadius = 24
             copy.masksToBounds = true
@@ -197,29 +239,26 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
     }
 
     private func previewAvailable() {
-        guard let preview, preview.isReadyForDisplay, let host = sourceWindow?.contentView else { return }
+        guard let preview, preview.isReadyForDisplay, let panel = handoffPanel else { return }
         NotificationCenter.default.removeObserver(self, name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: preview)
-        if let returnPanel {
-            returnPanel.orderFrontRegardless()
-            returnPanel.display()
-            CATransaction.flush()
-            // Allow the window server to present this frame before either
-            // process starts resizing its half of the system panel.
-            let rate = max(60, returnPanel.screen?.maximumFramesPerSecond ?? 60)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2 / Double(rate)) { [weak self, weak returnPanel] in
-                guard let self, let returnPanel, self.returnPanel === returnPanel else { return }
+        panel.orderFrontRegardless()
+        panel.display()
+        CATransaction.flush()
+        if pendingRestore != nil {
+            // Let the WindowServer present this frame before either process resizes its panel.
+            let rate = max(60, panel.screen?.maximumFramesPerSecond ?? 60)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2 / Double(rate)) { [weak self, weak panel] in
+                guard let self, let panel, self.handoffPanel === panel else { return }
                 self.finishRestore()
             }
-            return
+        } else if let host = sourceWindow?.contentView {
+            // AVKit's temporary host initially fills the entire page, including
+            // the comment column. Reveal it in the floating panel only.
+            let existing = host.subviews
+            controller?.startPictureInPicture()
+            handoffView = host.subviews.first { !existing.contains($0) && $0.frame.intersects(host.bounds) }
+            handoffView?.alphaValue = 0
         }
-        // Present the mirrored frame before AVKit hides the original.
-        CATransaction.flush()
-        let existing = host.subviews
-        controller?.startPictureInPicture()
-        // AVKit inserts a temporary view here and moves it to its own panel.
-        // Its backing layer may not exist yet on a first launch.
-        handoffView = host.subviews.first { !existing.contains($0) && $0.frame.intersects(preview.frame) }
-        handoffView?.alphaValue = 0
     }
 
     func invalidate() { controller?.invalidatePlaybackState() }
@@ -294,27 +333,14 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         }
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: floatingWindow)
         endPreview()
-        let panel = NSPanel(contentRect: floatingWindow.frame, styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        guard let view = panel.contentView else { completion(true); return }
-        view.wantsLayer = true
-        returnPanel = panel
         pendingRestore = completion
-        mirror(engine, in: view, frame: view.bounds)
+        mirror(engine, at: floatingWindow.frame)
     }
 
     private func finishRestore() {
         guard let completion = pendingRestore else { return }
         pendingRestore = nil
-        guard let window = sourceWindow, let engine, engine.view.window === window else {
+        guard let window = sourceWindow, let engine, let handoffPanel, engine.view.window === window else {
             endPreview()
             completion(false)
             return
@@ -326,7 +352,7 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
         CATransaction.setDisableActions(true)
         completion(true)
         floatingWindow?.setFrame(rect, display: false)
-        fadePreview()
+        fadePreview(from: handoffPanel.frame, to: rect, canvas: engine.view.bounds.size)
         CATransaction.commit()
         CATransaction.flush()
     }
@@ -340,5 +366,111 @@ final class PictureInPicture: NSObject, @MainActor AVPictureInPictureSampleBuffe
             self.pendingRestore = nil
             self.restore(completion)
         }
+    }
+}
+
+// AVKit's on-screen window snaps each edge to whole points independently.
+// Follow its center along the original path, keeping the mirrored video at
+// the source aspect ratio through the last few points of travel.
+@MainActor
+private final class PiPLanding {
+    private let start: CGRect
+    private let end: CGRect
+    private let preview: AVSampleBufferDisplayLayer
+    private let panel: NSPanel
+    private let number: CGWindowID
+    private let screenTop: CGFloat
+    private let finish: () -> Void
+    private var display: CADisplayLink?
+    private var remaining: CGFloat = 1
+
+    static func makePanel(_ frame: CGRect) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        return panel
+    }
+
+    init?(from: CGRect, to: CGRect, canvas: CGSize, panel: NSPanel, preview: AVSampleBufferDisplayLayer, finish: @escaping () -> Void) {
+        // The app's AVKit proxy has already jumped to the destination. Only
+        // the system panel has the in-flight position. Read geometry only.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              hypot(from.midX - to.midX, from.midY - to.midY) > 1,
+              let screenTop = NSScreen.screens.first?.frame.maxY,
+              let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.PIPAgent").first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let row = windows.first(where: { ($0[kCGWindowOwnerPID as String] as? pid_t) == agent.processIdentifier }),
+              let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
+        self.number = number
+        self.screenTop = screenTop
+        start = from
+        end = to
+        self.preview = preview
+        self.finish = finish
+        self.panel = panel
+        guard let host = panel.contentView else { return nil }
+        panel.setFrame(to.insetBy(dx: -48, dy: -28).integral, display: false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        preview.cornerCurve = .continuous
+        preview.cornerRadius = 24
+        preview.masksToBounds = true
+        preview.bounds = CGRect(origin: .zero, size: canvas)
+        CATransaction.commit()
+        let link = host.displayLink(target: self, selector: #selector(advance(_:)))
+        display = link
+        let fps = Float(panel.screen?.maximumFramesPerSecond ?? 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, fps), maximum: fps, preferred: fps)
+        link.add(to: .main, forMode: .common)
+        // A hidden panel may stop receiving display callbacks.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+            guard let self, self.display != nil else { return }
+            self.finish()
+        }
+    }
+
+    @objc private func advance(_ link: CADisplayLink) {
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]],
+              let box = info.first?[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: box as CFDictionary) else {
+            hold()
+            // On return the system window can disappear just before didStop.
+            let handoff = 3 * (link.targetTimestamp - link.timestamp)
+            DispatchQueue.main.asyncAfter(deadline: .now() + handoff) { [weak self] in self?.finish() }
+            return
+        }
+        let dx = start.midX - end.midX, dy = start.midY - end.midY
+        let distance = hypot(dx, dy)
+        let x = frame.midX - end.midX
+        let y = screenTop - frame.midY - end.midY
+        // Project the remote window onto the path, ignoring tiny backward
+        // rounding steps. Stop if the user drags it away from that path.
+        guard abs(dx * y - dy * x) / distance < 5 else { finish(); return }
+        remaining = max(0, min(remaining, (dx * x + dy * y) / (distance * distance)))
+        // Limit the overlay to the last 14 pt of vertical travel and 28 pt
+        // of translation. Use a single scale for both axes.
+        let points = remaining * max(abs(dy) + abs(start.height - end.height) / 2, distance / 2)
+        guard points < 14 else { return }
+        let t = remaining * min(1, max(0, (points - 0.75) / 2))
+        let scale = 1 + (start.width / end.width - 1) * t
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        preview.position = CGPoint(x: end.midX + dx * t - panel.frame.minX, y: end.midY + dy * t - panel.frame.minY)
+        preview.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        preview.opacity = 1
+        CATransaction.commit()
+        CATransaction.flush()
+    }
+
+    func hold() {
+        display?.invalidate()
+        display = nil
     }
 }

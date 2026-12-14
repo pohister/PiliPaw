@@ -8,7 +8,6 @@ let zones = [
 
 struct FeedControls: View {
     @ObservedObject var library: Library
-    @StateObject var state = SheetState()
     var section: SectionID { library.section }
     func liveBinding<T>(_ key: ReferenceWritableKeyPath<Library, T>) -> Binding<T> {
         Binding(
@@ -45,41 +44,7 @@ struct FeedControls: View {
                 }.pointerHighlight().labelsHidden().frame(width: 120)
             }.padding(.vertical, 8)
         } else if section == .live {
-            HStack {
-                Picker(
-                    "直播",
-                    selection: Binding(
-                        get: { library.category },
-                        set: {
-                            library.category = $0
-                            library.span = "0"
-                            library.reload()
-                        })
-                ) {
-                    Text("推荐直播").tag("0")
-                    if library.account != nil { Text("我关注的直播").tag("following") }
-                    ForEach(library.areas) { parent in Text(parent.title).tag(parent.id) }
-                }.pointerHighlight().frame(width: 180)
-                if let parent = library.areas.first(where: { $0.id == library.category }) {
-                    Picker("子分区", selection: liveBinding(\.span)) {
-                        Text("全部").tag("0")
-                        ForEach(parent.children) { area in Text(area.title).tag(String(area.id)) }
-                    }.pointerHighlight().frame(maxWidth: 205)
-                }
-                if let error = state.error { Text(error).font(.caption).lineLimit(1).help(error) }
-                Button("分区网页") {
-                    let path =
-                        Int(library.category).map {
-                            $0 > 0 ? "p/eden/area-tags?parentAreaId=\($0)&areaId=\(library.span)" : "all"
-                        } ?? "all"
-                    library.show(.web("直播分区", URL(string: "https://live.bilibili.com/" + path)!))
-                }
-            }.padding(.vertical, 8).task {
-                guard library.areas.isEmpty else { return }
-                do { library.areas = try await BiliService.shared.liveAreas() } catch {
-                    if !Task.isCancelled { state.error = error.localizedDescription }
-                }
-            }
+            LiveHeader(library: library)
         } else if [.series, .cartoon, .tv, .film, .documentary, .variety].contains(section) {
             Button("影视筛选", systemImage: "line.3.horizontal.decrease") { library.show(.catalog(.index)) }.padding(
                 .vertical, 8)
@@ -281,5 +246,126 @@ struct FeedControls: View {
             if !library.loading { newFolder }
             Spacer()
         }
+    }
+}
+
+private struct LiveHeader: View {
+    @ObservedObject var library: Library
+    @StateObject private var state = SheetState()
+
+    private struct Tab: Identifiable {
+        let id: String
+        let title: String
+        var symbol: String? = nil
+    }
+
+    private var channels: [Tab] {
+        var result = [Tab(id: "0", title: "推荐直播", symbol: "dot.radiowaves.left.and.right")]
+        if library.account != nil {
+            result.append(Tab(id: "following", title: "我的关注", symbol: "heart"))
+        }
+        return result + library.areas.map { Tab(id: $0.id, title: $0.title) }
+    }
+
+    private func choose(_ category: String, child: String = "0") {
+        guard library.category != category || library.span != child else { return }
+        library.category = category
+        library.span = child
+        library.reload()
+    }
+
+    private func strip(_ tabs: [Tab], selected: String, secondary: Bool = false, action: @escaping (String) -> Void) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: secondary ? 4 : 5) {
+                    ForEach(tabs) { tab in
+                        let active = selected == tab.id
+                        Button { action(tab.id) } label: {
+                            HStack(spacing: 5) {
+                                if let symbol = tab.symbol { Image(systemName: symbol) }
+                                Text(verbatim: tab.title)
+                            }
+                            .font(secondary ? .callout : .body).fontWeight(active ? .semibold : .regular)
+                            .foregroundStyle(active ? Color.bili : secondary ? Color.secondary : Color.primary)
+                            .padding(.horizontal, 11).frame(height: secondary ? 26 : 31)
+                            .background(active ? Color.bili.opacity(0.14) : .clear, in: Capsule())
+                            .contentShape(Capsule())
+                        }.buttonStyle(.plain).pointerHighlight(in: Capsule())
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+            }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .onChange(of: [selected, tabs.last?.id ?? ""], initial: true) { _, _ in scroll.scrollTo(selected) }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { previous, width in
+                    if width < previous { scroll.scrollTo(selected) }
+                }
+        }
+    }
+
+    private func loadAreas() async {
+        guard library.areas.isEmpty else { return }
+        state.busy = true
+        state.error = nil
+        defer { state.busy = false }
+        do {
+            let areas = try await library.api.liveAreas()
+            if !Task.isCancelled { library.areas = areas }
+        } catch {
+            if !Task.isCancelled { state.error = error.localizedDescription }
+        }
+    }
+
+    private func openWeb() {
+        let path = Int(library.category).map {
+            $0 > 0 ? "p/eden/area-tags?parentAreaId=\($0)&areaId=\(library.span)" : "all"
+        } ?? "all"
+        library.show(.web("直播分区", URL(string: "https://live.bilibili.com/" + path)!))
+    }
+
+    var body: some View {
+        let tabs = channels
+        let parent = library.areas.first { $0.id == library.category }
+        VStack(spacing: 6) {
+            HStack(spacing: 9) {
+                strip(tabs, selected: library.category) { id in
+                    if id != library.category { choose(id) }
+                }
+                Divider().frame(height: 18)
+                if state.busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Menu {
+                        Picker("直播分区", selection: Binding(get: { library.category }, set: { choose($0) })) {
+                            ForEach(tabs) { tab in Text(tab.title).tag(tab.id) }
+                        }.pickerStyle(.inline)
+                        if let parent, !parent.children.isEmpty {
+                            Menu(parent.title + " · 子分区") {
+                                Picker("子分区", selection: Binding(get: { library.span }, set: { choose(parent.id, child: $0) })) {
+                                    Text("全部").tag("0")
+                                    ForEach(parent.children) { child in Text(child.title).tag(String(child.id)) }
+                                }.pickerStyle(.inline)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.2x2").frame(width: 26, height: 28)
+                    }.hoverMenus(.borderlessButton).fixedSize().menuIndicator(.hidden)
+                        .accessibilityLabel("全部直播分区").help("全部直播分区")
+                }
+                Button(action: openWeb) {
+                    Image(systemName: "arrow.up.right.square").frame(width: 26, height: 28).contentShape(Rectangle())
+                }.hoverButtons(.plain).help("打开分区网页").accessibilityLabel("打开分区网页")
+            }
+            if let parent, !parent.children.isEmpty {
+                let children = [Tab(id: "0", title: "全部")] + parent.children.map { Tab(id: String($0.id), title: $0.title) }
+                strip(children, selected: library.span, secondary: true) { choose(parent.id, child: $0) }
+                    .id(parent.id)
+            }
+            if let error = state.error {
+                HStack {
+                    Text("分区加载失败 · " + error).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(error)
+                    Button("重新加载") { Task { await loadAreas() } }.controlSize(.small)
+                }
+            }
+        }.padding(.horizontal, 14).padding(.vertical, 9).task { await loadAreas() }
     }
 }

@@ -113,6 +113,11 @@ extension PanelCheck {
         player.record = nil
         player.report = nil
         try await wait("本地画面未就绪", timeout: 5) { player.ready && player.clock.time > 0 }
+        // Isolate the fixture from the empty host window during system Space changes.
+        if CommandLine.arguments.contains("--monitor-ratio") {
+            library.presentation.main?.orderOut(nil)
+            try await focusTransitionWindow(panel)
+        }
         guard let surface = player.engine?.view, let pip = player.pip else { throw ClientError("未创建画中画控制器") }
         if CommandLine.arguments.contains("--split") {
             player.video = Video(id: "BV0000000007", title: "春日航拍 · 从海岸到森林", author: "旅行日记")
@@ -176,8 +181,8 @@ extension PanelCheck {
         let size = engine.pictureInPictureSize
         let region = AVMakeRect(aspectRatio: player.clock.videoSize, insideRect: surface.bounds)
         print("render", size, "target", engine.videoLayer.frame, "expected", region)
-        try check(size.width > 0 && abs(engine.videoLayer.frame.midY - region.midY) < 2 &&
-                  abs(engine.videoLayer.frame.width - region.width) < 5 && abs(engine.videoLayer.frame.height - region.height) < 5,
+        try check(size.width > 0 && abs(engine.videoLayer.frame.midY - region.midY) < 0.01 &&
+                  abs(engine.videoLayer.frame.width - region.width) < 0.01 && abs(engine.videoLayer.frame.height - region.height) < 0.01,
                   "收回位置偏离可见视频")
         try check(panel.contentView?.layer?.sublayers?.contains(where: { $0 is AVSampleBufferDisplayLayer }) != true,
                   "进入画中画后仍在显示过渡层")
@@ -257,6 +262,7 @@ extension PanelCheck {
             engine.setPaused(false)
             try await wait("无法恢复播放") { player.clock.time > time }
         }
+        probe?.markReturn()
         try await featureShot(panel.windowNumber, "pip/returned")
         if let probe, systemReturn {
             try await probe.stop(pip: true)

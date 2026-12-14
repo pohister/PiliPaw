@@ -6,6 +6,10 @@ filters=()
 for ((bit=0;bit<10;bit++)); do
     filters+=("drawbox=x=$((260+76*bit)):y=246:w=68:h=56:c=black:t=fill:enable='bitand(n,$((1<<bit)))'")
 done
+if [[ " $* " == *" --edges "* ]]; then
+    # Track the picture itself independently of the panel's rounded edges.
+    filters+=('drawbox=x=0:y=352:w=1280:h=16:c=0xf221d9:t=fill')
+fi
 if [[ "${2:-}" == --4k ]]; then
     filters+=("scale=3840:2160:flags=neighbor")
 fi

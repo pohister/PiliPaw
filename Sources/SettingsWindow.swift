@@ -1,5 +1,31 @@
 import SwiftUI
 
+struct PanelSidebarRow: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let selected: Bool
+    var count = 0
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                    .frame(width: 23, height: 23).background(tint.gradient, in: RoundedRectangle(cornerRadius: 6))
+                Text(title).fontWeight(selected ? .medium : .regular)
+                Spacer(minLength: 0)
+                if count > 0 {
+                    Text(count.formatted()).font(.caption.weight(.medium)).monospacedDigit()
+                        .padding(.horizontal, 6).frame(minWidth: 19, minHeight: 18)
+                        .background(.quaternary, in: Capsule())
+                }
+            }.padding(.horizontal, 9).frame(height: 34).contentShape(Rectangle())
+                .background(selected ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct Preferences: View {
     @ObservedObject var library: Library
     @StateObject var search = SheetState()
@@ -90,16 +116,10 @@ struct Preferences: View {
             .onExitCommand { search.keyword = ""; finding = false }
     }
     private func row(_ page: SettingsPage, selected: SettingsPage?) -> some View {
-        let choice = selected == page
-        return Button { library.settingsPage = page; finding = false } label: {
-            HStack(spacing: 9) {
-                Image(systemName: page.details.0).font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
-                    .frame(width: 23, height: 23).background(page.details.1.gradient, in: RoundedRectangle(cornerRadius: 6))
-                Text(page.rawValue).fontWeight(choice ? .medium : .regular)
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 9).frame(height: 34).contentShape(Rectangle())
-                .background(choice ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain).accessibilityAddTraits(choice ? .isSelected : [])
+        PanelSidebarRow(title: page.rawValue, symbol: page.details.0, tint: page.details.1, selected: selected == page) {
+            library.settingsPage = page
+            finding = false
+        }
     }
     @ViewBuilder private func detail(_ page: SettingsPage) -> some View {
         switch page {

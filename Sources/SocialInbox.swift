@@ -210,13 +210,15 @@ extension BiliService {
             let card = item.object("account_info")
             let msg = ChatLine(item.object("last_msg"))
             let name = inbox == .groups ? item.text("group_name") : card.text("name")
-            let face = inbox == .groups ? item.text("group_cover") : card.text("face")
+            let face = inbox == .groups ? item.text("group_cover")
+                : (card.text("face").isEmpty ? card.text("pic_url") : card.text("face"))
             return CommunityRow(
                 id: String(mid), title: name.isEmpty ? "UID \(mid)" : name,
                 detail: msg.withdrawn ? "消息已撤回" : msg.content, mid: mid, avatar: https(face),
                 pinned: item.int("top_ts") > 0 || item.int("is_top") == 1, silenced: item.int("is_dnd") == 1,
                 unread: item.int("unread_count"),
-                seq: item.text("max_seqno").isEmpty ? msg.sequence : item.text("max_seqno"))
+                seq: item.text("max_seqno").isEmpty ? msg.sequence : item.text("max_seqno"),
+                timestamp: msg.date.timeIntervalSince1970 > 0 ? msg.date : nil)
         }
         return (rows, data.int("has_more") == 1 ? page.last?.text("session_ts") ?? "" : "")
     }

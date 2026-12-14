@@ -325,6 +325,9 @@ private struct BindingFixture: View {
 
     static func main() {
         _ = NSApplication.shared
+        if CommandLine.arguments.contains("--monitor-ratio") || CommandLine.arguments.contains("--monitor-entry") {
+            NSApp.setActivationPolicy(.regular)
+        }
         Task { @MainActor in
             do {
                 try await run()
@@ -397,6 +400,9 @@ private struct BindingFixture: View {
             return (id, panel)
         }
 
+        if CommandLine.arguments.contains("--workspace-pages") {
+            return try await workspacePages(main)
+        }
         if CommandLine.arguments.contains("--comment-art") {
             try await commentArt(library)
             return
@@ -496,6 +502,9 @@ private struct BindingFixture: View {
             let api = BiliService.shared
             await api.useWebSession(await library.webStore.httpCookieStore.allCookies())
             guard let profile = try await api.account() else { throw ClientError("未登录") }
+            if CommandLine.arguments.contains("--session-avatars") {
+                return try await sessionAvatars(api)
+            }
             if CommandLine.arguments.contains("--home-labels") {
                 for source in ["web", "desktop", "app"] {
                     let cards = try await api.feed(.home, query: "", page: 1, cursor: nil, folder: nil,
@@ -1383,6 +1392,16 @@ extension PanelCheck {
 extension PanelCheck {
     // Play an offline clip in the normal two-column layout. Track the real
     // AppKit transition, including the interval before didEnterFullScreen.
+    // A command-line test otherwise starts behind the foreground Space. In
+    // split view that can clip exactly half the sample and disable Dock actions.
+    static func focusTransitionWindow(_ panel: NSWindow) async throws {
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        try await wait("过渡测量需要前台可见的播放窗口") {
+            NSApp.isActive && panel.isKeyWindow && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
+        }
+    }
+
     static func fullscreen(_ library: Library, path: String) async throws {
         try await wait("主窗口未就绪") { library.presentation.main != nil }
         library.open(Video(id: path, title: "视频全屏过渡测试"))
@@ -1405,6 +1424,7 @@ extension PanelCheck {
         }
         let originalFrame = panel.frame
         let originalCursorRects = panel.areCursorRectsEnabled
+        if CommandLine.arguments.contains("--monitor-entry") { try await focusTransitionWindow(panel) }
         print("original", originalFrame, "contains pointer", panel.frame.contains(NSEvent.mouseLocation))
         try await wait("未显示并排布局") { surface.bounds.width > 0 && surface.bounds.width + 250 < view.bounds.width }
         try await Task.sleep(for: .milliseconds(160))
@@ -1705,6 +1725,13 @@ extension PanelCheck {
 // Inspect only the test application and its system PiP. Record the rectangle
 // and the clip's ten-bit counter, never screen images or other applications.
 final class AspectProbe: NSObject, SCStreamOutput {
+    private let edges = CommandLine.arguments.contains("--monitor-edges")
+    private let backdrop = CGColor(gray: 0.35, alpha: 1)
+    private var scale = 1
+    private var upperInset = 0
+    private var positions = [(top: Int, center: Double, bottom: Int, border: Int)]()
+    private var returnedIndex: Int?
+    func markReturn() { returnedIndex = queue.sync { samples.indices.last } }
     private var stream: SCStream?
     private let queue = DispatchQueue(label: "aspect-probe")
     private var samples = [(time: Double, box: CGRect, frame: Int)]()
@@ -1723,11 +1750,16 @@ final class AspectProbe: NSObject, SCStreamOutput {
         }
         let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
         let config = SCStreamConfiguration()
-        config.width = display.width
-        config.height = display.height
+        if edges {
+            scale = Int(window.screen?.backingScaleFactor ?? 1)
+            upperInset = Int(window.screen?.safeAreaInsets.top ?? 0)
+        }
+        config.width = display.width * scale
+        config.height = display.height * scale
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 120)
         config.showsCursor = false
+        if edges { config.backgroundColor = backdrop }
         let s = SCStream(filter: filter, configuration: config, delegate: nil)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try await s.startCapture()
@@ -1738,14 +1770,46 @@ final class AspectProbe: NSObject, SCStreamOutput {
         let recorded = queue.sync { samples }
         guard let base = recorded.first?.time else { throw ClientError("没有采到画面") }
         if let file = ProcessInfo.processInfo.environment["PILI_MOTION_LOG"] {
-            let rows = recorded.map { row in
+            let extra = queue.sync { positions }
+            let rows = recorded.enumerated().map { index, row in
                 let r = row.box
-                return String(format: "%.3f,%d,%d,%d,%d,%d", (row.time - base) * 1000, Int(r.minX), Int(r.minY),
-                              Int(r.width), Int(r.height), row.frame)
+                let baseRow = String(format: "%.3f,%d,%d,%d,%d,%d", (row.time - base) * 1000, Int(r.minX), Int(r.minY),
+                                     Int(r.width), Int(r.height), row.frame)
+                guard edges else { return baseRow }
+                let p = extra[index]
+                let factor = Double(scale)
+                return baseRow + ",\(Double(p.top)/factor),\(p.center/factor),\(Double(p.bottom)/factor),\(p.border)"
             }
             let path = entering ? (file as NSString).deletingPathExtension + "-entry.csv" : file
-            try ("ms,x,y,width,height,frame\n" + rows.joined(separator: "\n") + "\n").write(
+            let header = "ms,x,y,width,height,frame" + (edges ? ",top,center,bottom,above" : "")
+            try (header + "\n" + rows.joined(separator: "\n") + "\n").write(
                 toFile: path, atomically: true, encoding: .utf8)
+        }
+        if edges {
+            let positions = queue.sync { self.positions }
+            let peak = positions.map(\.border).max() ?? 0
+            if entering, let first = positions.first, first.border < 130 {
+                print("peak brightness above letterbox", peak)
+                guard peak < 190 else { throw ClientError("全屏顶部露出了浅色背景") }
+            }
+            if pip, let index = returnedIndex {
+                guard positions.allSatisfy({ $0.center >= 0 }) else { throw ClientError("画中画过渡中丢失中线") }
+                func checkLanding(_ start: Int, _ end: Int) throws {
+                    let target = recorded[end].box
+                    let sign: Double = positions[end].center > positions[start].center ? 1 : -1
+                    var reverse: Double = 0
+                    for i in (start..<end).reversed() {
+                        let r = recorded[i].box
+                        if abs(r.midX - target.midX) > 14 || abs(r.midY - target.midY) > 14 || abs(r.width - target.width) > 25 { break }
+                        reverse = max(reverse, (positions[i].center - positions[i+1].center) * sign)
+                    }
+                    print("maximum reverse movement at landing (points)", reverse / Double(scale))
+                    // A centroid of an even-width indicator can round by half a physical pixel.
+                    guard reverse <= 0.5 else { throw ClientError("画中画末段视频中线反向移动") }
+                }
+                try checkLanding(0, index)
+                if recorded.count - index > 2 { try checkLanding(index, recorded.count - 1) }
+            }
         }
         let frames = recorded.compactMap { $0.box.isEmpty ? nil : $0.box.size }
         guard frames.count == recorded.count else {
@@ -1801,9 +1865,10 @@ final class AspectProbe: NSObject, SCStreamOutput {
         let w = CVPixelBufferGetWidth(img), h = CVPixelBufferGetHeight(img)
         let step = CVPixelBufferGetBytesPerRow(img)
         var left = w, top = h, right = 0, bottom = 0
-        for y in stride(from: 0, to: h, by: 3) {
+        let grid = 3 * scale
+        for y in stride(from: 0, to: h, by: grid) {
             let row = base.advanced(by: y * step).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: 0, to: w, by: 3) {
+            for x in stride(from: 0, to: w, by: grid) {
                 let g = row[4*x+1]
                 if g > 140 && row[4*x+2] < 92 && row[4*x] > 103 && row[4*x] < g {
                     left = min(x, left)
@@ -1813,8 +1878,27 @@ final class AspectProbe: NSObject, SCStreamOutput {
                 }
             }
         }
-        let width = right-left+3, height = bottom-top+3
+        let width = right-left+grid, height = bottom-top+grid
         let time = sampleBuffer.presentationTimeStamp.seconds
+        if edges {
+            let x = max(0, min(w-1, (left + right) / 2))
+            func pixel(_ y: Int) -> UnsafePointer<UInt8> {
+                UnsafePointer(base.advanced(by: y * step + x * 4).assumingMemoryBound(to: UInt8.self))
+            }
+            var first = h, last = -1, magenta = [Int]()
+            for y in 0..<h {
+                let p = pixel(y)
+                if p[1] > 132 && p[2] < 100 && p[0] > 100 && p[0] < p[1] {
+                    first = min(first, y)
+                    last = y
+                }
+                if abs(y - (top + bottom) / 2) < height / 5 && p[2] > 130 && p[1] < 110 && p[0] > 119 { magenta.append(y) }
+            }
+            let middle = magenta.isEmpty ? -1 : Double(magenta.reduce(0,+)) / Double(magenta.count) + 0.5
+            let above = pixel(min(h-1, (upperInset + 2) * scale))
+            let brightness = (Int(above[0]) + Int(above[1]) + Int(above[2])) / 3
+            positions.append((first, middle, last + 1, brightness))
+        }
         guard width > 0 && height > 0 else { samples.append((time, .zero, -1)); return }
         let line = base.advanced(by: min(h-1, top + height*274/720) * step).assumingMemoryBound(to: UInt8.self)
         var frame = 0
@@ -1822,6 +1906,6 @@ final class AspectProbe: NSObject, SCStreamOutput {
             let x = min(w-1, left + width * (294 + 76*i) / 1280)
             if line[4*x + 1] < 95 { frame |= (1 << i) }
         }
-        samples.append((time, CGRect(x: left, y: top, width: width, height: height), frame))
+        samples.append((time, CGRect(x: left/scale, y: top/scale, width: width/scale, height: height/scale), frame))
     }
 }

@@ -159,44 +159,128 @@ extension PlainComment {
 
 struct QueueView: View {
     @ObservedObject var library: Library
-    @ObservedObject var player: Playback
-    var body: some View {
-        VStack {
-            HStack {
-                Text("接下来播放 · \(library.queue.count)").font(.headline)
-                Spacer()
-                if library.queueLoading {
-                    ProgressView().controlSize(.small)
-                    Button("取消读取") { library.cancelQueueRead() }
-                } else if library.queueSource != nil {
-                    Button("继续读取") { library.continueQueue() }
+    let player: Playback
+
+    // A video can be queued more than once, including separate parts of the same upload.
+    private struct Entry: Identifiable {
+        let id: String
+        let index: Int
+        let video: Video
+
+        static func rows(_ videos: [Video]) -> [Entry] {
+            var copies = [String: Int]()
+            return videos.enumerated().map { index, item in
+                let key = "\(item.id)/\(item.cid)/\(item.partIndex ?? 0)"
+                let copy = copies[key, default: 0]
+                copies[key] = copy + 1
+                return Entry(id: "\(key)/\(copy)", index: index, video: item)
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            Text("接下来播放").font(.title3.weight(.semibold))
+            Text(library.queue.count.formatted()).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                .padding(.horizontal, 7).padding(.vertical, 2).background(.quaternary, in: Capsule())
+            Spacer(minLength: 0)
+            if library.queueLoading {
+                ProgressView().controlSize(.small)
+                Button("取消读取") { library.cancelQueueRead() }
+            } else if library.queueSource != nil {
+                Button("继续读取") { library.continueQueue() }
+            }
+            Button("倒序已加载", systemImage: "arrow.up.arrow.down") { library.queue.reverse() }
+                .labelStyle(.iconOnly).help("倒序已加载的项目").disabled(library.queue.count < 2)
+            Button("清空队列", systemImage: "trash") { library.clearQueue() }
+                .labelStyle(.iconOnly).help("清空播放队列").disabled(!library.canClearQueue)
+        }.padding(.horizontal, 16).frame(height: 54)
+    }
+
+    private func cover(_ video: Video) -> some View {
+        let icon = video.live ? "dot.radiowaves.left.and.right" : video.id.hasPrefix("au:") ? "music.note" : "play.fill"
+        return RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(0.06))
+            .frame(width: 88, height: 50).overlay {
+                if video.cover.isEmpty {
+                    Image(systemName: icon).foregroundStyle(.tertiary)
+                } else {
+                    Cover(url: video.cover, width: 240)
                 }
-                Button("倒序已加载") { library.queue.reverse() }
-                Button("清空") { library.clearQueue() }
-            }.padding()
-            if let error = library.queueError { Text(error).foregroundStyle(.red) }
-            if library.queue.isEmpty {
-                ContentUnavailableView("队列为空", systemImage: "list.bullet", description: Text("右键视频卡片，选择「添加到播放队列」。"))
-            } else {
-                List {
-                    ForEach(Array(library.queue.enumerated()), id: \.offset) { index, item in
-                        HStack {
-                            Button(item.title) {
-                                library.playAt(index, in: player)
-                            }
-                            .buttonStyle(.plain)
-                            Spacer()
-                            Button("移到首位") {
-                                let chosen = library.queue.remove(at: index)
-                                library.queue.insert(chosen, at: 0)
-                            }.disabled(
-                                index == 0)
-                            Button("移除") { library.queue.remove(at: index) }
+            }.clipShape(.rect(cornerRadius: 6))
+            .overlay(alignment: .bottomTrailing) {
+                if video.live || video.duration > 0 {
+                    Text(video.live ? "直播" : clockText(Double(video.duration)))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.white)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(.black.opacity(0.65), in: .rect(cornerRadius: 4)).padding(3)
+                }
+            }
+    }
+
+    private struct Rank: View {
+        let number: Int
+        private var hovered = State(initialValue: false)
+        var body: some View {
+            Text(number.formatted()).font(.caption.monospacedDigit())
+                .frame(minWidth: 22, minHeight: 46)
+                .opacity(hovered.wrappedValue ? 0 : 1)
+                .overlay { if hovered.wrappedValue { Image(systemName: "line.3.horizontal") } }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle()).onHover { hovered.wrappedValue = $0 }
+                .help("拖动调整播放顺序")
+        }
+    }
+
+    private func row(_ entry: Entry) -> some View {
+        let item = entry.video
+        let index = entry.index
+        return HStack(spacing: 6) {
+            Rank(number: index + 1)
+            Button { library.playAt(index, in: player) } label: {
+                HStack(spacing: 10) {
+                    cover(item)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: item.title).fontWeight(.medium).lineLimit(2)
+                        if !item.author.isEmpty {
+                            Text(verbatim: item.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    }.onMove { offsets, destination in
-                        library.queue.move(fromOffsets: offsets, toOffset: destination)
-                    }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(.vertical, 4).contentShape(Rectangle())
+            }.hoverButtons(.plain).help(item.title)
+            Button { library.queue.move(fromOffsets: IndexSet(integer: index), toOffset: 0) } label: {
+                Image(systemName: "arrow.up.to.line").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.hoverButtons(.plain).disabled(index == 0).help("移到首位").accessibilityLabel("移到首位")
+            Button { library.queue.remove(at: index) } label: {
+                Image(systemName: "xmark").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.hoverButtons(.plain).help("移除").accessibilityLabel("移除")
+        }.frame(height: 70)
+            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if let error = library.queueError {
+                Text(error).foregroundStyle(.red).textSelection(.enabled).padding(10)
+            }
+            if !library.queue.isEmpty {
+                List {
+                    ForEach(Entry.rows(library.queue)) { entry in row(entry) }
+                        .onMove { offsets, destination in
+                            library.queue.move(fromOffsets: offsets, toOffset: destination)
+                        }
                 }
+            } else if library.queueLoading {
+                ProgressView("正在读取播放队列…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if library.queueSource != nil {
+                ContentUnavailableView("已播放完当前列表", systemImage: "list.triangle",
+                                       description: Text("点击「继续读取」加载后续内容。"))
+            } else if library.queueError == nil {
+                ContentUnavailableView("队列为空", systemImage: "list.bullet",
+                                       description: Text("右键点击视频卡片，选择「添加到播放队列」。"))
+            } else {
+                Spacer()
             }
         }
     }

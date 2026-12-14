@@ -173,6 +173,7 @@ import WebKit
     private weak var waitingForQueue: Playback?
     private var nextWithoutWindow = false
     var hasNext: Bool { !queue.isEmpty || queueSource != nil }
+    var canClearQueue: Bool { hasNext || !playedQueue.isEmpty || queueLoading || queueError != nil }
     @Published var selecting = false
     @Published var selection = Set<String>()
     @Published var pendingRemoval = Set<String>()

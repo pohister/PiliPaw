@@ -67,7 +67,7 @@ enum Route {
         case .sponsors: "SponsorBlock 片段"
         case .chat(_, let name): "与 \(name) 的私信"
         case .dynamics: "图文与视频动态"
-        case .community(let page): page.rawValue
+        case .community(let page): page.social ? page.rawValue : "私信与通知"
         case .web(let title, _): title + " · 哔哩哔哩网页"
         case .downloads: "选择离线分集"
         case .cast: "DLNA 投屏"
@@ -153,6 +153,7 @@ struct WorkPanel: View {
         case .localData: (680,630)
         case .web: (1050, 700)
         case .author: (970, 680)
+        case .community(let page) where !page.social: (855, 570)
         case .community, .services, .search, .dynamics: (775, 570)
         default: (640, 510)
         }

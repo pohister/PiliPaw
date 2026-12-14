@@ -27,6 +27,13 @@ struct CommunityRow: Identifiable {
     var seq = ""
     var notificationType = 0
     var oid = 0
+    var timestamp: Date?
+
+    mutating func applyChatCard(_ card: Object) {
+        if !card.text("name").isEmpty { title = card.text("name") }
+        // Some official sessions have a picture only in account_info.pic_url.
+        if !card.text("face").isEmpty { avatar = https(card.text("face")) }
+    }
 }
 struct ChatLine: Identifiable {
     let id: String
@@ -291,8 +298,7 @@ struct SocialPageFailure: View {
                 var resolved = entries
                 for index in resolved.indices.suffix(fresh.count) {
                     let card = cards.object(resolved[index].id)
-                    if !card.text("name").isEmpty { resolved[index].title = card.text("name") }
-                    resolved[index].avatar = https(card.text("face"))
+                    resolved[index].applyChatCard(card)
                 }
                 entries = resolved
             }
@@ -435,19 +441,45 @@ struct CommunityView: View {
     let kind: Community
     var body: some View {
         if let user = library.account?.mid {
-            AccountCommunityView(library: library, kind: kind, user: user).id(user)
+            CommunityBrowser(library: library, user: user, initial: kind).id(user)
         } else {
             Text("请先登录")
         }
     }
 }
+
+private struct CommunityBrowser: View {
+    let library: Library
+    let user: Int
+    private var selection: State<(Community, PeopleModel)>
+
+    init(library: Library, user: Int, initial: Community) {
+        self.library = library
+        self.user = user
+        selection = State(initialValue: (initial, PeopleModel(api: library.api)))
+    }
+    var body: some View {
+        let (kind, model) = selection.wrappedValue
+        AccountCommunityView(library: library, kind: kind, user: user, model: model) { page, scope in
+            guard page != kind || scope != model.scope else { return }
+            // Keep the counts, but isolate in-flight requests, filters and paging by folder.
+            let next = PeopleModel(api: library.api)
+            next.scope = scope
+            next.unread = model.unread
+            next.dustbinCount = model.dustbinCount
+            selection.wrappedValue = (page, next)
+        }.id(ObjectIdentifier(model))
+    }
+}
+
 private struct AccountCommunityView: View {
     @AppStorage("trackpadActions") private var gestures = true
     @ObservedObject var library: Library
     let kind: Community
     let user: Int
     var session: SocialAccount { SocialAccount(library: library, user: user) }
-    @StateObject var model = PeopleModel()
+    @ObservedObject var model: PeopleModel
+    let select: (Community, SocialInbox) -> Void
     @AppStorage("socialHidePreview") var hidePreview = false
     @AppStorage("socialKeywords") var words = ""
     @StateObject private var projection = SocialProjection<CommunityRow>()
@@ -468,22 +500,35 @@ private struct AccountCommunityView: View {
     var heading: some View {
         HStack {
             Picker("类别", selection: Binding(get: { kind }, set: { library.show(.community($0), login: true) })) {
-                ForEach(Community.allCases.filter { $0.social == kind.social }) { item in
-                    let count = model.unread[item] ?? 0
-                    Text(count == 0 ? item.rawValue : item.rawValue + " \(count)").tag(item)
-                }
+                ForEach(Community.allCases.filter(\.social)) { item in Text(item.rawValue).tag(item) }
             }.pointerHighlight().pickerStyle(.segmented).labelsHidden()
             Spacer()
-            if kind.social {
-                Button("搜索全部联系人", systemImage: "person.crop.circle.badge.magnifyingglass") { model.contacts = true }
-            } else if kind == .sessions {
-                Button("通讯录", systemImage: "person.2") { model.contacts = true }.labelStyle(.iconOnly).help("通讯录")
-            } else {
-                LocalSearchField("筛选已加载内容", text: $model.keyword).pointerHighlight().frame(width: 120)
-            }
+            Button("搜索全部联系人", systemImage: "person.crop.circle.badge.magnifyingglass") { model.contacts = true }
             Button("刷新", systemImage: "arrow.clockwise") { reload() }.labelStyle(.iconOnly).disabled(model.busy)
-            if !kind.social {
-                Button("消息设置", systemImage: "gearshape") { model.settings = true }.labelStyle(.iconOnly).help("消息设置")
+        }
+    }
+    private func messages(compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            if !compact {
+                MessageNavigation(model: model, kind: kind, select: select)
+                Divider()
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    if compact {
+                        MessageNavigation(model: model, kind: kind, select: select, compact: true)
+                    } else {
+                        Text(kind == .sessions ? model.scope.name : kind.rawValue).font(.title3.weight(.semibold))
+                    }
+                    Spacer(minLength: 0)
+                    if model.scope == .dustbin { DustbinControls(model: model, user: user) }
+                    Button("通讯录", systemImage: "person.2") { model.contacts = true }.help("通讯录")
+                    Button("刷新", systemImage: "arrow.clockwise") { reload() }.disabled(model.busy).help("刷新")
+                    Button("消息设置", systemImage: "gearshape") { model.settings = true }.help("消息设置")
+                }.labelStyle(.iconOnly).padding(.horizontal, compact ? 12 : 20).frame(height: 54)
+                if compact { MessageSearch(model: model).padding(.horizontal, 12).padding(.bottom, 10) }
+                Divider()
+                rows
             }
         }
     }
@@ -543,121 +588,107 @@ private struct AccountCommunityView: View {
                 let action = kind == .following ? 2 : kind == .fans ? 7 : 6
                 let name = kind == .following ? "取消关注" : kind == .fans ? "移除粉丝" : "解除屏蔽"
                 Button(name) { library.show(.confirm(name, "确认对「\(row.title)」执行此操作？", .follow(row.mid, action))) }
-            } else if kind == .sessions && model.scope == .groups {
-                Button("打开") { model.groupChat = row }
-                Button(row.silenced ? "恢复群提醒" : "群免打扰") {
-                    model.mutate(row, kind, user: user, action: .groupMute(!row.silenced))
-                }
             } else {
                 Menu {
-                    if kind == .sessions {
-                        Button(row.pinned ? "取消置顶" : "置顶会话") {
-                            pin(row)
+                    if kind == .sessions && model.scope == .groups {
+                        Button("打开群聊") { model.groupChat = row }
+                        Button(row.silenced ? "恢复群提醒" : "群免打扰") {
+                            model.mutate(row, kind, user: user, action: .groupMute(!row.silenced))
                         }
-                        Button(row.silenced ? "恢复消息提醒" : "消息免打扰") {
-                            model.mutate(row, kind, user: user, action: .mute(!row.silenced))
+                    } else {
+                        if kind == .sessions {
+                            Button(row.pinned ? "取消置顶" : "置顶会话") {
+                                pin(row)
+                            }
+                            Button(row.silenced ? "恢复消息提醒" : "消息免打扰") {
+                                model.mutate(row, kind, user: user, action: .mute(!row.silenced))
+                            }
+                            if row.unread > 0 && !row.seq.isEmpty {
+                                Button("标记已读") { model.mutate(row, kind, user: user, action: .read(row.seq)) }
+                            }
                         }
-                        if row.unread > 0 && !row.seq.isEmpty {
-                            Button("标记已读") { model.mutate(row, kind, user: user, action: .read(row.seq)) }
+                        if kind == .likes {
+                            Button(row.silenced ? "恢复此条通知" : "不再通知此条") { model.mutate(row, kind, user: user) }
                         }
-                    }
-                    if kind == .likes {
-                        Button(row.silenced ? "恢复此条通知" : "不再通知此条") { model.mutate(row, kind, user: user) }
-                    }
-                    if row.mid > 0 { Button("查看用户空间") { library.show(.author(row.mid)) } }
-                    Button(kind == .sessions ? "移除会话" : "删除通知", role: .destructive) {
-                        confirmRemoval(row)
+                        if row.mid > 0 { Button("查看用户空间") { library.show(.author(row.mid)) } }
+                        Divider()
+                        Button(kind == .sessions ? "移除会话" : "删除通知", role: .destructive) {
+                            confirmRemoval(row)
+                        }
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                }.hoverMenus(.borderlessButton).fixedSize()
+                    Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
+                }.hoverMenus(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("更多操作").accessibilityLabel("更多操作")
             }
         }.disabled(model.busy)
     }
     func item(_ row: CommunityRow) -> some View {
-        let group = kind == .sessions && model.scope == .groups
-        return HStack(spacing: 12) {
-            if !group && !row.avatar.isEmpty {
-                ProfileAvatar(library: library, mid: row.mid, avatar: row.avatar, name: row.title, diameter: 42)
-                    .hoverButtons(.plain)
-            }
-            Button {
-                open(row)
-            } label: {
-                HStack(spacing: 12) {
-                    if group && !row.avatar.isEmpty { Avatar(url: row.avatar, diameter: 42) }
+        HStack(spacing: 10) {
+            if kind.social {
+                if !row.avatar.isEmpty {
+                    ProfileAvatar(library: library, mid: row.mid, avatar: row.avatar, name: row.title, diameter: 42)
+                        .hoverButtons(.plain)
+                }
+                Button { open(row) } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            if row.pinned { Image(systemName: "pin.fill").foregroundStyle(.secondary) }
-                            Text(row.title).font(.headline).lineLimit(1)
-                            if row.unread > 0 { Text("\(row.unread) 未读").foregroundStyle(Color.bili) }
-                            if row.silenced { Image(systemName: "bell.slash") }
-                        }
-                        if kind != .sessions || !hidePreview {
-                            Text(row.detail).foregroundStyle(.secondary).lineLimit(kind == .system ? 5 : 2)
-                        }
-                    }
-                    Spacer()
-                }.contentShape(Rectangle())
-            }.hoverButtons(.plain)
+                        Text(row.title).font(.headline).lineLimit(1)
+                        Text(row.detail).foregroundStyle(.secondary).lineLimit(2)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.hoverButtons(.plain)
+            } else {
+                MessageSummary(row: row, kind: kind, group: model.scope == .groups, hidePreview: hidePreview,
+                               open: { open(row) }, profile: { library.show(.author(row.mid)) })
+            }
             actions(row)
         }.padding(.vertical, 5)
     }
-    var body: some View {
-        VStack {
-            heading
-            if kind == .following { followHeading }
-            if kind == .sessions {
-                HStack {
-                    Picker("筛选", selection: $model.scope) {
-                        ForEach(SocialInbox.allCases, id: \.self) { box in
-                            Text(
-                                box == .dustbin && model.dustbinCount > 0
-                                    ? "\(box.name) · \(model.dustbinCount)" : box.name
-                            ).tag(box)
-                        }
-                    }.pointerHighlight().labelsHidden().pickerStyle(.segmented).disabled(model.busy).onChange(of: model.scope) { _, _ in
-                        model.cursor = ""
-                        model.entries = []
-                        model.more = false
-                        model.keyword = ""
-                        model.page = 0
-                        reload()
+    @ViewBuilder private var rows: some View {
+        if let error = model.error { Text(error).foregroundStyle(.red) }
+        if let error = model.countsError { Text("未读数获取失败 · " + error).font(.caption).foregroundStyle(.secondary) }
+        if model.busy && model.entries.isEmpty { ProgressView().controlSize(.small) }
+        List {
+            let entries = projection.visible(model.entries, criteria)
+            ForEach(entries) { row in
+                item(row).swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if gestures && kind == .sessions && model.scope != .groups {
+                        Button("移除会话", systemImage: "trash", role: .destructive) { confirmRemoval(row) }
+                            .disabled(model.busy)
+                        Button(row.pinned ? "取消置顶" : "置顶", systemImage: row.pinned ? "pin.slash" : "pin") {
+                            pin(row)
+                        }.tint(.orange).disabled(model.busy)
                     }
-                    LocalSearchField("筛选会话", text: $model.keyword).pointerHighlight().frame(width: 142)
-                    if model.scope == .dustbin { DustbinControls(model: model, user: user) }
                 }
             }
-            if let error = model.error { Text(error).foregroundStyle(.red) }
-            if let error = model.countsError { Text("未读数获取失败 · " + error).font(.caption).foregroundStyle(.secondary) }
-            if model.busy && model.entries.isEmpty { ProgressView().controlSize(.small) }
-            List {
-                let entries = projection.visible(model.entries, criteria)
-                ForEach(entries) { row in
-                    item(row).swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if gestures && kind == .sessions && model.scope != .groups {
-                            Button("移除会话", systemImage: "trash", role: .destructive) { confirmRemoval(row) }
-                                .disabled(model.busy)
-                            Button(row.pinned ? "取消置顶" : "置顶", systemImage: row.pinned ? "pin.slash" : "pin") {
-                                pin(row)
-                            }.tint(.orange).disabled(model.busy)
-                        }
-                    }
-                }
-                if entries.isEmpty && projection.ready(criteria) && !model.busy && model.error == nil {
-                    Text(model.more ? "当前页没有匹配的内容" : "暂无内容")
-                }
-                if let error = model.pageError {
-                    SocialPageFailure(message: error) { Task { await model.load(kind, session) } }
-                }
-            }.automaticPaging(
-                id: pagingID, more: model.more, busy: model.busy || !projection.ready(criteria), error: model.pageError
-            ) { Task { await model.load(kind, session) } }
-            .pullToRefresh(id: pagingID, enabled: !model.busy) { reload() }
-        }.padding().task {
+            if entries.isEmpty && projection.ready(criteria) && !model.busy && model.error == nil {
+                if model.more { Text("当前页没有匹配的内容") }
+                else if !model.keyword.isEmpty { Text("没有匹配的内容") }
+                else if kind == .sessions { Text(model.scope == .unread ? "没有未读私信" : "暂无会话") }
+                else { Text(kind.social ? "暂无内容" : "暂无通知") }
+            }
+            if let error = model.pageError {
+                SocialPageFailure(message: error) { Task { await model.load(kind, session) } }
+            }
+        }.automaticPaging(
+            id: pagingID, more: model.more, busy: model.busy || !projection.ready(criteria), error: model.pageError
+        ) { Task { await model.load(kind, session) } }
+        .pullToRefresh(id: pagingID, enabled: !model.busy) { reload() }
+    }
+    var body: some View {
+        Group {
+            if kind.social {
+                VStack {
+                    heading
+                    if kind == .following { followHeading }
+                    rows
+                }.padding()
+            } else {
+                GeometryReader { space in messages(compact: space.size.width < 660) }
+            }
+        }.task {
             if model.page == 0 { await model.load(kind, session, reset: true) }
         }.task {
-            if !kind.social { await model.loadCounts(session) }
+            if !kind.social && model.unread[.sessions] == nil { await model.loadCounts(session) }
         }
         .task(id: criteria) { await projection.refresh(model.entries, criteria) }
         .childWindow("通讯录", isPresented: $model.contacts) {
@@ -719,7 +750,8 @@ struct Dialogue: View {
     var groupMode = false
     var body: some View {
         if let user = library.account?.mid {
-            AccountDialogue(library: library, mid: mid, name: name, groupMode: groupMode, user: user).id(user)
+            AccountDialogue(library: library, mid: mid, name: name, groupMode: groupMode, user: user,
+                            model: PeopleModel(api: library.api)).id(user)
         } else {
             Text("请先登录")
         }
@@ -852,23 +884,34 @@ private struct AccountDialogue: View {
         }.disabled(model.busy || library.account == nil || model.isGroupChat != groupMode)
     }
     var body: some View {
-        VStack {
-            HStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
                 if !groupMode {
-                    Button("会话列表") { library.show(.community(.sessions), login: true) }
-                    Button(name) { library.show(.author(mid)) }
+                    Button("会话列表", systemImage: "bubble.left.and.bubble.right") {
+                        library.show(.community(.sessions), login: true)
+                    }.labelStyle(.iconOnly).help("会话列表")
+                    Button { library.show(.author(mid)) } label: {
+                        Text(verbatim: name).font(.title3.weight(.semibold)).lineLimit(1)
+                    }.hoverButtons(.plain).help("查看用户空间")
                 } else {
-                    Text("应援团记录")
+                    Text(name).font(.title3.weight(.semibold)).lineLimit(1)
                 }
                 Spacer()
-                Button("刷新") { Task { await model.chat(mid, session: session) } }.disabled(model.busy)
-                if !groupMode { Button("会话设置") { model.settings = true } }
-            }
-            if let error = model.error { Text(error).foregroundStyle(.red) }
+                Button("刷新", systemImage: "arrow.clockwise") {
+                    Task { await model.chat(mid, session: session) }
+                }.labelStyle(.iconOnly).disabled(model.busy).help("刷新")
+                if !groupMode {
+                    Button("会话设置", systemImage: "gearshape") { model.settings = true }
+                        .labelStyle(.iconOnly).help("会话设置")
+                }
+            }.padding(.horizontal, 16).frame(height: 54)
+            Divider()
+            if let error = model.error { Text(error).foregroundStyle(.red).padding(8) }
             if model.busy && model.lines.isEmpty { ProgressView().controlSize(.small) }
-            transcript
-            composer
-        }.padding().task {
+            transcript.contentMargins(16, for: .scrollContent)
+            Divider()
+            composer.padding(12).background(.bar)
+        }.task {
             model.isGroupChat = groupMode
             await model.chat(mid, session: session)
         }
