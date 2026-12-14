@@ -13,6 +13,7 @@ struct GeneralSettings: View {
     @AppStorage("nativeTheme") private var theme = "system"
     @AppStorage("startSection") private var section = SectionID.home.rawValue
     @AppStorage("showSidebarNames") private var names = true
+    @AppStorage("showMenuBarIcon") private var menuBarIcon = true
     @AppStorage("alwaysExpandIntroPanel") private var intro = false
     @AppStorage("showRelatedVideo") private var related = true
     @AppStorage("coverResolution") private var resolution = 1
@@ -29,6 +30,7 @@ struct GeneralSettings: View {
                 Text("深色").tag("dark")
             }.pickerStyle(.segmented)
             Toggle("侧栏显示栏目名称", isOn: $names)
+            Toggle("在菜单栏显示图标", isOn: $menuBarIcon)
             Picker("视频卡片", selection: $library.columns) {
                 Text("紧凑").tag(1)
                 Text("标准").tag(0)

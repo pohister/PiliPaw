@@ -55,7 +55,7 @@ struct LocalNote: Codable, Identifiable {
         return "## " + time + " · " + video.title + "\n\n" + text + "\n\n"
     }
     static func exportMarkdown(_ rows: [Self], to file: URL, key: String) throws {
-        var text = "# PiliPlus · 时间笔记\n\n"
+        var text = "# PiliPaw · 时间笔记\n\n"
         let folder = file.deletingLastPathComponent().appendingPathComponent("Images-" + UUID().uuidString.prefix(8))
         if rows.contains(where: { $0.hasImage == true }) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -179,7 +179,7 @@ struct NotesView: View {
     }
     private func exportRaw() -> Bool {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "PiliPlus-笔记原件.json"
+        panel.nameFieldStringValue = "PiliPaw-笔记原件.json"
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         do {
             if let bytes = UserDefaults.standard.data(forKey: key) { try bytes.write(to: url, options: .atomic) }

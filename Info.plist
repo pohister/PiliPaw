@@ -2,12 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>PiliPlusNative</string>
+    <key>CFBundleExecutable</key><string>PiliPaw</string>
     <key>CFBundleIdentifier</key><string>local.piliplus.native.mac</string>
-    <key>CFBundleName</key><string>PiliPlus Native</string>
-    <key>CFBundleDisplayName</key><string>PiliPlus Native</string>
-    <key>CFBundleShortVersionString</key><string>1.0.13</string>
-    <key>CFBundleVersion</key><string>51</string>
+    <key>CFBundleName</key><string>PiliPaw</string>
+    <key>CFBundleDisplayName</key><string>PiliPaw</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>52</string>
     <key>NSLocalNetworkUsageDescription</key><string>在你选择投屏后，查找并控制同一局域网内的 DLNA 播放设备。</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>

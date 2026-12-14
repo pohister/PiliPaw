@@ -390,7 +390,7 @@ import WebKit
         } else {
             window.contentView = engine.view
         }
-        window.title = "PiliPlus Native · 播放检查"
+        window.title = "PiliPaw · 播放检查"
         window.orderFront(nil)
         engine.onUpdate = { incoming in
             if let error = incoming["shaderError"] as? String { failure = error }

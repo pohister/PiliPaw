@@ -70,6 +70,12 @@ private struct BindingFixture: View {
         }
     }
 
+    private static func modifier(_ window: NSWindow?, _ down: Bool) {
+        NSApp.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!)
+    }
+
     static func command(_ window: NSWindow, _ key: String) {
         window.makeKeyAndOrderFront(nil)
         NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
@@ -103,11 +109,6 @@ private struct BindingFixture: View {
         state.shown = true
         try await wait("未挂载关闭保护") { ReadingPanel.openWindows.last?.blockedClose != nil }
         let parent = ReadingPanel.openWindows.last!
-        func modifier(_ window: NSWindow, _ down: Bool) {
-            NSApp.sendEvent(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!)
-        }
         modifier(main, true); modifier(main, false)
         modifier(parent, true)
         try await Task.sleep(for: .milliseconds(360))
@@ -352,12 +353,57 @@ private struct BindingFixture: View {
         let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
             eventID: AEEventID(kAEReopenApplication), targetDescriptor: .init(processIdentifier: getpid()),
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-        _ = try reopen.sendEvent(options: .noReply, timeout: 2)
-        try await wait("Dock 重新打开应用时没有主窗口") { windows().count == 1 }
-        try check(windows()[0].identifier == main.identifier, "没有恢复主窗口")
-        // The Dock activates the process as well as dispatching kAEReopenApplication.
-        NSApp.activate(ignoringOtherApps: true)
-        try await wait("重开后主窗口没有获得键盘焦点") { windows().first?.isKeyWindow == true }
+        func reopenMain() async throws -> NSWindow {
+            _ = try reopen.sendEvent(options: .noReply, timeout: 2)
+            try await wait("Dock 重新打开应用时没有主窗口") { windows().count == 1 }
+            try check(windows()[0].identifier == main.identifier, "没有恢复主窗口")
+            NSApp.activate(ignoringOtherApps: true)
+            try await wait("重开后主窗口没有获得键盘焦点") { windows().first?.isKeyWindow == true }
+            return windows()[0]
+        }
+        func sidebar(_ window: NSWindow, _ name: String) async throws {
+            guard let path = ProcessInfo.processInfo.environment["PILI_NAV_SNAPSHOTS"] else { return }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-l\(window.windowNumber)", path + "/" + name + ".png"]
+            try process.run()
+            while process.isRunning { try await Task.sleep(for: .milliseconds(12)) }
+            try check(process.terminationStatus == 0, "无法保存侧栏截图")
+        }
+        func find<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+            if let match = view as? V { return match }
+            return view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        let first = try await reopenMain()
+        try await Task.sleep(for: .milliseconds(450))
+        try await sidebar(first, "idle")
+        for hold in [60, 410] {
+            let window = windows()[0]
+            guard let view = window.contentView, let host = find(WorkspacePresenter.Anchor.self, in: view),
+                  let presentation = host.library?.presentation else { throw ClientError("主窗口键盘事件未挂载") }
+            var pressed = false
+            let observation = presentation.commandHeld.sink { pressed = $0 }
+            defer { observation.cancel() }
+            modifier(window, true)
+            try await Task.sleep(for: .milliseconds(hold))
+            try check(pressed, "主窗口未接收 ⌘ 按下事件")
+            try await sidebar(window, "held-\(hold)")
+            command(window, "w")
+            try await wait("主窗口未关闭") { windows().isEmpty }
+            try check(!pressed, "关窗后仍在等待 ⌘ 松开事件")
+            // The key-up is delivered after the main window has closed.
+            modifier(nil, false)
+            try await Task.sleep(for: .milliseconds(450))
+            let next = try await reopenMain()
+            try await Task.sleep(for: .milliseconds(450))
+            try await sidebar(next, "reopened-\(hold)")
+            modifier(next, true)
+            try await Task.sleep(for: .milliseconds(400))
+            try await sidebar(next, "held-again-\(hold)")
+            modifier(next, false)
+            try await Task.sleep(for: .milliseconds(140))
+            try await sidebar(next, "released-\(hold)")
+        }
         command(windows()[0], "w")
         try await wait("主窗口未关闭") { windows().isEmpty }
         try await Task.sleep(for: .milliseconds(450))

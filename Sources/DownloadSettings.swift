@@ -13,9 +13,10 @@ struct DownloadSettings: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.message = "选择保存位置，将使用其中的 PiliPlus Downloads 文件夹。"
+        panel.message = "为 PiliPaw Downloads 文件夹选择保存位置，或直接选择已有的下载文件夹。"
         guard panel.runModal() == .OK, let base = panel.url else { return }
-        let folder = base.lastPathComponent == "PiliPlus Downloads" ? base : base.appending(path: "PiliPlus Downloads", directoryHint: .isDirectory)
+        let folder = ["PiliPaw Downloads", "PiliPlus Downloads"].contains(base.lastPathComponent)
+            ? base : base.appending(path: "PiliPaw Downloads", directoryHint: .isDirectory)
         cache.changeDirectory(folder.path, copy: copy.wrappedValue)
     }
 

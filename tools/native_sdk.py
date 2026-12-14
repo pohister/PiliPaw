@@ -43,7 +43,6 @@ def command(*args):
 
 def snapshot(src, headers, target):
     plist = plistlib.loads((src / "Info.plist").read_bytes())
-    copy(src / "Resources/AppIcon.icns", target / "AppIcon.icns")
     copy(headers / "mpv", target / "include/mpv")
     waiting, modules = ["Mpv"], {}
     while waiting:
@@ -109,7 +108,7 @@ def main():
         print(f"mpv {expected['mpv']} · {len(expected['frameworks'])} frameworks · {digest(lock)}")
         return
     build = Path(".build")
-    target = build / "PiliPlus Native.app/Contents"
+    target = build / "PiliPaw.app/Contents"
     for name in expected["frameworks"]:
         relative = Path("Frameworks") / (name + ".framework")
         dest = target / relative
@@ -120,7 +119,6 @@ def main():
                 shutil.rmtree(dest)
             copy(root / relative, dest)
             verify(dest, files)
-    copy(root / "AppIcon.icns", target / "Resources/AppIcon.icns")
     write(build / "build-environment.json", {
         "sdkLockSHA256": digest(lock),
         "swift": subprocess.check_output(["xcrun", "swiftc", "--version"],text=True, stderr=subprocess.STDOUT).strip(),

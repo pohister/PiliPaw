@@ -81,7 +81,7 @@ struct DLNARequest {
 }
 
 final class DLNARelay: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "PiliPlus.DLNA")
+    private let queue = DispatchQueue(label: "PiliPaw.DLNA")
     private let target: DLNARequest
     private let dash: CastDASH?
     private let local: IPv4Address

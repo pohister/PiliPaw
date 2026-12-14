@@ -281,7 +281,7 @@ enum ScrollRowMode: String, CaseIterable {
         defer { listener.cancel() }
         let frame = NSRect(x: 100, y: 90, width: 1060, height: 740)
         let window = ScrollWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.title = "PiliPlus · 滚动性能检查"
+        window.title = "PiliPaw · 滚动性能检查"
         defer { window.orderOut(nil) }
         let start = CACurrentMediaTime()
         let page: AnyView

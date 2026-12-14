@@ -3,7 +3,6 @@
   "architecture": "arm64",
   "build": "5655",
   "files": {
-    "AppIcon.icns": "4c4e188099b199b61c58a06086d10f6421d9c01a6b54c06dcc0eb76ba931a178",
     "Frameworks/Ass.framework/Ass": "link:Versions/Current/Ass",
     "Frameworks/Ass.framework/Resources": "link:Versions/Current/Resources",
     "Frameworks/Ass.framework/Versions/A/Ass": "8221f95a4353f11c37f78d00d0c48e63efd26432c679406ac64ae8d4486917b8",

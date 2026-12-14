@@ -22,7 +22,7 @@ import SwiftUI
     }
     private let decoder: OperationQueue = {
         let queue = OperationQueue()
-        queue.name = "PiliPlus.ThumbnailDecoder"
+        queue.name = "PiliPaw.ThumbnailDecoder"
         queue.qualityOfService = .userInitiated
         queue.maxConcurrentOperationCount = 3
         return queue

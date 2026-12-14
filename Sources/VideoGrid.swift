@@ -880,7 +880,7 @@ private struct GridCaption {
     static let height: CGFloat = 110
     static let queue: OperationQueue = {
         let q = OperationQueue()
-        q.name = "PiliPlus.GridText"
+        q.name = "PiliPaw.GridText"
         q.qualityOfService = .userInitiated
         q.maxConcurrentOperationCount = 2
         return q

@@ -106,7 +106,17 @@ struct WorkspacePresenter: NSViewRepresentable {
         var monitor: Any?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+                center.removeObserver(self, name: name, object: nil)
+                if let window { center.addObserver(self, selector: #selector(resetShortcuts), name: name, object: window) }
+            }
             if let window, let library { library.presentation.attach(window, library: library) }
+        }
+        // After ⌘W the modifier release can go to another window or app.
+        @objc private func resetShortcuts() {
+            library?.presentation.commandHeld.send(false)
+            library?.presentation.shortcutGuide.reset()
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
@@ -119,7 +129,11 @@ struct WorkspacePresenter: NSViewRepresentable {
             guard let window = anchor?.window, (event.window ?? NSApp.keyWindow) === window,
                   window.attachedSheet == nil, let library = anchor?.library else { return event }
             library.presentation.shortcutGuide.handle(event)
-            if event.type == .flagsChanged { library.presentation.commandHeld.send(event.modifierFlags.contains(.command)) }
+            if !event.modifierFlags.contains(.command) {
+                library.presentation.commandHeld.send(false)
+            } else if event.type == .flagsChanged, event.keyCode == 54 || event.keyCode == 55, window.isKeyWindow {
+                library.presentation.commandHeld.send(true)
+            }
             guard event.type == .keyDown else { return event }
             if window.browse(event, library: library) { return nil }
             guard event.isBackKey else { return event }

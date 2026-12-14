@@ -69,7 +69,7 @@ import SwiftUI
         lastPosition = clock.time
         lastPublish = stamp
         var fields: [String:Any] = [
-            MPMediaItemPropertyTitle: privateTitles ? "PiliPlus Native" : player.video.title,
+            MPMediaItemPropertyTitle: privateTitles ? "PiliPaw" : player.video.title,
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyIsLiveStream: player.video.live,
         ]

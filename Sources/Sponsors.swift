@@ -36,7 +36,7 @@ enum SponsorAPI {
         var url = URLComponents(string: "https://www.bsbsb.top/api/" + method)!
         if !params.isEmpty { url.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) } }
         var req = URLRequest(url: url.url!, timeoutInterval: 14)
-        req.setValue("PiliPlus", forHTTPHeaderField: "Origin")
+        req.setValue("PiliPaw", forHTTPHeaderField: "Origin")
         req.setValue("0.3.0", forHTTPHeaderField: "x-ext-version")
         if let payload {
             req.httpMethod = "POST"
@@ -194,7 +194,7 @@ struct SponsorEditor: View {
                                     "skipSegments", params: [:],
                                     payload: [
                                         "videoID": bv, "cid": String(part.id), "userID": uid,
-                                        "userAgent": "PiliPlus/0.3.0", "videoDuration": duration,
+                                        "userAgent": "PiliPaw/0.3.0", "videoDuration": duration,
                                         "segments": [segment],
                                     ])
                             }

@@ -13,11 +13,14 @@ elif [[ "${1:-}" == check-sdk ]]; then
     exec python3 tools/native_sdk.py --check
 fi
 build="$PWD/.build"
-app="$build/PiliPlus Native.app"
+app="$build/PiliPaw.app"
 target=arm64-apple-macos26.0
 mkdir -p "$app/Contents/"{MacOS,Resources,Frameworks}
 headers="$(python3 tools/native_sdk.py)"
 cp Info.plist "$app/Contents/"
+cp Resources/PiliPawTemplate.svg "$app/Contents/Resources/"
+xcrun swift tools/AppIcon.swift "$build/AppIcon.iconset"
+iconutil -c icns "$build/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 mkdir -p "$app/Contents/Library/LaunchAgents"
 cp Resources/local.piliplus.native.mac.notifications.plist "$app/Contents/Library/LaunchAgents/"
 ditto Resources/Anime4K "$app/Contents/Resources/Anime4K"
@@ -43,23 +46,23 @@ sign_test_app() {
     local testapp="$2"
     mkdir -p "$(dirname "$testapp")"
     ditto "$app" "$testapp"
-    cp "$binary" "$testapp/Contents/MacOS/PiliPlusNative"
+    cp "$binary" "$testapp/Contents/MacOS/PiliPaw"
     if [[ -n "${3:-}" ]]; then
         plutil -replace CFBundleIdentifier -string "$3" "$testapp/Contents/Info.plist"
     fi
     codesign -s - -f "$testapp"
 }
 run_signed_check() {
-    local testapp="$build/verify/PiliPlus Native.app"
+    local testapp="$build/verify/PiliPaw.app"
     sign_test_app "$1" "$testapp"
     shift
-    exec "$testapp/Contents/MacOS/PiliPlusNative" "$@"
+    exec "$testapp/Contents/MacOS/PiliPaw" "$@"
 }
 if [[ "${1:-}" == memory-test ]]; then
     shift
     xcrun swiftc "${flags[@]}" -O -whole-module-optimization -DCONTRACT_CHECK \
         Sources/*.swift tests/PanelCheck.swift tests/CommentMediaCheck.swift tests/MentionCheck.swift tests/PlayerFeatureCheck.swift tests/WorkspaceCheck.swift "$build/VideoEngine.o" -o "$build/memory-test"
-    testapp="$build/verify-memory/PiliPlus Native.app"
+    testapp="$build/verify-memory/PiliPaw.app"
     sign_test_app "$build/memory-test" "$testapp"
     exec python3 tests/MemoryStream.py "$testapp" "$@"
 fi
@@ -130,7 +133,7 @@ if [[ "${1:-}" == test ]]; then
     fi
     exec "$build/smoke" "$@"
 fi
-xcrun swiftc "${flags[@]}" -O -whole-module-optimization Sources/*.swift "$build/VideoEngine.o" -o "$app/Contents/MacOS/PiliPlusNative"
+xcrun swiftc "${flags[@]}" -O -whole-module-optimization Sources/*.swift "$build/VideoEngine.o" -o "$app/Contents/MacOS/PiliPaw"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 echo "$app"

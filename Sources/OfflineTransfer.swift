@@ -145,7 +145,7 @@ enum OfflineTransfer {
     }
     static func export(_ items: [CachedItem], to folder: URL, from root: URL = CachedItem.root) throws -> Result {
         let destination = folder.appendingPathComponent(
-            "PiliPlus-缓存-" + UUID().uuidString.prefix(8), isDirectory: true)
+            "PiliPaw-缓存-" + UUID().uuidString.prefix(8), isDirectory: true)
         try fm.createDirectory(at: destination, withIntermediateDirectories: false)
         var result = Result()
         for item in items {

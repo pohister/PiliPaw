@@ -308,7 +308,7 @@ final class PhotoCanvas: NSView {
             let file = model.asset?.animation
             let type = file?.type ?? .png
             dialog.allowedContentTypes = [type]
-            dialog.nameFieldStringValue = "PiliPlus-\(model.index + 1)." + (type.preferredFilenameExtension ?? "png")
+            dialog.nameFieldStringValue = "PiliPaw-\(model.index + 1)." + (type.preferredFilenameExtension ?? "png")
             dialog.beginSheetModal(for: window) { result in
                 guard result == .OK, let destination = dialog.url else { return }
                 Task {

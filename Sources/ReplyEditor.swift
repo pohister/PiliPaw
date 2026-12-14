@@ -98,7 +98,7 @@ extension Library {
     }
     func addPNG(_ data: Data) throws {
         if scratch == nil {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PiliPlus-" + UUID().uuidString)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PiliPaw-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions:0o700])
             scratch = dir
         }

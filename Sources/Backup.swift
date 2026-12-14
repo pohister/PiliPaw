@@ -25,7 +25,7 @@ struct SettingsArchive: Codable {
         "defaultShowComment", "antiGoodsReply", "blockAtOnlyReply", "filterIntro", "autoPlayEnable",
         "alwaysExpandIntroPanel", "showRelatedVideo", "keyboardControl", "enableLongShowControl", "autoFullScreen",
         "autoExitFullScreen", "cacheDanmaku", "cacheSubtitles", "pauseOnMinimize", "wheelVolume", "doubleTapSeek",
-        "showSidebarNames", "trackpadActions", "pullToRefresh", "showCommandHints",
+        "showSidebarNames", "showMenuBarIcon", "trackpadActions", "pullToRefresh", "showCommandHints",
         "regex.recommendationTitles", "regex.recommendationZones", "regex.banWordForDyn", "regex.banWordForReply",
         "recommendationExempt", "recommendationRelated", "recommendationRetain", "savedRcmdTip", "bulletClick", "bulletHover",
     ]
@@ -254,7 +254,7 @@ struct BackupView: View {
                 HStack {
                     Button("导出到文件") {
                         let panel = NSSavePanel()
-                        panel.nameFieldStringValue = "PiliPlus-Native.json"
+                        panel.nameFieldStringValue = "PiliPaw.json"
                         panel.allowedContentTypes = [.json]
                         if panel.runModal() == .OK, let url = panel.url {
                             state.run {

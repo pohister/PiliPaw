@@ -25,7 +25,7 @@ extension NSMutableAttributedString {
     private let layout = NSLayoutManager()
     private let container = NSTextContainer()
     private var tasks = [Task<Void, Never>]()
-    private static let action = NSAttributedString.Key("PiliPlus.commentAction")
+    private static let action = NSAttributedString.Key("PiliPaw.commentAction")
     private var actions = [(name: String, url: URL?, perform: () -> Void)]()
 
     init(_ pieces: [Comment.Piece], duration: Double, button: NSButton?, library: Library? = nil,

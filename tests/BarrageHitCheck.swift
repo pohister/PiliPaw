@@ -17,7 +17,7 @@ import QuartzCore
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         let view = BulletView(frame: frame)
         window.contentView = view
-        window.title = "PiliPlus · 弹幕命中与悬停验证"
+        window.title = "PiliPaw · 弹幕命中与悬停验证"
         window.backgroundColor = .darkGray
         window.orderFront(nil)
         defer { window.orderOut(nil) }

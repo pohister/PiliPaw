@@ -109,7 +109,7 @@ import WebKit
             for type in baseline.changes(counts) {
                 guard current() else { return }
                 let content = UNMutableNotificationContent()
-                content.title = "PiliPlus Native"
+                content.title = "PiliPaw"
                 content.body = "新消息 · " + type.name
                 try await center.add(
                     UNNotificationRequest(identifier: type.identifier, content: content, trigger: nil))

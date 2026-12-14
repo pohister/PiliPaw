@@ -93,7 +93,7 @@ extension BiliService {
             do {
                 let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
                 guard library.account?.mid == user else { return }
-                guard granted else { throw ClientError("请在系统设置的通知中允许 PiliPlus Native 发送通知。") }
+                guard granted else { throw ClientError("请在系统设置的通知中允许 PiliPaw 发送通知。") }
                 let key = SocialNoticeKind.key(user)
                 UserDefaults.standard.set(UserDefaults.standard.integer(forKey: key) | type.mask, forKey: key)
             } catch { self.error = error.localizedDescription }
@@ -130,7 +130,7 @@ extension BiliService {
                         library.flash("新消息 · " + type.name)
                     } else {
                         let content = UNMutableNotificationContent()
-                        content.title = "PiliPlus Native"
+                        content.title = "PiliPaw"
                         content.body = "新消息 · " + type.name
                         try await center.add(
                             UNNotificationRequest(identifier: type.identifier, content: content, trigger: nil))

@@ -15,7 +15,7 @@ extension OfflineTransfer {
                 }
                 let entry = try Entry(root.appendingPathComponent(item.id, isDirectory: true))
                 for track in entry.tracks { try validateMedia(track) }
-                let temporary = folder.appendingPathComponent(".PiliPlus-" + UUID().uuidString + ".mp4")
+                let temporary = folder.appendingPathComponent(".PiliPaw-" + UUID().uuidString + ".mp4")
                 defer { if fm.fileExists(atPath: temporary.path) { try? fm.removeItem(at: temporary) } }
                 if entry.item.separateAudio {
                     try await mux(video: entry.tracks[0], audio: entry.tracks[1], to: temporary)

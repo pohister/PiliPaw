@@ -119,7 +119,7 @@ struct PersonalBackup: View {
             HStack {
                 Button("导出所选…") {
                     let panel = NSSavePanel()
-                    panel.nameFieldStringValue = "PiliPlus-个人数据.json"
+                    panel.nameFieldStringValue = "PiliPaw-个人数据.json"
                     panel.allowedContentTypes = [.json]
                     guard panel.runModal() == .OK, let file = panel.url else { return }
                     let chosen = selection.wrappedValue

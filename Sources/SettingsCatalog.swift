@@ -16,7 +16,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var id: Self { self }
     var details: (String, Color, String) {
         switch self {
-        case .general: ("macwindow", .blue, "通用 主题 深色 浅色 跟随系统 启动页 列数 流量 简介 展开 相关推荐 文章 恢复 播放窗口 队列 高清 节省流量 颜色模式 侧栏显示栏目名称 视频封面分辨率 窗口与外观 专栏字号 视频卡片大小")
+        case .general: ("macwindow", .blue, "通用 主题 深色 浅色 跟随系统 启动页 列数 流量 简介 展开 相关推荐 文章 恢复 播放窗口 队列 高清 节省流量 颜色模式 侧栏显示栏目名称 在菜单栏显示图标 状态栏 视频封面分辨率 窗口与外观 专栏字号 视频卡片大小")
         case .input: ("keyboard", .secondary, "滑动 手势 灵敏度 提示 自定义 发送 浏览 返回 长按 播放操作 播放器操作 用键盘控制播放 用空格和方向键控制播放 快进与快退 双击画面左右两侧快退与快进 双击快进 在画面上滚动调节音量 在画面上滚动调节播放器音量 滚轮音量")
         case .accounts: ("person.crop.circle.fill", .indigo, "多账号 切换 头像 昵称 主账号 推荐 播放 取流 云端进度 分配 哔哩哔哩账号 刷新 登录哔哩哔哩 退出登录 确认退出 编辑个人资料 账号管理")
         case .privacy: ("hand.raised.fill", .purple, "无痕模式 隐身 记录 搜索记录 保存 历史记录 账号隔离 本机 资料库 分开 独立 Spotlight 系统索引 聚焦 书签 下载 笔记 观看与搜索 无痕播放与搜索 将播放进度同步至哔哩哔哩 进度同步 云端历史的默认分类 暂停云端历史 云历史 云历史暂停 关闭历史")
@@ -34,7 +34,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .bookmarks: ("bookmark.fill", .orange, "智能书签 规则 分组 UP 主 作者 UID 标题 时长 过滤 稍后再看 正序 倒序 默认只显示未看完的视频 默认按最早添加优先排序")
         case .downloads: ("arrow.down.circle.fill", .green, "下载目录 存储 文件夹 外置盘 空间 大小 迁移 复制 占用 下载与续播 保存弹幕 保存字幕与章节 按分集记住离线进度，看完后重置 浏览与离线缓存 下载视频时保存字幕与章节 下载视频时保存弹幕 缓存排序 离线续播")
         case .backups: ("externaldrive.fill", .gray, "备份与恢复 个人数据 历史 书签 笔记 搜索 原版 WebDAV 钥匙串 测试连接 上传 下载 手机 平板 桌面 偏好设置 导出到文件 恢复或导入旧版 JSON")
-        case .about: ("info.circle.fill", .blue, "原生版 PiliPlus 版本号 安装包 关于本机版本 手动检查更新 Native 发布清单 目标版本 对比本地应用 查看发布页 更新地址 更新源")
+        case .about: ("info.circle.fill", .blue, "原生版 PiliPaw 版本号 安装包 关于本机版本 手动检查更新 PiliPaw 发布清单 目标版本 对比本地应用 查看发布页 更新地址 更新源")
         }
     }
 

@@ -1,8 +1,44 @@
-# PiliPlus Native 1.0.13
+<p align="center">
+  <img src="Resources/PiliPaw.png" width="128" height="128" alt="蓝色猫耳电视与播放键">
+</p>
 
-面向 Apple 芯片、macOS 26 及以上版本的独立 SwiftUI 客户端。使用系统侧栏、工具栏和 Liquid Glass，播放由 libmpv、VideoToolbox 和 AVSampleBufferDisplayLayer 完成。应用标识为 `local.piliplus.native.mac`，不共享 Flutter 版本的登录信息、设置和播放记录。
+# PiliPaw
 
-[对照原版的迁移清单和实测结果](MIGRATION.md) 列出 115 个原版页面目录以及各自的实现范围。轻按一次 ⌘ 后立即再按住 ⌘，约 0.3 秒后显示当前窗口的快捷键。按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍会显示主窗口侧栏数字键。播放器沿用原版键位，浏览快捷键可在「设置 → 快捷键与触控板」修改。
+PiliPaw 是为 Apple 芯片 Mac 开发的第三方哔哩哔哩客户端，支持 macOS 26 及以上版本。它用 SwiftUI 和 AppKit 构建界面，通过 libmpv、VideoToolbox 和 AVSampleBufferDisplayLayer 播放视频。项目与哔哩哔哩官方无隶属关系。
+
+[常用入口](#常用入口) · [触控板与快捷键](#触控板与快捷键) · [构建和测试](#构建和测试) · [功能与限制](MIGRATION.md) · [GPLv3](LICENSE)
+
+- 浏览推荐、分区、直播和关注动态。点击已选中的 UP 主头像可返回全部动态。
+- 在独立窗口播放视频、查看图文、评论和楼中楼。支持弹幕、双语字幕、画中画、播放队列和离线缓存。
+- 在菜单栏点猫耳电视可以显示主窗口、打开设置或退出。图标随系统菜单栏切换明暗，可在「设置 → 外观与启动」关闭。
+
+## 快速构建
+
+需要 Xcode Command Line Tools、Python 3.9 或更高版本，以及与 [依赖锁文件](NativeSDK.lock.json) 匹配的本地媒体依赖。仓库不包含播放器二进制文件。
+
+1. 准备 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 2.2.1（5655）的 macOS 应用包。构建脚本从中提取 arm64 的 mpv 0.36.0 和依赖框架。
+2. 准备 mpv 的 C 头文件。本地验证使用 Homebrew mpv 0.41.0 的头文件。默认路径分别为 `/Applications/PiliPlus.app` 和 `/opt/homebrew/opt/mpv/include`，可用 `PILIPLUS_APP` 和 `MPV_INCLUDE` 指定其他位置。
+3. 在终端运行以下命令。
+
+```sh
+git clone https://github.com/pohister/PiliPaw.git
+cd PiliPaw
+./build.sh check-sdk
+./build.sh
+open .build/PiliPaw.app
+```
+
+生成的应用使用本地临时签名，未经 Apple 公证。首次构建校验通过后，后续构建会复用 `.native-sdk/` 中的依赖。应用运行时无需 Flutter 或原版客户端。
+
+## 1.1.0 更名与菜单栏
+
+PiliPlus Native 更名为 PiliPaw。升级时退出旧版，使用新应用替换旧版，保留原有的登录、设置、下载和笔记。应用标识仍为 `local.piliplus.native.mac`。Flutter 版本的登录和播放记录保持独立。
+
+- 新的应用图标使用蓝色渐变背景。菜单栏使用单色矢量图标。关闭所有窗口后，可从 Dock 或菜单栏重新打开主窗口。
+- 主窗口关闭或失焦时清除侧栏快捷键提示。重新按住 ⌘ 约 0.3 秒可查看数字键。轻按一次 ⌘ 后立即再按住可查看当前窗口的快捷键，松开即收起。
+
+<details>
+<summary>1.0.1 至 1.0.13 更新记录</summary>
 
 ## 1.0.13 带图动态与评论首屏
 
@@ -94,9 +130,11 @@
 - 在「设置 → 线路与缓冲」可关闭「释放后台暂停窗口的播放缓存」。默认开启。新开视频使旧窗口暂停后，旧窗口在后台停留 10 秒会保留画面和进度，释放解码、预读和渲染资源。回到旧窗口可直接播放或跳转。恢复在线内容需要重新取流，可能短暂等待。直播、迷你窗口、画中画和录制中的窗口不会被回收。
 - 开启此项时，自动播放的普通倍速在线视频起初会减少预读，持续播放约 4 秒后恢复原上限。加速播放提前恢复上限。本地视频直接使用系统文件缓存。图片窗口共享当前原图和相邻预载图，关闭后不再用缩略图缓存保留原图。
 
+</details>
+
 ## 常用入口
 
-选择「PiliPlus Native → 设置」或按 ⌘,。左栏按使用场景分为四组，在设置窗口按 ⌘F 搜索，再按一次退出。可输入「倍速」「无损」「WebDAV」「未读」等关键词。选中搜索结果会定位到对应区块。只影响当前作品的操作仍在播放窗口或编辑器里。
+选择「PiliPaw → 设置」或按 ⌘,。左栏按使用场景分为四组，在设置窗口按 ⌘F 搜索，再按一次退出。可输入「倍速」「无损」「WebDAV」「未读」等关键词。选中搜索结果会定位到对应区块。只影响当前作品的操作仍在播放窗口或编辑器里。
 
 | 分组 | 页面 | 能做什么 |
 |---|---|---|
@@ -113,7 +151,7 @@
 - 评论支持选图、粘贴图片、截取当前视频画面、按 UID 提及用户和同步动态。发布后的可见性检查只代表本次查询结果。收到发布成功提示后，若本机归档失败，请先到站点核对。旧评论档案没有账号信息，导入前须确认目标账号。
 - 用「离线下载」迁移已完成缓存，先接入磁盘并保留足够空间。确认复制时原目录和未完成任务会保留，切回原目录即可继续原任务。已有同名且内容不同的音视频会停止切换。无痕时离线续播不读取或更新断点。
 - 「备份与恢复」中的偏好文件包含浏览快捷键和优先线路。个人资料另行勾选并导出到本机，其中的笔记、截图和浏览记录可能包含私人内容。账号隔离、系统索引、会话恢复、下载目录、云同步、第三方片段查询开关、更新地址和凭据保留在原设备。
-- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.0.13","build":51}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
+- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.1.0","build":52}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
 
 ## 触控板与快捷键
 
@@ -258,18 +296,18 @@ PILIPLUS_SMOKE_OPTIMIZED=1 ./build.sh test --signed-in --overlay --alternate --s
 ./build.sh test /path/to/1080p60.mp4 --capture
 ```
 
-- 首次构建从 `/opt/homebrew/opt/mpv/include` 与 `/Applications/PiliPlus.app` 提取头文件、图标和依赖框架。可分别用 `MPV_INCLUDE`、`PILIPLUS_APP` 指定位置。使用 Python 3.9 以上版本和 Xcode Command Line Tools。`NativeSDK.lock.json` 记录原版构建、mpv 和文件摘要。验证通过后缓存在 `.native-sdk`，清理 `.build` 或更新原版不影响本机已经锁定的依赖。构建环境见 `.build/build-environment.json`。
+- 首次构建从 `/opt/homebrew/opt/mpv/include` 与 `/Applications/PiliPlus.app` 提取头文件和依赖框架。可分别用 `MPV_INCLUDE`、`PILIPLUS_APP` 指定位置。使用 Python 3.9 以上版本和 Xcode Command Line Tools。`NativeSDK.lock.json` 记录原版构建、mpv 和文件摘要。验证通过后缓存在 `.native-sdk`，清理 `.build` 或更新原版不影响本机已经锁定的依赖。构建环境见 `.build/build-environment.json`。
 - `./build.sh check-sdk` 校验依赖。有意更换依赖时运行 `./build.sh lock-sdk`，复查锁文件变更并重新验证播放器。请使用带 VideoToolbox 修复的框架。
-- `./build.sh upgrade` 检查跨页、资料隔离、缓存目录、播放进度、字幕和设置恢复。加 `--public` 只读检查推荐源和搜索联想。`./build.sh settings-test -out test-results/1.0.13/ui/settings` 记录各分组、窄窗口与深色外观。
-- `.build/PiliPlus Native.app` 为本地临时签名的独立应用，可脱离 Flutter 和原版运行，未经过 Apple 公证。构建脚本不会更改「应用程序」里的应用。
+- `./build.sh upgrade` 检查跨页、资料隔离、缓存目录、播放进度、字幕和设置恢复。加 `--public` 只读检查推荐源和搜索联想。`./build.sh settings-test -out test-results/1.1.0/ui/settings` 记录各分组、窄窗口与深色外观。
+- `.build/PiliPaw.app` 为本地临时签名的独立应用，可脱离 Flutter 和原版运行，未经过 Apple 公证。构建脚本不会更改「应用程序」里的应用。
 - `contracts` 离线检查请求参数、账号保护、投屏协议、备份和记录兼容性。`overlay-test` 检查时钟和实际图层位置。`test` 不带文件参数时使用独立访客会话，检查目录接口并播放 BV1YRxn6jE6e。若站点要求验证，命令末尾会列出失败的目录。指定文件时会在原生窗口中以播放器音量 0 测试 1×、3×、暂停和跳转，需有至少 30 秒、带音轨且支持本机硬件解码的素材。`--overlay` 会同时检验运动轨迹，`--capture` 检查截图、动图和音频模式。用 `tests/Smoke.swift` 记录提交帧数及 mpv 时钟读数。实测日志位于 `test-results/`，该目录不纳入版本控制。
 - `contracts --signed-in` 只读检查当前账号四个提醒设置分组并尝试读取一条可编辑的动态。`audio-test` 使用本地模拟数据检查音频互动和移动消息协议，加 `--signed-in` 后只读检查当前网页会话下的 AU 状态与接口响应。
 - `./build.sh panel-test --mentions` 使用模拟候选用户验证输入、选人、组字、取消和提交内容。运行 `./build.sh contracts --social` 检查动态草稿与编辑协议。两者均不发布内容。
-- `PILI_WINDOW_LIFECYCLE=1 ./build.sh panel-test` 用应用的主窗口和设置窗口验证关窗驻留、Dock 重开事件和 ⌘Q 退出。
+- `PILI_WINDOW_LIFECYCLE=1 ./build.sh panel-test` 检查主窗口和设置窗口的关闭、Dock 重开、⌘W 后侧栏提示复位和 ⌘Q 退出。设置 `PILI_NAV_SNAPSHOTS` 到已有目录可记录快捷键按下、重开和松开时的窗口。
 - `./build.sh panel-test --comment-media` 用本地图片和模拟接口检查 GIF、动态 WebP、APNG、长图、比例自适应、隐藏暂停与恢复、原图切换及评论链接跳转。设置 `PILI_COMMENT_SNAPSHOTS` 为已有目录可保存两帧窗口截图。
 - `./build.sh panel-test --offline-session /绝对路径/无声样片.mp4` 使用 90 秒的本地样片检查离线续播、文稿窗口、双语字幕、定时和迷你窗口恢复。`./build.sh engine-test /绝对路径/样片.mp4` 检查四个暂停窗口、时钟、A–B 循环和复位，样片需有音画且超过 8 秒。
 - `./build.sh memory-test /绝对路径/4k60.mp4` 构建优化版测试应用，通过 macOS 启动并用本机 HTTP 播放样片。连续开 5 窗，检查后台释放、恢复、跳转、关闭后 3 秒及 10 秒的整进程占用和分配区快照。加 `--local` 直接读文件，加 `--linger` 让每窗先播放 6 秒。加 `--repeat-memory` 在同一进程重复 3 轮。使用约 95 秒的 4K60 样片。
-- 复用刚构建的测试包可运行 `python3 tests/MemoryStream.py ".build/verify-memory/PiliPlus Native.app" /绝对路径/4k60.mp4 --local`。直接执行二进制不会自动读取应用的 [LSEnvironment](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html)，对照时需显式传入 `MallocLargeCache=0`。`./build.sh panel-test --gallery-memory` 检查两个图集的原图回收。
+- 复用刚构建的测试包可运行 `python3 tests/MemoryStream.py ".build/verify-memory/PiliPaw.app" /绝对路径/4k60.mp4 --local`。直接执行二进制不会自动读取应用的 [LSEnvironment](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html)，对照时需显式传入 `MallocLargeCache=0`。`./build.sh panel-test --gallery-memory` 检查两个图集的原图回收。
 - `./build.sh contracts --pointer --transport` 检查宽窄播放条与各菜单。继续运行 `.build/contracts --pointer --subtitle-menu` 验证同名字幕切换和关闭。`.build/contracts --pointer --playback-menu` 验证播放中菜单不会被自动隐藏打断。
 - `./build.sh export-test 目录 [aac|flac|eac3]` 使用分开的 3840×2160、60 fps 的 `video.mp4` 和 `audio.m4a` 测试原始导出、实际播放和 MP4 合并。能否合并取决于系统支持的封装和编码。
 - 用带全局 SIDX 的分段视频和音频单轨样本执行 `./build.sh cast-test video.mp4 audio.mp4 result.mp4`，可验证虚拟音画合并与 Range 读取。

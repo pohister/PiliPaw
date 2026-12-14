@@ -14,7 +14,7 @@ struct NativeRelease: Codable {
     }
     func checked() throws -> Self {
         guard bundle == Self.bundleID, build > 0, version.range(of: #"^[0-9]+(\.[0-9]+){1,3}$"#, options: .regularExpression) != nil,
-              page.map(Self.webURL) != false else { throw ClientError("不是可用的 PiliPlus Native 版本信息") }
+              page.map(Self.webURL) != false else { throw ClientError("不是可用的 PiliPaw 版本信息") }
         return self
     }
     static func info(_ dict: [String: Any]) throws -> Self {
@@ -60,8 +60,9 @@ struct VersionSettings: View {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 54, height: 54)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("PiliPlus Native").font(.headline)
+                    Text("PiliPaw").font(.headline)
                     Text(model.current?.label ?? "开发构建").foregroundStyle(.secondary).textSelection(.enabled)
+                    Link("GitHub 项目主页", destination: URL(string: "https://github.com/pohister/PiliPaw")!)
                 }
                 Spacer()
                 Button("对比本地应用…") {
@@ -77,9 +78,9 @@ struct VersionSettings: View {
             }
         }
         Section("手动检查更新") {
-            TextField("Native 发布清单", text: $address, prompt: Text("https://…/release.json"))
+            TextField("PiliPaw 发布清单", text: $address, prompt: Text("https://…/release.json"))
                 .onChange(of: address) { model.release = nil; model.error = nil }
-            SettingsNote("此构建未预设更新服务器。只填写你信任的 Native 版本清单。仅在你检查时访问，不携带登录信息，不会自动下载或安装。")
+            SettingsNote("此构建未预设更新服务器。只填写你信任的 PiliPaw 版本清单。仅在你检查时访问，不携带登录信息，不会自动下载或安装。")
             Button("检查更新") {
                 let url = address
                 model.compare { try await NativeRelease.fetch(url) }

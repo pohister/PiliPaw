@@ -35,9 +35,10 @@ struct NativeApp: App {
     @NSApplicationDelegateAdaptor(NativeDelegate.self) private var delegate
     @StateObject private var library = Library()
     @AppStorage("nativeTheme") var theme = "system"
+    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
     private var scheme: ColorScheme? { theme == "dark" ? .dark : theme == "light" ? .light : nil }
     var body: some Scene {
-        Window("PiliPlus Native", id: "main") {
+        Window("PiliPaw", id: "main") {
             Shell(library: library).modifier(SocialNotificationMonitor(library: library)).preferredColorScheme(scheme)
                 .frame(minWidth: 860, minHeight: 550)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
@@ -61,6 +62,29 @@ struct NativeApp: App {
             Preferences(library: library).pointerControls().preferredColorScheme(scheme)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
         }.windowResizability(.contentSize).defaultSize(width: 894, height: 678)
+        MenuBarExtra(isInserted: $showMenuBarIcon) {
+            MenuBarActions()
+        } label: {
+            Image("PiliPawTemplate").renderingMode(.template).accessibilityLabel("PiliPaw")
+        }
+    }
+}
+
+private struct MenuBarActions: View {
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("显示主窗口") {
+            NSApp.activate()
+            openWindow(id: "main")
+        }
+        Button("设置…") {
+            NSApp.activate()
+            openSettings()
+        }
+        Divider()
+        Button("退出 PiliPaw") { NSApp.terminate(nil) }
     }
 }
 
@@ -205,7 +229,7 @@ struct Shell: View {
             Button("退出登录", role: .destructive) { Task { await library.signOut() } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将移除 PiliPlus Native 的网页登录状态，保留本机书签与观看历史。")
+            Text("将移除 PiliPaw 的网页登录状态，保留本机书签与观看历史。")
         }
     }
 }
@@ -217,10 +241,16 @@ struct Sidebar: View {
 
     @AppStorage("showSidebarNames") var showNames = true
     @AppStorage("showCommandHints") private var showHints = true
-    @Environment(\.appearsActive) private var active
     private var commandDown = State(initialValue: false)
     private var showShortcuts = State(initialValue: false)
     @ObservedObject var library: Library
+
+    private func updateCommand(_ down: Bool) {
+        guard commandDown.wrappedValue != down else { return }
+        commandDown.wrappedValue = down
+        if !down { showShortcuts.wrappedValue = false }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             List(
@@ -252,19 +282,16 @@ struct Sidebar: View {
                 }
             }
             .listStyle(.sidebar).labelStyle(NavigationLabelStyle(showTitle: showNames))
-            .onReceive(library.presentation.commandHeld) { commandDown.wrappedValue = $0 }
-            .onChange(of: active) { _, active in
-                if !active { commandDown.wrappedValue = false }
-            }
+            .onReceive(library.presentation.commandHeld, perform: updateCommand)
+            .onDisappear { updateCommand(false) }
             .task(id: commandDown.wrappedValue) {
-                showShortcuts.wrappedValue = false
                 guard commandDown.wrappedValue else { return }
                 do {
                     try await Task.sleep(for: .milliseconds(300))
-                    showShortcuts.wrappedValue = true
+                    if !Task.isCancelled && commandDown.wrappedValue { showShortcuts.wrappedValue = true }
                 } catch is CancellationError {} catch { assertionFailure(error.localizedDescription) }
             }
-            .navigationTitle("PiliPlus")
+            .navigationTitle("PiliPaw")
             HStack(spacing: 8) {
                 if let user = library.account {
                     // An AppKit-backed Menu extracts the original 96 px image

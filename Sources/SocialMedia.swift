@@ -68,7 +68,7 @@ extension BiliService {
                 $0.name == "bili_jct"
             })?.value
         else { throw ClientError("账号已切换，请重试") }
-        let boundary = "PiliPlus-" + UUID().uuidString
+        let boundary = "PiliPaw-" + UUID().uuidString
         var data = Data()
         func add(_ value: String) { data.append(Data(value.utf8)) }
         var fields = ["biz": business, "csrf": token]
