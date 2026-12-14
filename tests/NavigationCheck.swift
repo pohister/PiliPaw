@@ -6,6 +6,26 @@ private final class OfflineNavigation: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
+        if let url = request.url, url.path.hasPrefix("/pgc/season/index/"), UserDefaults.standard.bool(forKey: "feedHeaders") {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let kind = query?.first { $0.name == "season_type" }?.value ?? "102"
+            let name = SeasonCategory.all.first { String($0.id) == kind }?.section.rawValue ?? "影视综合"
+            let data: Object
+            if url.lastPathComponent == "condition" {
+                let fields = ["类型", "地区", "年份", "付费"].map { field in
+                    ["name":field, "field":field, "values":[["name":"全部", "keyword":"-1"],["name":"其他", "keyword":"1"]]] as Object
+                }
+                data = ["filter":fields, "order":[["name":"播放数量", "field":"2", "sort":"0,1"],
+                                                  ["name":"最高评分", "field":"4", "sort":"0"]]]
+            } else {
+                data = ["list":[["title":name + "筛选结果", "season_id":64, "index_show":"已完结"]]]
+            }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!,
+                                cacheStoragePolicy:.notAllowed)
+            client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject:["code":0,"data":data]))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
 }
@@ -83,6 +103,10 @@ private final class OfflineNavigation: URLProtocol {
             if process.terminationStatus != 0 { fail("截图失败") }
         }
         try await snapshot("favorites")
+        if UserDefaults.standard.bool(forKey: "feedHeaders") {
+            try await feedHeaders(window, snapshot: snapshot)
+            return
+        }
         func command(_ down: Bool, code: UInt16 = 55) {
             let event = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: down ? .command : [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -161,7 +185,7 @@ private final class OfflineNavigation: URLProtocol {
         guard abs(grid.contentView.bounds.minY + grid.contentInsets.top) < 1 else { fail("⌘↑ 未回到顶部") }
         print("PASS grid keyboard zoom, reset and scroll edges")
         // The middle segment of the trailing control group opens batch selection.
-        let point = NSPoint(x: window.contentLayoutRect.maxX - 59, y: window.contentLayoutRect.maxY - 24)
+        let point = NSPoint(x: window.contentLayoutRect.maxX - 81, y: window.contentLayoutRect.maxY - 24)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -327,5 +351,118 @@ private final class OfflineNavigation: URLProtocol {
     private func fail(_ message: String) -> Never {
         print("FAIL \(message)")
         exit(1)
+    }
+}
+
+extension NavigationCheck {
+    private func feedHeaders(_ window: NSWindow, snapshot: (String) async throws -> Void) async throws {
+        let videos = library.items
+        func width(_ value: CGFloat) { window.setContentSize(NSSize(width: value, height: 660)) }
+        func capture(_ target: NSWindow, _ name: String) async throws {
+            guard let path = ProcessInfo.processInfo.environment["PILI_NAV_SNAPSHOTS"] else { return }
+            let shot = Process()
+            shot.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
+            shot.arguments = ["-x","-o","-l\(target.windowNumber)",path + "/" + name + ".png"]
+            try shot.run()
+            while shot.isRunning { try await Task.sleep(for:.milliseconds(10)) }
+            guard shot.terminationStatus == 0 else { fail(name + "截图失败") }
+        }
+        func click(right: CGFloat) async throws {
+            let rect = window.contentLayoutRect
+            let point = NSPoint(x: rect.maxX - right, y: rect.maxY - 24)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber:window.windowNumber, context:nil,
+                    eventNumber:1, clickCount:1, pressure:1)!, atStart:false)
+            }
+            try await Task.sleep(for: .milliseconds(180))
+        }
+        width(860)
+        library.folders[0] = Folder(id:1, title:"很长的收藏夹名称，测试缩小窗口后右侧操作仍然可用")
+        library.filter = "音乐"
+        try await snapshot("favorites-compact")
+        try await click(right:81)
+        guard library.selecting else { fail("收藏批量选择无法点击") }
+        library.selecting = false
+        library.filter = ""
+        print("PASS favorites selection at minimum width")
+        library.section = .ranking
+        width(1160)
+        try await snapshot("ranking")
+        library.category = FeedTab.rankings.last!.id
+        width(860)
+        try await snapshot("ranking-last")
+        library.section = .weekly
+        library.issues = [
+            .init(id:403, name:"2026第403期 12.04 - 12.10", subject:"城市的另一面"),
+            .init(id:402, name:"2026第402期 11.27 - 12.03", subject:"沿着江岸散步，寻找隐藏在城市街巷里的故事"),
+            .init(id:400, name:"2026第400期 11.13 - 11.19", subject:"去山野看一场星空")]
+        library.category = "403"
+        try await snapshot("weekly")
+        try await click(right: 115)
+        guard library.category == "402" else { fail("上一期未切换 · " + library.category) }
+        library.items = videos
+        library.error = nil
+        try await snapshot("weekly-compact")
+        try await click(right:115)
+        guard library.category == "400" else { fail("跳号期数应按实际列表定位") }
+        try await snapshot("weekly-oldest")
+        try await click(right:81)
+        guard library.category == "402" else { fail("下一期未切换 · " + library.category) }
+        try await click(right:154)
+        guard library.category == "403" else { fail("未回到最新一期") }
+        print("PASS weekly older, newer, gap and latest")
+        library.items = videos
+        library.error = nil
+        try await click(right:590)
+        try await Task.sleep(for: .milliseconds(200))
+        guard let picker = NSApp.windows.first(where: {
+            $0 !== window && $0.isVisible && $0.firstResponder is NSTextView
+        }), let input = picker.firstResponder as? NSTextView else { fail("期数检索未打开或未聚焦") }
+        try await capture(picker, "weekly-picker")
+        input.insertText("山野", replacementRange: input.selectedRange())
+        try await Task.sleep(for:.milliseconds(90))
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await Task.sleep(for:.milliseconds(240))
+        guard library.category == "400" else { fail("按主题检索选期失败") }
+        print("PASS weekly search and keyboard selection")
+        library.category = "0"
+        library.items = videos
+        library.error = nil
+        for category in SeasonCategory.all {
+            library.section = category.section
+            library.span = "0"
+            library.sort = "totalrank"
+            try await snapshot("season-\(category.id)")
+            try await click(right: 50)
+            guard case .catalogLink(.index, let kind)? = library.presentation.spaces.last?.route,
+                  kind == String(category.id) else { fail("筛选入口分区错误 · " + category.section.rawValue) }
+            if category.section == .film, let space = library.presentation.spaces.last {
+                guard let panel = library.presentation.panel(for:space.id) else { fail("影视筛选窗口没有弹出") }
+                try await Task.sleep(for:.milliseconds(200))
+                try await capture(panel,"film-index")
+            }
+            library.presentation.closeAll()
+        }
+        try await click(right: 474)
+        guard library.sort == "4" else { fail("评分标签无法选择 · " + library.sort) }
+        try await click(right: 119)
+        guard library.span == "0" else { fail("最高评分不应启用升序") }
+        try await click(right: 551)
+        guard library.sort == "0" else { fail("更新时间标签无法选择 · " + library.sort) }
+        try await click(right:119)
+        guard library.span == "1" else { fail("未切换升序") }
+        print("PASS 6 section-specific filter routes and sort direction")
+        palette.dark = true
+        library.items = videos
+        library.error = nil
+        library.sort = "1"
+        try await snapshot("season-ascending-dark")
+        library.section = .live
+        library.areas = [.init(id:"2", title:"网游", children:[.init(id:86,title:"英雄联盟")])]
+        library.category = "2"
+        library.span = "86"
+        try await snapshot("live-child")
+        print("PASS feed headers")
     }
 }

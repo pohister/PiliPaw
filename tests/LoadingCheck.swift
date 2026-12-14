@@ -366,7 +366,7 @@ enum LoadingCheck {
         let detail = PostModel(api: BiliService(session: session))
         detail.initialID = "11"
         await detail.load(mid: nil, reset: true)
-        guard detail.items.first?.vip == true, let reading = detail.fullBody, reading.dynamic == "11",
+        guard detail.items.first?.segment.author.vip == true, let reading = detail.fullBody, reading.dynamic == "11",
             reading.originalStart == 1, reading.body.count == 5, case .paragraph("转发附言") = reading.body[0],
             case .heading("原标题") = reading.body[1], case .image("https://i0.hdslb.com/a.jpg") = reading.body[2],
             case .paragraph("完整正文") = reading.body[3], case .image("https://i0.hdslb.com/b.jpg") = reading.body[4],

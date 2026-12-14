@@ -1,8 +1,38 @@
 import SwiftUI
 
+extension ArticleLine {
+    var hasEmoji: Bool { runs.contains { if case .emoji = $0.media { return true }; return false } }
+    var needsTitleLookup: Bool { runs.contains { $0.needsVideoTitle || $0.link?.host == "b23.tv" } }
+
+    // Use the reply renderer for both feed implementations. Keep the small
+    // gap between consecutive links so they remain separate click targets.
+    var inlinePieces: [Comment.Piece] {
+        var pieces = [Comment.Piece]()
+        var linked = false
+        for run in runs {
+            if linked && run.link != nil { pieces.append(.text("\u{2002}")) }
+            linked = run.link != nil
+            if case .emoji(let url) = run.media {
+                pieces.append(.sticker(name: run.value, url: url, large: run.scale >= 2))
+            } else if let url = run.link {
+                pieces.append(.link(.init(label: run.value, url: url, topicID: run.postTopic?.id,
+                                          needsTitle: run.needsVideoTitle)))
+            } else {
+                pieces.append(.text(run.value))
+            }
+        }
+        return pieces
+    }
+}
+
 // Keep original text for searching, editing and copying. A link in a repost
 // belongs to the segment that supplied it, especially for lottery business_id.
 enum PostLinks {
+    static func pictures(_ nodes: [Object]) -> [Comment.Picture] {
+        nodes.filter { $0.text("type") == "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" }
+            .flatMap { $0.items("pics").compactMap(Comment.Picture.init(inline:)) }
+    }
+
     static func caption(_ content: Object, dynamic: String) -> [ArticleRun] {
         let major = content.object("major")
         let opus = major.object("opus")
@@ -10,20 +40,67 @@ enum PostLinks {
         func captionRun(_ text: String) -> ArticleRun {
             ArticleRun(value: text.decodingHTMLEntities())
         }
-        func summary(_ block: Object) -> [ArticleRun] {
-            let nodes = block.items("rich_text_nodes")
-            if nodes.isEmpty { return plain(captionRun(block.text("text")), topic: topic) }
-            return nodes.flatMap { node -> [ArticleRun] in
-                let text = node.text("text").isEmpty ? node.text("orig_text") : node.text("text")
-                return runs(captionRun(text), rich: node, dynamic: dynamic, topic: topic)
-            }
-        }
         let sections = [
-            summary(content.object("desc")), plain(captionRun(opus.text("title")), topic: topic),
-            summary(opus.object("summary")), plain(captionRun(major.object("article").text("title"))),
+            summary(content.object("desc"), dynamic: dynamic, topic: topic),
+            plain(captionRun(opus.text("title")), topic: topic),
+            summary(opus.object("summary"), dynamic: dynamic, topic: topic),
+            plain(captionRun(major.object("article").text("title"))),
             plain(captionRun(major.object("none").text("tips"))),
         ]
         return Array(sections.filter { !$0.isEmpty }.joined(separator: [ArticleRun(value: "\n")]))
+    }
+
+    // A featured reply or sparse summary can supply only the rich tokens.
+    // Preserve gaps in the original string, matching duplicate labels in order.
+    static func tokens(_ nodes: ArraySlice<Object>, in source: String, body: Object,
+                       dynamic: String, topic: Object = [:]) -> (runs: [ArticleRun], complete: Bool) {
+        var complete = true
+        var rest = source[...]
+        var runs = [ArticleRun]()
+        func append(_ part: Substring) {
+            if !part.isEmpty { runs += plain(ArticleRun(value: String(part)), topic: topic, body: body) }
+        }
+        for node in nodes where node.text("type") != "RICH_TEXT_NODE_TYPE_TEXT" {
+            var names = [node.text("orig_text"), node.text("text"), node.object("emoji").text("text")]
+                .map { $0.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if node.text("type") == "RICH_TEXT_NODE_TYPE_AT", let name = names.first {
+                names.insert(SocialMention.label(name), at: 0)
+            }
+            guard let range = names.lazy.compactMap({ rest.range(of: $0) }).first else {
+                complete = false
+                continue
+            }
+            append(rest[..<range.lowerBound])
+            if node.text("type") == "RICH_TEXT_NODE_TYPE_EMOJI" {
+                runs.append(.emoji(node))
+            } else {
+                let label = node.text("text").isEmpty ? String(rest[range]) : node.text("text").decodingHTMLEntities()
+                runs += PostLinks.runs(ArticleRun(value: label), rich: node, dynamic: dynamic, topic: topic)
+            }
+            rest = rest[range.upperBound...]
+        }
+        append(rest)
+        return (runs, complete)
+    }
+
+    static func summary(_ block: Object, dynamic: String, topic: Object = [:]) -> [ArticleRun] {
+        let nodes = block.items("rich_text_nodes")
+        if nodes.isEmpty {
+            return plain(ArticleRun(value: block.text("text").decodingHTMLEntities()), topic: topic, body: block)
+        }
+        if !block.text("text").isEmpty && !nodes.contains(where: { $0.text("type") == "RICH_TEXT_NODE_TYPE_TEXT" }) {
+            let text = block.text("text").decodingHTMLEntities()
+            let parts = tokens(nodes[...], in: text, body: block, dynamic: dynamic, topic: topic)
+            if parts.complete { return parts.runs }
+        }
+        return nodes.flatMap { node -> [ArticleRun] in
+            if node.text("type") == "RICH_TEXT_NODE_TYPE_EMOJI" { return [.emoji(node)] }
+            let text = node.text("text").isEmpty ? node.text("orig_text") : node.text("text")
+            let item = ArticleRun(value: text.decodingHTMLEntities())
+            if node.text("type") == "RICH_TEXT_NODE_TYPE_TEXT" { return plain(item, topic: topic, body: block) }
+            return runs(item, rich: node, dynamic: dynamic, topic: topic)
+        }
     }
 
     static func runs(_ input: ArticleRun, rich: Object, dynamic: String, topic: Object = [:]) -> [ArticleRun] {
@@ -39,6 +116,21 @@ enum PostLinks {
             run.link = SocialMention.url(run.value, mid: SocialMention.id(rich))
         case "RICH_TEXT_NODE_TYPE_TOPIC":
             return [tag(run, topic: topic, rich: rich)]
+        case "RICH_TEXT_NODE_TYPE_VIEW_PICTURE":
+            if !pictures([rich]).isEmpty { return [] }
+            if let id = UInt64(rich.text("rid")), id > 0 {
+                run.link = URL(string: "piliplus-photos://show/\(id)")
+            } else { run.link = ArticleRun.url(jump) }
+            if run.value.isEmpty { run.value = "查看图片" }
+        case "RICH_TEXT_NODE_TYPE_OGV_SEASON":
+            run.link = ArticleRun.url(jump)
+            if run.link == nil, let id = UInt64(rich.text("rid")), id > 0 {
+                run.link = URL(string: "https://www.bilibili.com/bangumi/play/ss\(id)")
+            }
+            if run.value.isEmpty { run.value = "查看视频" }
+        case "RICH_TEXT_NODE_TYPE_VOTE":
+            if rich.int("rid") > 0 { run.link = URL(string: "piliplus-vote://show/" + rich.text("rid")) }
+            if run.value.isEmpty { run.value = "投票" }
         case "RICH_TEXT_NODE_TYPE_LOTTERY":
             if UInt64(dynamic) != nil {
                 run.link = URL(string: "https://www.bilibili.com/h5/lottery/result?business_id=" + dynamic)
@@ -50,55 +142,44 @@ enum PostLinks {
             if run.value.isEmpty { run.value = id }
         case "RICH_TEXT_NODE_TYPE_WEB", "RICH_TEXT_NODE_TYPE_GOODS", "RICH_TEXT_NODE_TYPE_SEARCH":
             run.link = ArticleRun.url(jump)
+            if type == "RICH_TEXT_NODE_TYPE_SEARCH", run.link == nil, !run.value.isEmpty {
+                var search = URLComponents(string: "https://search.bilibili.com/all")
+                search?.queryItems = [.init(name: "keyword", value: run.value)]
+                run.link = search?.url
+            }
             if run.value.isEmpty { run.value = jump }
-        default: break
+        default:
+            if run.link == nil { run.link = ArticleRun.url(jump) }
         }
         guard !run.value.isEmpty else { return [] }
         return [labeled(run)]
     }
 
-    // Some posts contain only desc.text. Limit recognition to visible web
-    // links, complete video references and paired topic markers.
-    private static let tokens = try! NSRegularExpression(
-        pattern: #"(?i)(?:https?://|b23\.tv/|www\.bilibili\.com/)[^\s<>"“”【】。，、！？；（）\p{Han}]+|#[^#\n]{1,100}#|(?<![a-z0-9])(?:BV[a-z0-9]{10}|av[0-9]{1,16})(?![a-z0-9])|"# + SocialMention.pattern)
-    static func plain(_ run: ArticleRun, topic: Object = [:]) -> [ArticleRun] {
-        let value = run.value
-        guard !value.isEmpty else { return [] }
+    // A plain dynamic and a reply use the same parser. Preserve the surrounding
+    // article typography while applying each token's destination and label.
+    static func plain(_ run: ArticleRun, topic: Object = [:], body: Object = [:]) -> [ArticleRun] {
+        guard !run.value.isEmpty else { return [] }
         guard run.link == nil, run.media == nil, !run.mono else { return [run] }
-        var result = [ArticleRun]()
-        var start = value.startIndex
-        for match in tokens.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
-            guard let range = Range(match.range, in: value) else { continue }
-            var word = run
-            word.value = String(value[range])
-            if word.value.first == "#" {
-                word = tag(word, topic: topic, rich: [:])
-            } else if word.value.first == "@" || word.value.first == "＠" {
-                word.link = SocialMention.url(word.value, mid: 0)
-            } else {
-                if let url = videoURL(word.value) { word.link = url }
-                else {
-                    let url = word.value.contains("://") ? word.value : "https://" + word.value
-                    word.link = CatalogProduct.url(url)
-                }
-                word = labeled(word)
+        let pieces = Comment.pieces(run.value, body: body, mentions: Comment.mentionIDs(body))
+        guard !pieces.isEmpty else { return [run] }
+        return pieces.map { piece in
+            var part = run
+            switch piece {
+            case .text(let value), .timestamp(let value, _):
+                part.value = value
+            case .link(let link):
+                part.value = link.label
+                if link.topicID == "", !topic.isEmpty { return tag(part, topic: topic, rich: [:]) }
+                part.link = link.url
+                part.postTopic = link.run.postTopic
+                part.needsVideoTitle = link.needsTitle
+            case .sticker(let name, let url, let large):
+                part.value = name
+                part.media = .emoji(url)
+                part.scale = large ? 2 : 1
             }
-            guard word.link != nil else { continue }
-            if range.lowerBound > start {
-                var part = run
-                part.value = String(value[start..<range.lowerBound])
-                result.append(part)
-            }
-            result.append(word)
-            start = range.upperBound
+            return part
         }
-        if result.isEmpty { return [run] }
-        if start < value.endIndex {
-            var rest = run
-            rest.value = String(value[start...])
-            result.append(rest)
-        }
-        return result
     }
 
     static func tag(_ raw: ArticleRun, topic: Object, rich: Object) -> ArticleRun {
@@ -301,7 +382,13 @@ struct PostLineView: View {
         Group {
             if let detail {
                 Button { library.show(.dynamicDetail(detail)) } label: {
-                    Text(caption ?? Self.caption(rendered)).multilineTextAlignment(.leading)
+                    if rendered.hasEmoji {
+                        let pieces = rendered.inlinePieces
+                        InlineStickerText(pieces.map { InlineElement($0, duration: 0) })
+                            .id(pieces).accessibilityLabel(rendered.content).multilineTextAlignment(.leading)
+                    } else {
+                        Text(caption ?? Self.caption(rendered)).multilineTextAlignment(.leading)
+                    }
                 }.buttonStyle(ReplyTextStyle()).accessibilityHint("查看动态详情")
             } else {
                 ArticleLineView(line: rendered, size: 15)
@@ -318,7 +405,9 @@ struct PostLineView: View {
                        openTopic: ((SocialTarget) -> Void)?, open: OpenURLAction,
                        resolve: ((URL) async throws -> URL)? = nil) -> Bool {
         let run = rendered.runs.first { $0.link == url }
-        if let topic = run?.postTopic, let openTopic {
+        if url.scheme == "piliplus-photos" {
+            library.openPostPhotos(url)
+        } else if let topic = run?.postTopic, let openTopic {
             if topic.id.isEmpty {
                 Task {
                     do {

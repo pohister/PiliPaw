@@ -1,5 +1,18 @@
 import SwiftUI
 
+// Dynamic rich nodes put size next to the URL. Reply emotes put it in meta.
+struct InlineEmote {
+    let url: String
+    let large: Bool
+    init?(_ item: Object) {
+        guard let target = ["webp_url", "gif_url", "icon_url", "url"].lazy.compactMap({
+            CatalogProduct.url(item.text($0))
+        }).first else { return nil }
+        url = target.absoluteString
+        large = max(item.int("size"), item.object("meta").int("size")) >= 2
+    }
+}
+
 extension Comment {
     // Rank exact API tokens before plain text detection. Match against the
     // original string once so substitutions never turn into new links.
@@ -44,10 +57,8 @@ extension Comment {
             }
         }
         for (name, data) in emotes {
-            guard let entry = data as? Object,
-                  let url = ["webp_url", "gif_url", "url"].lazy.compactMap({ CatalogProduct.url(entry.text($0)) }).first
-            else { continue }
-            add(name, .sticker(name: name, url: url.absoluteString, large: entry.object("meta").int("size") == 2))
+            guard let entry = data as? Object, let emote = InlineEmote(entry) else { continue }
+            add(name, .sticker(name: name, url: emote.url, large: emote.large))
         }
         for (word, data) in jumps {
             let key = word.decodingHTMLEntities()

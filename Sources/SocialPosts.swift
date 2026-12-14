@@ -1,41 +1,85 @@
 import Combine
 import SwiftUI
 
+extension Comment.Picture {
+    var dimensions: CGSize { CGSize(width: width, height: height) }
+    init?(inline item: Object) {
+        guard let url = BiliService.catalogImageURL(item.text("src")) ?? BiliService.catalogImageURL(item.text("url"))
+        else { return nil }
+        self.init(url: url.absoluteString, width: item.int("width"), height: item.int("height"))
+    }
+}
+
+extension BiliService {
+    func postPhotos(_ id: UInt64) async throws -> [Comment.Picture] {
+        let root = try await request("/x/polymer/web-dynamic/v1/detail/pic", ["id": String(id), "web_location":"333.1368"])
+        let photos = root.items("data").compactMap(Comment.Picture.init(inline:))
+        guard !photos.isEmpty else { throw ClientError("这条动态的图片已不可用") }
+        return photos
+    }
+}
+
+extension Library {
+    func openPostPhotos(_ url: URL) {
+        guard let id = UInt64(url.lastPathComponent), id > 0 else { return }
+        let owner = NSApp.keyWindow
+        Task { [weak owner] in
+            do {
+                let items = try await api.postPhotos(id)
+                if let owner, owner.isVisible {
+                    PhotoGallery.open(items.map(\.url), at: 0, in: owner, widths: items.map(\.width))
+                }
+            } catch { flash(error.localizedDescription) }
+        }
+    }
+}
+
 // Keep the two authors' media and rich links separate. The surrounding
 // post still owns the discussion, actions, and searchable combined text.
 final class PostSegment {
+    let author: MemberHeading
     let text: String
     let captionLine: ArticleLine?
     @MainActor lazy var feedCaption = TimelineCaption(self)
     // Keep the immutable text with its post. Short links and video lookups
     // still need the asynchronous title resolver and its error UI.
     @MainActor lazy var preparedCaption: AttributedString? = {
-        guard let line = captionLine,
-              !line.runs.contains(where: { $0.needsVideoTitle || $0.link?.host == "b23.tv" }) else { return nil }
+        guard let line = captionLine, !line.hasEmoji, !line.needsTitleLookup else { return nil }
         return PostLineView.caption(line)
     }()
     let pictures: [String]
-    let pictureWidths: [Int]
+    let dimensions: [CGSize]
+    var pictureWidths: [Int] { dimensions.map { Int($0.width) } }
     let videoCard: PostVideo?
     let accessCard: PostAccessCard?
     let audio: CatalogAudio?
     let attachment: SocialPostAttachment?
 
     init(_ content: Object, owner: Object, dynamic: String, basic: Object) {
+        author = MemberHeading(dynamic: owner)
         let major = content.object("major")
         let opus = major.object("opus")
-        text = [
+        let original = [
             content.object("desc").text("text"), opus.text("title"), opus.object("summary").text("text"),
             major.object("article").text("title"), major.object("none").text("tips"),
         ].filter { !$0.isEmpty }.joined(separator: "\n").decodingHTMLEntities()
         let runs = PostLinks.caption(content, dynamic: dynamic)
-        captionLine = runs.contains { $0.link != nil } ? ArticleLine(runs: runs) : nil
-        var photos = opus.items("pics").map { ($0.text("url"), $0.int("width")) }
-        photos += major.object("draw").items("items").map { ($0.text("src"), $0.int("width")) }
-        photos += (major.object("article")["covers"] as? [String] ?? []).map { ($0, 0) }
-        photos.removeAll { $0.0.isEmpty }
-        pictures = photos.map { https($0.0) }
-        pictureWidths = photos.map { $0.1 }
+        let inline = PostLinks.pictures(content.object("desc").items("rich_text_nodes")
+                                       + opus.object("summary").items("rich_text_nodes"))
+        text = original.isEmpty || !inline.isEmpty ? runs.map(\.value).joined() : original
+        captionLine = runs.contains { $0.link != nil || $0.media != nil } ? ArticleLine(runs: runs) : nil
+        let items = opus.items("pics") + major.object("draw").items("items")
+        var photos = items.compactMap { item -> Comment.Picture? in
+            let raw = item.text("url").isEmpty ? item.text("src") : item.text("url")
+            guard !raw.isEmpty else { return nil }
+            return .init(url: https(raw), width: item.int("width"), height: item.int("height"))
+        }
+        for cover in major.object("article")["covers"] as? [String] ?? [] where !cover.isEmpty {
+            photos.append(.init(url: https(cover)))
+        }
+        for image in inline where !photos.contains(where: { $0.url == image.url }) { photos.append(image) }
+        pictures = photos.map(\.url)
+        dimensions = photos.map(\.dimensions)
         audio = CatalogAudio(dynamic: major.object("music"), owner: owner)
         let exclusive = basic.int("is_only_fans") == 1
         let blocked = major.object("blocked")
@@ -53,11 +97,8 @@ struct Post: Identifiable {
     var revision: SocialDraft?
     var isPrivate: Bool
     var pinned: Bool
-    let mid: Int
-    let name: String
-    let vip: Bool
-    let avatar: String
-    let date: String
+    var mid: Int { segment.author.authorID }
+    var name: String { segment.author.author }
     let segment: PostSegment
     let original: PostSegment?
     var text: String { [segment.text, original?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") }
@@ -77,13 +118,7 @@ struct Post: Identifiable {
     let articleID: Int
     var attachment: SocialPostAttachment? { segment.attachment ?? original?.attachment }
     let originalID: String
-    let originalAuthor: String
-    let badges: MemberBadges
-    let originalBadges: MemberBadges
-    let originalVIP: Bool
-    let originalMID: Int
-    let originalAvatar: String
-    let originalDate: String
+    var originalAuthor: String { original?.author.author ?? "" }
     let voteID: Int
     let voteTitle: String
     let reserve: Object
@@ -100,12 +135,6 @@ struct Post: Identifiable {
         originalID = data.object("orig").text("id_str")
         let modules = data.object("modules")
         let user = modules.object("module_author")
-        mid = user.int("mid")
-        name = user.text("name")
-        vip = isActiveVIP(user)
-        badges = MemberBadges(user)
-        avatar = https(user.text("face"))
-        date = user.text("pub_time")
         let stats = modules.object("module_stat")
         let like = stats.object("like")
         liked = like.int("status") == 1 || like.text("status") == "STATE_LIKE"
@@ -134,13 +163,7 @@ struct Post: Identifiable {
         hasOpus = !major.object("opus").isEmpty
         let source = data.object("orig").object("modules")
         let originalUser = source.object("module_author")
-        originalAuthor = originalUser.text("name")
-        originalVIP = isActiveVIP(originalUser)
-        originalBadges = MemberBadges(originalUser)
-        originalMID = originalUser.int("mid")
-        originalAvatar = https(originalUser.text("face"))
-        originalDate = originalUser.text("pub_time")
-        metadata = SocialPostMetadata(modules: modules, original: source)
+        metadata = SocialPostMetadata(modules: modules, original: source, dynamic: id)
         segment = PostSegment(content, owner: user, dynamic: id, basic: basic)
         original = source.isEmpty ? nil : PostSegment(
             source.object("module_dynamic"), owner: originalUser, dynamic: originalID, basic: data.object("orig").object("basic"))

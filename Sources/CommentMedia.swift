@@ -26,7 +26,7 @@ extension NSMutableAttributedString {
     private let container = NSTextContainer()
     private var tasks = [Task<Void, Never>]()
     private static let action = NSAttributedString.Key("PiliPlus.commentAction")
-    private var actions = [(String, () -> Void)]()
+    private var actions = [(name: String, url: URL?, perform: () -> Void)]()
 
     init(_ pieces: [Comment.Piece], duration: Double, button: NSButton?, library: Library? = nil,
          font: NSFont? = nil, color: NSColor = .labelColor, seek: @escaping (Int) -> Void = { _ in }) {
@@ -36,17 +36,17 @@ extension NSMutableAttributedString {
         storage.addLayoutManager(layout)
         let text = NSMutableAttributedString(string: "")
         var missing = [String: [(NSTextAttachmentCell, CGFloat, String)]]()
-        func appendAction(_ label: String, named name: String, perform: @escaping () -> Void) {
+        func appendAction(_ label: String, named name: String, url: URL? = nil, perform: @escaping () -> Void) {
             text.append(NSAttributedString(string: label, attributes: [
                 Self.action: actions.count, .foregroundColor: NSColor.systemBlue
             ]))
-            actions.append((name, perform))
+            actions.append((name, url, perform))
         }
         for piece in pieces {
             switch piece {
             case .text(let value): text.append(NSAttributedString(string: value, attributes: [.foregroundColor: color]))
             case .link(let link):
-                appendAction(link.label, named: "打开\(link.label)") { [weak library] in
+                appendAction(link.label, named: "打开\(link.label)", url: link.url) { [weak library] in
                     if let library { link.follow(in: library) }
                 }
             case let .timestamp(label, seconds):
@@ -68,8 +68,8 @@ extension NSMutableAttributedString {
         text.addAttribute(.font, value: font ?? NSFont.preferredFont(forTextStyle: .body), range: .init(location: 0, length: text.length))
         storage.setAttributedString(text)
         guard let button else { return }
-        button.setAccessibilityCustomActions(actions.map { name, perform in
-            NSAccessibilityCustomAction(name: name) { perform(); return true }
+        button.setAccessibilityCustomActions(actions.map { action in
+            NSAccessibilityCustomAction(name: action.name) { action.perform(); return true }
         })
         for (url, cells) in missing {
             tasks.append(Task { [weak button] in
@@ -133,15 +133,22 @@ extension NSMutableAttributedString {
         layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: container), at: .zero)
     }
 
-    func action(at point: CGPoint) -> (() -> Void)? {
+    func fittingSize(_ width: CGFloat) -> CGSize {
+        let result = measure(width, limit: 0)
+        return CGSize(width: min(width, ceil(layout.usedRect(for: container).width)), height: result.height)
+    }
+
+    func link(at point: CGPoint) -> URL? { actionIndex(at: point).flatMap { actions[$0].url } }
+    func action(at point: CGPoint) -> (() -> Void)? { actionIndex(at: point).map { actions[$0].perform } }
+
+    private func actionIndex(at point: CGPoint) -> Int? {
         guard !actions.isEmpty else { return nil }
         let index = layout.glyphIndex(for: point, in: container)
         guard NSLocationInRange(index, layout.glyphRange(for: container)),
               !NSLocationInRange(index, layout.truncatedGlyphRange(inLineFragmentForGlyphAt: index)),
               layout.boundingRect(forGlyphRange: .init(location: index, length: 1), in: container).contains(point)
         else { return nil }
-        guard let key = storage.attribute(Self.action, at: layout.characterIndexForGlyph(at: index),
-                                          effectiveRange: nil) as? Int else { return nil }
-        return actions[key].1
+        return storage.attribute(Self.action, at: layout.characterIndexForGlyph(at: index),
+                                 effectiveRange: nil) as? Int
     }
 }

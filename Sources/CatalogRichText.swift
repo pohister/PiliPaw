@@ -35,8 +35,22 @@ struct ArticleRun: Equatable {
         }
         return CatalogProduct.url(source)
     }
+    static func emoji(_ node: Object) -> Self {
+        let emoji = node.object("emoji")
+        let name = [node.text("orig_text"), node.text("text"), emoji.text("text")].first { !$0.isEmpty }
+        var run = Self(value: name?.decodingHTMLEntities() ?? "[表情]")
+        if let emote = InlineEmote(emoji), BiliService.catalogImageURL(emote.url) != nil {
+            run.media = .emoji(emote.url)
+            run.scale = emote.large ? 2 : 1
+        }
+        return run
+    }
     static func node(_ node: Object) -> Self? {
         let rich = node.object("rich")
+        if rich.text("type") == "RICH_TEXT_NODE_TYPE_EMOJI" { return emoji(rich) }
+        if rich.text("type") == "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" {
+            return Self(value: rich.text("text").isEmpty ? "查看图片" : rich.text("text"))
+        }
         let word = node.object("word")
         let formula = node.object("formula").text("latex_content")
         guard
@@ -62,13 +76,6 @@ struct ArticleRun: Equatable {
         if color.hasPrefix("#"), color.count == 7 { run.tint = UInt32(color.dropFirst(), radix: 16) }
         run.link = url(rich.text("jump_url"))
         if !formula.isEmpty { run.media = .formula(formula) }
-        if rich.text("type") == "RICH_TEXT_NODE_TYPE_EMOJI" {
-            let emoji = rich.object("emoji")
-            if let url = BiliService.catalogImageURL(emoji.text("url")) {
-                run.media = .emoji(url.absoluteString)
-                run.scale = Double(max(1, min(3, emoji.int("size"))))
-            }
-        }
         if rich.text("type") == "RICH_TEXT_NODE_TYPE_VOTE", rich.int("rid") > 0 {
             run.link = URL(string: "piliplus-vote://show/" + rich.text("rid"))
         }
@@ -179,8 +186,11 @@ extension CatalogArticle {
     mutating func richParagraphs(_ rows: [Object], level: Int = 0, quote: Bool = false, prefix: String = "") {
         guard level <= 12 else { return }
         for (index, row) in rows.enumerated() {
+            var inline = [Comment.Picture]()
             for field in ["text", "heading"] {
-                let runs = row.object(field).items("nodes").flatMap { node -> [ArticleRun] in
+                let nodes = row.object(field).items("nodes")
+                if !dynamic.isEmpty { inline += PostLinks.pictures(nodes.map { $0.object("rich") }) }
+                let runs = nodes.flatMap { node -> [ArticleRun] in
                     guard let run = ArticleRun.node(node) else { return [] }
                     if dynamic.isEmpty { return [run] }
                     return PostLinks.runs(run, rich: node.object("rich"), dynamic: dynamic)
@@ -194,10 +204,12 @@ extension CatalogArticle {
                         ).part)
                 }
             }
-            let images = row.object("pic").items("pics").compactMap { pic -> String? in
-                guard let url = BiliService.catalogImageURL(pic.text("url"))?.absoluteString else { return nil }
-                let w = pic.int("width")
-                let h = pic.int("height")
+            var pictures = row.object("pic").items("pics").compactMap(Comment.Picture.init(inline:))
+            for image in inline where !pictures.contains(where: { $0.url == image.url }) { pictures.append(image) }
+            let images = pictures.map { pic -> String in
+                let url = pic.url
+                let w = pic.width
+                let h = pic.height
                 if w > 0 { pictureWidths[url] = w }
                 if w > 0, h > 0 {
                     let ratio = Double(w) / Double(h)

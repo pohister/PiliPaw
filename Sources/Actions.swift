@@ -331,9 +331,10 @@ extension BiliService {
             coins: data.int("coin"), watchLater: (data["watch_later"] as? NSNumber)?.boolValue ?? (data["toview"] as? NSNumber)?.boolValue)
     }
 
-    func weeklyIssues() async throws -> [Folder] {
-        try await request("/x/web-interface/popular/series/list").object("data").items("list").map {
-            Folder(id: $0.int("number"), title: "第\($0.text("number"))期 · \($0.text("subject"))")
+    func weeklyIssues() async throws -> [WeeklyIssue] {
+        try await request("/x/web-interface/popular/series/list").object("data").items("list").compactMap {
+            guard $0.int("number") > 0 else { return nil }
+            return WeeklyIssue(id: $0.int("number"), name: $0.text("name"), subject: $0.text("subject").decodingHTMLEntities())
         }
     }
 

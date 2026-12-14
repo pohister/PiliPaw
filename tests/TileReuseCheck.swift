@@ -1,11 +1,8 @@
-// Compile only with Sources/TimelineAlbum.swift. Deliberately delay the old album’s image requests.
+// Compile with Sources/TimelineAlbum.swift and Sources/AnimatedImage.swift.
+// Deliberately delay the old album's image requests.
 import SwiftUI
 
-struct ImageAsset {
-    enum Use { case album }
-    let poster: CGImage
-    let isLong = false
-}
+struct ClientError: Error { init(_ message: String) {} }
 
 @MainActor final class ImageStore {
     static let shared = ImageStore()
@@ -19,10 +16,10 @@ struct ImageAsset {
         return ctx.makeImage()!
     }
     func cachedAsset(_ key: String, width: Int, use: ImageAsset.Use) -> ImageAsset? {
-        key.hasPrefix("fresh") ? ImageAsset(poster: fresh) : nil
+        key.hasPrefix("fresh") ? ImageAsset(fresh) : nil
     }
     func loadAsset(_ key: String, width: Int, use: ImageAsset.Use) async throws -> ImageAsset {
-        ImageAsset(poster: await withCheckedContinuation { oldLoads.append($0) })
+        ImageAsset(await withCheckedContinuation { oldLoads.append($0) })
     }
 }
 extension Color { static let bili = Color.pink }

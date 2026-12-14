@@ -274,7 +274,7 @@ struct CatalogView: View {
         if kind == .articles, initial.hasPrefix("opus") {
             ArticleView(library: library, aid: 0, opusID: String(initial.dropFirst(4)))
         } else if kind == .index {
-            PGCIndexView(library: library)
+            PGCIndexView(library: library, kind: Int(initial) ?? 1)
         } else {
             VStack {
                 HStack {

@@ -237,7 +237,7 @@ struct Sidebar: View {
                         Label("榜单精选", systemImage: "chart.bar").help("排行榜、每周必看、入站必刷")
                     }
                     DisclosureGroup {
-                        rows([.series, .cartoon, .film, .documentary, .tv, .variety])
+                        rows(SeasonCategory.all.map(\.section))
                     } label: {
                         Label("影视分区", systemImage: "film.stack").help("影视分区")
                     }

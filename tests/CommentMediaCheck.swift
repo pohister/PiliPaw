@@ -27,7 +27,7 @@ private final class CommentFixture: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    static func picture(_ type: UTType, _ width: Int, _ height: Int, animate: Bool = false) throws -> Data {
+    static func picture(_ type: UTType, _ width: Int, _ height: Int, animate: Bool = false, ring: Bool = false) throws -> Data {
         let bytes = NSMutableData()
         let count = animate ? 2 : 1
         let writer = CGImageDestinationCreateWithData(bytes, type.identifier as CFString, count, nil)!
@@ -62,6 +62,12 @@ private final class CommentFixture: URLProtocol {
             let size = min(w, h) * 0.35
             c.fillEllipse(in: CGRect(x: w * (index == 0 ? 0.30 : 0.70) - size / 2, y: h * 0.78 - size / 2,
                                      width: size, height: size))
+            if ring {
+                c.clear(CGRect(x: 0, y: 0, width: w, height: h))
+                c.setStrokeColor(colors[1])
+                c.setLineWidth(5)
+                c.strokeEllipse(in: CGRect(x: 14, y: 14, width: w - 28, height: h - 28))
+            }
             let delay = gif ? kCGImagePropertyGIFDelayTime : kCGImagePropertyAPNGDelayTime
             CGImageDestinationAddImage(writer, c.makeImage()!, animate ? [key: [delay: 0.15]] as CFDictionary : nil)
         }
@@ -71,6 +77,193 @@ private final class CommentFixture: URLProtocol {
 }
 
 extension PanelCheck {
+    static func dynamicMedia() async throws {
+        let root = "https://i0.hdslb.com/bfs/emote/"
+        ImageStore.fixture = CommentFixture.self
+        CommentFixture.files = [
+            "pulse.gif": try CommentFixture.picture(.gif, 96, 96, animate: true),
+            "face.png@96w_85q.webp": try CommentFixture.picture(.png, 96, 96),
+            "frame.png@96w_85q.webp": try CommentFixture.picture(.png, 96, 96, ring:true),
+            "card.png@480w_85q.webp": try CommentFixture.picture(.png, 100, 72),
+            "sun.png": try CommentFixture.picture(.png, 64, 64)
+        ]
+        let emoji: Object = ["type":"RICH_TEXT_NODE_TYPE_EMOJI", "orig_text":"[跳跃]",
+                             "emoji":["url":root + "sun.png", "gif_url":root + "pulse.gif", "size":2]]
+        let small: Object = ["type":"RICH_TEXT_NODE_TYPE_EMOJI", "emoji":["text":"[晴]", "icon_url":root + "sun.png", "size":1]]
+        let nodes: [Object] = [["type":"RICH_TEXT_NODE_TYPE_TEXT", "text":"一起出发 "], small, emoji,
+            ["type":"RICH_TEXT_NODE_TYPE_AT", "text":"@小林", "rid":"71"],
+            ["type":"RICH_TEXT_NODE_TYPE_TOPIC", "text":"#旅行#", "rid":"23"],
+            ["type":"RICH_TEXT_NODE_TYPE_TEXT", "text":" 傍晚见 ☀️"]]
+        let text = "一起出发 [晴][跳跃]@小林#旅行# 傍晚见 ☀️"
+        let desc: Object = ["text":text, "rich_text_nodes":nodes]
+        let user: Object = ["type":"RICH_TEXT_NODE_TYPE_AT", "text":"夏日：", "rid":"11"]
+        let feature: Object = ["type":1, "desc":["text":"夏日：" + text, "rich_text_nodes":[user] + nodes]]
+        let source: Object = ["id_str":"111", "modules":[
+            "module_author":["mid":78, "name":"青山", "pub_time":"刚刚", "face":root+"face.png",
+                             "level":6, "official_verify":["type":0], "pendant":["image":root+"frame.png"],
+                             "decorate":["card_url":root+"card.png", "fan":["num_str":"0123", "color":"#248aaf"]]],
+            "module_dynamic":["desc":desc], "module_interaction":["items":[feature]]]]
+        let comment = Comment.parse(["content":["message":text, "emote":[
+            "[晴]":["url":root + "sun.png"], "[跳跃]":["gif_url":root + "pulse.gif", "meta":["size":2]]],
+            "members":[["mid":71,"uname":"小林"]], "topics":["旅行":23]]])
+        let post = Post(source)!
+        let author = post.segment.author
+        try check(author.byline.pendant == root+"frame.png" && author.byline.card == root+"card.png"
+                  && author.byline.number == "0123" && author.badges.level?.value == 6 && author.badges.avatar == .personal,
+                  "动态头像挂件、装扮或认证丢失")
+        let repost = Post(["id_str":"112", "modules":["module_dynamic":["major":["opus":["summary":desc]]]],
+                           "orig":source])!
+        let content: Object = ["text":["nodes":nodes.map { ["rich":$0] }]]
+        let article = try CatalogArticle(["dyn_id_str":"111","opus":["content":["paragraphs":[content]]]])
+        guard let line = post.segment.captionLine, case .styled(let detail)? = article.body.first,
+              let interaction = post.metadata.interactions.first else { throw ClientError("表情富文本丢失") }
+        try check(line == detail && line == repost.original?.captionLine && line == repost.segment.captionLine
+                  && interaction.captionLine == line && interaction.author == "夏日" && post.text == text,
+                  "摘要、转发、图文与精华回复渲染信息不一致")
+        let pure = PostSegment(["desc":["rich_text_nodes":[small, emoji]]], owner:[:], dynamic:"113", basic:[:])
+        try check(pure.captionLine?.hasEmoji == true && pure.text == "[晴][跳跃]" && pure.preparedCaption == nil,
+                  "无链接或无正文时表情未保留")
+        try check(line.inlinePieces.filter { $0 != .text("\u{2002}") } == comment.pieces,
+                  "动态与评论的表情、提及和话题不一致 \(line.inlinePieces) \(comment.pieces)")
+        let plain = PostLinks.plain(.init(value: "av170001?p=3&t=29，m.bilibili.com/video/BV17x411w7KC。"))
+        try check(plain.compactMap(\.link).count == 2 && plain.first?.link?.query == "p=3&t=29",
+                  "动态纯文本丢失视频入口或分 P")
+        let sparse = PostLinks.summary(["text":"清早[晴]走吧", "rich_text_nodes":[small]], dynamic:"111")
+        try check(sparse.map(\.value).joined() == "清早[晴]走吧" && sparse[1].media == .emoji(root+"sun.png"),
+                  "只有表情节点时丢失了前后正文")
+        let photo: Object = ["src":root+"beach.gif", "width":640, "height":320]
+        let inline: Object = ["type":"RICH_TEXT_NODE_TYPE_VIEW_PICTURE", "text":"查看图片", "pics":[photo]]
+        let caption: Object = ["text":"海边查看图片", "rich_text_nodes":[
+            ["type":"RICH_TEXT_NODE_TYPE_TEXT", "text":"海边"], inline]]
+        let album = PostSegment(["desc":caption, "major":["draw":["items":[photo]]]], owner:[:], dynamic:"114", basic:[:])
+        let note = PostInteraction(["desc":caption])
+        let paragraph: Object = ["text":["nodes":[["rich":inline]]]]
+        let images = try CatalogArticle(["dyn_id_str":"114","opus":["content":["paragraphs":[paragraph]]]])
+        guard case .image(let address)? = images.body.first else { throw ClientError("图文内嵌图片未显示") }
+        try check(album.text == "海边" && album.pictures == [address] && note?.text == "海边"
+                  && note?.pictures.first?.url == address && images.pictureWidths[address] == 640,
+                  "相册、内嵌图片或精华回复的图片丢失或重复")
+        let link = PostLinks.summary(["rich_text_nodes":[["type":"RICH_TEXT_NODE_TYPE_VIEW_PICTURE","rid":"119"]]],
+                                     dynamic:"114").first
+        try check(link?.link?.absoluteString == "piliplus-photos://show/119" && link?.value == "查看图片",
+                  "缺少图片列表时无法打开图片")
+        CommentFixture.files["pic"] = try JSONSerialization.data(withJSONObject:["code":0,"data":[photo]])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CommentFixture.self]
+        let api = BiliService(session:URLSession(configuration:config))
+        let fetched = try await api.postPhotos(119)
+        try check(fetched == note?.pictures, "查看图片的列表与内嵌图片不一致")
+        print("PASS inline and on-demand photo nodes, deduplicated thumbnails and featured reply")
+        print("PASS inline emoji, sizes, mentions, topic and video references in dynamic, interaction, Opus, repost and reply")
+
+        let library = Library()
+        let view = NSHostingView(rootView: VStack(alignment:.leading, spacing:14) {
+            TimelineCard(library:library, post:post, busy:false, interactions:true, repost:{}, openTopic:{_ in})
+            Text("转发正文").font(.headline)
+            PostLineView(library:library, line:line, openTopic:nil, detail:"112")
+            Text("图文详情").font(.headline)
+            PostLineView(library:library, line:detail, openTopic:nil)
+            Text("评论").font(.headline)
+            CommentText(library:library, entry:comment)
+        }.padding(20).frame(width:500).background(.background).environment(\.colorScheme, .light))
+        let window = NSWindow(contentRect: view.frame, styleMask:[.titled,.closable], backing:.buffered, defer:false)
+        window.contentView = view
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil); library.presentation.closeAll() }
+        try await wait("动态图未按表情模式载入") {
+            ImageStore.shared.cachedAsset(root + "pulse.gif", width:96, use:.sticker)?.animation != nil
+                && ImageStore.shared.cachedBitmap(root + "card.png@480") != nil
+                && ImageStore.shared.cachedBitmap(root + "frame.png@96") != nil
+        }
+        try await wait("测试应用需以前台窗口运行才能点击 SwiftUI 文本链接") { NSApp.isActive && window.isKeyWindow }
+        let initial = view.fittingSize
+        window.setContentSize(initial)
+        try await Task.sleep(for:.milliseconds(110))
+        // Each row contains a large animated sticker immediately before @小林.
+        let targets: [(String, CGFloat, CGFloat)] = [
+            ("动态", 111, 79), ("精华", 149, 125), ("转发", 111, 269), ("图文", 120, 362), ("评论", 111, 455)]
+        var frames = Array(repeating: Set<Bool>(), count: targets.count)
+        for index in 0..<7 {
+            try await Task.sleep(for:.milliseconds(75))
+            let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
+            view.cacheDisplay(in:view.bounds, to:bitmap)
+            if index == 0, let folder = ProcessInfo.processInfo.environment["PILI_COMMENT_SNAPSHOTS"] {
+                let file = URL(fileURLWithPath:folder).appendingPathComponent("post-media.png")
+                try bitmap.representation(using:.png, properties:[:])!.write(to:file)
+            }
+            let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+            for (i, target) in targets.enumerated() {
+                let ink = bitmap.colorAt(x:Int(target.1 * scale), y:Int(target.2 * scale))!.usingColorSpace(.sRGB)!
+                if abs(ink.redComponent - ink.blueComponent) > 0.3 {
+                    frames[i].insert(ink.redComponent > ink.blueComponent)
+                }
+            }
+            try check(initial == view.fittingSize, "表情换帧改变正文布局")
+        }
+        try check(frames.allSatisfy { $0.count == 2 }, "表情未切换帧 \(frames)")
+        print("PASS each of five rows animated, stable size", initial)
+        for (name, x, y) in targets {
+            let point = NSPoint(x:x + 40, y:view.bounds.height - y)
+            let count = library.presentation.spaces.count
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with:type, location:point, modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime, windowNumber:window.windowNumber,
+                    context:nil, eventNumber:1, clickCount:1, pressure:1)!, atStart:false)
+            }
+            try await wait(name + "表情后提及未响应") { library.presentation.spaces.count > count }
+            guard case .author(71)? = library.presentation.spaces.last?.route,
+                  library.presentation.spaces.count == count + 1 else { throw ClientError(name + "表情后跳转错误") }
+            try await Task.sleep(for:.milliseconds(70))
+        }
+        print("PASS decoration and @ profile hit after animated sticker in all five rows")
+        CommentFixture.files["beach.gif"] = try CommentFixture.picture(.gif, 640, 320, animate:true)
+        try await timelinePhotos(album)
+        print("PASS dynamic media")
+    }
+
+    private static func timelinePhotos(_ segment: PostSegment) async throws {
+        let container = TimelineAlbum.Album(frame:NSRect(x:0,y:0,width:460,height:230))
+        let album = TimelineAlbum(sources:segment.pictures, dimensions:segment.dimensions) { _ in }
+        album.bind(container)
+        let window = NSWindow(contentRect:container.frame, styleMask:[.titled], backing:.buffered, defer:false)
+        window.contentView = container
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        defer { container.reset(); window.orderOut(nil) }
+        let tile = container.subviews.first as! NSButton
+        try await wait("动态单图未按宽高比显示") {
+            tile.frame.size == CGSize(width:460,height:230) && container.height(460) == 230
+        }
+        guard let layer = tile.layer?.sublayers?.first else { throw ClientError("缺少动态图片层") }
+        try await wait("动态相册首帧丢失") { layer.contents != nil }
+        let first = layer.contents as AnyObject?
+        try await wait("动态相册只显示了首帧") { layer.contents as AnyObject? !== first }
+        window.orderOut(nil)
+        try await Task.sleep(for:.milliseconds(100))
+        let paused = layer.contents as AnyObject?
+        try await Task.sleep(for:.milliseconds(390))
+        try check(!tile.canAnimateImage && layer.contents as AnyObject? === paused, "隐藏后的动态图片仍在播放")
+        window.makeKeyAndOrderFront(nil)
+        try await wait("相册恢复后未继续播放") { layer.contents as AnyObject? !== paused }
+        print("PASS timeline 2:1 aspect, visible animation, pause and resume")
+        let view = NSHostingView(rootView: CatalogPicture(url:segment.pictures[0], width:640, aspect:2, use:.picture)
+            .frame(width:460,height:230))
+        window.contentView = view
+        container.reset()
+        func descendants(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(descendants) }
+        func frameLayer() -> CALayer? {
+            descendants(view).compactMap(\.layer).first { $0.contents != nil && $0.contentsGravity == .resizeAspect }
+        }
+        try await wait("图文详情动图加载失败") { frameLayer() != nil }
+        let surface = frameLayer()!
+        let frame = surface.contents as AnyObject?
+        try await wait("图文详情动图未切换") { surface.contents as AnyObject? !== frame }
+        try check(surface.bounds.size == CGSize(width:460,height:230), "图文动图比例错误")
+        print("PASS full article animation and aspect")
+    }
+
     static func commentMedia() async throws {
         // A 16 x 8 lossless WebP, two solid frames of 130 ms and 210 ms.
         let webp = Data(base64Encoded: "UklGRogAAABXRUJQVlA4WAoAAAACAAAADwAABwAAQU5JTQYAAAD/////AABBTk1GKgAAAAAAAAAAAA8AAAcAAIIAAAJWUDhMEQAAAC8PwAEAB9DIbpS3/4GI6H8AAEFOTUYqAAAAAAAAAAAADwAABwAA0gAAAFZQOEwRAAAALw/AAQAHUMnet6j/gYjofwAA")!

@@ -23,7 +23,7 @@ struct IndexFilters {
     }
 }
 @MainActor final class IndexModel: ObservableObject {
-    @Published var kind = 1
+    @Published var kind: Int
     @Published var schedule = false
     @Published var fields: IndexFilters?
     @Published var selection = [String: String]()
@@ -34,7 +34,11 @@ struct IndexFilters {
     @Published var expanded = true
     var page = 0
     private(set) var queryID = UUID()
-    private let api = BiliService.shared
+    private let api: BiliService
+    init(kind: Int, api: BiliService) {
+        self.kind = kind
+        self.api = api
+    }
     func load(refresh: Bool) async {
         guard !busy else { return }
         busy = true
@@ -80,7 +84,11 @@ struct IndexFilters {
 }
 struct PGCIndexView: View {
     @ObservedObject var library: Library
-    @StateObject private var model = IndexModel()
+    @StateObject private var model: IndexModel
+    init(library: Library, kind: Int) {
+        self.library = library
+        _model = StateObject(wrappedValue: IndexModel(kind: kind, api: library.api))
+    }
     private func reloadResults() {
         model.page = 0
         Task { await model.load(refresh: false) }
@@ -94,62 +102,74 @@ struct PGCIndexView: View {
                 reloadResults()
             })
     }
+    private static let tabs = [FeedTab(id: "102", title: "影视综合")]
+        + SeasonCategory.all.map { FeedTab(id: String($0.id), title: $0.section.rawValue) }
+        + [FeedTab(id: "calendar", title: "更新表", symbol: "calendar")]
+
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Picker("影视", selection: $model.schedule) {
-                    Text("索引").tag(false)
-                    Text("更新表").tag(true)
-                }.pointerHighlight().labelsHidden().pickerStyle(.segmented).frame(width: 175)
-                Spacer()
-                Button("我的追番") {
-                    library.select(.followingAnime)
-                }
-                Button("我的追剧") {
-                    library.select(.followingFilms)
-                }
-            }.padding(.horizontal)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                FeedTabStrip(tabs: Self.tabs, selected: model.schedule ? "calendar" : String(model.kind)) { id in
+                    model.schedule = id == "calendar"
+                    if let kind = Int(id), kind != model.kind { model.kind = kind }
+                }.disabled(model.busy)
+                Divider().frame(height: 18)
+                Button("我的追番") { library.select(.followingAnime) }
+                Button("我的追剧") { library.select(.followingFilms) }
+            }
+            .buttonStyle(.borderless).padding(.horizontal, 14).padding(.vertical, 9)
+            Divider()
             if model.schedule { ScheduleView(library: library) } else { index }
-        }.padding(.top, 12)
+        }
     }
-    private var index: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Picker("分区", selection: $model.kind) {
-                    Text("番剧").tag(1)
-                    Text("影视综合").tag(102)
-                    Text("电影").tag(2)
-                    Text("纪录片").tag(3)
-                    Text("国创").tag(4)
-                    Text("电视剧").tag(5)
-                    Text("综艺").tag(7)
-                }.pointerHighlight().frame(width: 144)
-                if let schema = model.fields {
-                    Picker("排序", selection: choice("order")) {
-                        ForEach(schema.orders) { option in Text(option.label).tag(option.id) }
-                    }.pointerHighlight().frame(width: 167)
-                    if schema.ascending.contains(model.selection["order"] ?? "") {
-                        Picker("顺序", selection: choice("sort")) {
-                            Text("降序").tag("0")
-                            Text("升序").tag("1")
-                        }.pointerHighlight().labelsHidden().frame(width: 85)
-                    }
-                }
+
+    private func filters(_ schema: IndexFilters) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button { model.expanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                        Text("筛选条件")
+                        Image(systemName: model.expanded ? "chevron.up" : "chevron.down").font(.caption2.bold())
+                    }.padding(.horizontal, 11).frame(height: 30)
+                        .background(Color.bili.opacity(model.expanded ? 0.14 : 0), in: Capsule())
+                        .foregroundStyle(model.expanded ? Color.bili : Color.primary).contentShape(Capsule())
+                }.buttonStyle(.plain).pointerHighlight(in: Capsule())
+                    .accessibilityValue(model.expanded ? "展开" : "收起")
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
-                Button("重置") { Task { await model.load(refresh: true) } }
-            }.disabled(model.busy)
+                Picker("排序", selection: choice("order")) {
+                    ForEach(schema.orders) { option in Text(option.label).tag(option.id) }
+                }.pointerHighlight().fixedSize()
+                if schema.ascending.contains(model.selection["order"] ?? "") {
+                    Picker("顺序", selection: choice("sort")) {
+                        Text("降序").tag("0")
+                        Text("升序").tag("1")
+                    }.pointerHighlight().labelsHidden().fixedSize()
+                }
+                Button("重置") {
+                    model.selection = schema.defaults()
+                    reloadResults()
+                }
+            }
+            if model.expanded {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 10) {
+                    ForEach(schema.fields) { field in
+                        Picker(field.label, selection: choice(field.id)) {
+                            ForEach(field.options) { option in Text(option.label).tag(option.id) }
+                        }.pointerHighlight()
+                    }
+                }
+            }
+        }.disabled(model.busy)
+    }
+
+    private var index: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if let schema = model.fields {
-                DisclosureGroup(isExpanded: $model.expanded) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 10)], spacing: 9) {
-                        ForEach(schema.fields) { field in
-                            Picker(field.label, selection: choice(field.id)) {
-                                ForEach(field.options) { option in Text(option.label).tag(option.id) }
-                            }.pointerHighlight()
-                        }
-                    }.padding(.vertical, 6)
-                } label: { Text("筛选条件").pointerHighlight() }
-                .disabled(model.busy)
+                filters(schema)
+            } else if model.busy {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
             if let error = model.error {
                 HStack {

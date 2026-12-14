@@ -101,17 +101,42 @@ private extension Text {
     }
 }
 
+// Preserve prepared text (including links and article styles) between frames.
+// Only the image symbols change when an animated sticker advances.
+enum InlineElement {
+    case text(Text)
+    case sticker(String, String, Bool)
+
+    init(_ piece: Comment.Piece, duration: Double) {
+        switch piece {
+        case .text(let value): self = .text(Text(verbatim: value))
+        case .link(let link):
+            var value = AttributedString(link.label)
+            value.link = link.url
+            value.foregroundColor = .blue
+            self = .text(Text(value))
+        case let .timestamp(label, seconds):
+            var value = AttributedString(label)
+            if duration > 0, Double(seconds) <= duration {
+                value.link = URL(string: "piliplus-time://seek/\(seconds)")
+            }
+            self = .text(Text(value))
+        case let .sticker(name, url, large): self = .sticker(name, url, large)
+        }
+    }
+}
+
 @MainActor private final class StickerLine: ObservableObject {
     @Published private(set) var line = Text("")
     private let pending: Set<String>
     @Published private(set) var animated = false
     weak var host: NSView?
-    private let duration: Double
+    private let pieces: [InlineElement]
     private var images = [String: CGImage]()
     private var failed = Set<String>()
 
-    init(_ pieces: [Comment.Piece], duration: Double) {
-        self.duration = duration
+    init(_ pieces: [InlineElement]) {
+        self.pieces = pieces
         var pending = Set<String>()
         for case let .sticker(_, url, _) in pieces {
             if let asset = ImageStore.shared.cachedAsset(url, width: 96, use: .sticker) {
@@ -120,24 +145,13 @@ private extension Text {
             } else { pending.insert(url) }
         }
         self.pending = pending
-        line = Self.compose(pieces, images, failed, duration)
+        line = Self.compose(pieces, images, failed)
     }
 
-    private static func compose(_ pieces: [Comment.Piece], _ images: [String: CGImage], _ failed: Set<String>,
-                                _ duration: Double) -> Text {
+    private static func compose(_ pieces: [InlineElement], _ images: [String: CGImage], _ failed: Set<String>) -> Text {
         pieces.reduce(Text("")) { result, piece in
             switch piece {
-            case .text(let value): return Text("\(result)\(Text(verbatim: value))")
-            case .link(let link):
-                var value = AttributedString(link.label)
-                value.link = link.url
-                value.foregroundColor = .blue
-                return Text("\(result)\(Text(value))")
-            case let .timestamp(label, seconds):
-                guard duration > 0, Double(seconds) <= duration else { return Text("\(result)\(Text(verbatim: label))") }
-                var link = AttributedString(label)
-                link.link = URL(string: "piliplus-time://seek/\(seconds)")
-                return Text("\(result)\(Text(link))")
+            case .text(let value): return Text("\(result)\(value)")
             case let .sticker(name, url, large):
                 if failed.contains(url) { return Text("\(result)\(Text(verbatim: name))") }
                 // Reserve identical baseline and dimensions while the image is
@@ -160,7 +174,7 @@ private extension Text {
         }
     }
 
-    func load(_ pieces: [Comment.Piece]) async {
+    func load() async {
         guard !pending.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
             for url in pending where !failed.contains(url) {
@@ -170,18 +184,18 @@ private extension Text {
                         guard !Task.isCancelled else { return }
                         if images[url] !== asset.poster {
                             images[url] = asset.poster
-                            line = Self.compose(pieces, images, failed, duration)
+                            line = Self.compose(pieces, images, failed)
                         }
                         guard let file = asset.animation else { return }
                         if !animated { animated = true }
                         await file.play(visible: { host?.canAnimateImage == true }) { frame in
                             images[url] = frame
-                            line = Self.compose(pieces, images, failed, duration)
+                            line = Self.compose(pieces, images, failed)
                         }
                     } catch {
                         guard !Task.isCancelled else { return }
                         failed.insert(url)
-                        line = Self.compose(pieces, images, failed, duration)
+                        line = Self.compose(pieces, images, failed)
                     }
                 }
             }
@@ -200,20 +214,28 @@ private struct StickerVisibility: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) { model.host = view }
 }
 
+struct InlineStickerText: View {
+    private let probeLimit: Int?
+    @StateObject private var model: StickerLine
+    init(_ elements: @autoclosure @escaping () -> [InlineElement], probeLimit: Int? = nil) {
+        self.probeLimit = probeLimit
+        _model = StateObject(wrappedValue: StickerLine(elements()))
+    }
+    var body: some View {
+        model.line.probeParagraphBreak(probeLimit)
+            .background { if model.animated { StickerVisibility(model: model).allowsHitTesting(false) } }
+            .task { await model.load() }
+    }
+}
+
 private struct StickerText: View {
     let library: Library
     @Environment(\.openURL) private var open
     let pieces: [Comment.Piece]
     let probeLimit: Int?
-    @StateObject private var model: StickerLine
-    init(library: Library, pieces: [Comment.Piece], probeLimit: Int?, duration: Double = 0) {
-        self.library = library
-        self.pieces = pieces
-        self.probeLimit = probeLimit
-        _model = StateObject(wrappedValue: StickerLine(pieces, duration: duration))
-    }
+    var duration: Double = 0
     var body: some View {
-        model.line.probeParagraphBreak(probeLimit)
+        InlineStickerText(pieces.map { InlineElement($0, duration: duration) }, probeLimit: probeLimit)
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == "piliplus-time" { open(url); return .handled }
                 for case .link(let link) in pieces where link.url == url {
@@ -222,7 +244,5 @@ private struct StickerText: View {
                 }
                 return .discarded
             })
-            .background { if model.animated { StickerVisibility(model: model).allowsHitTesting(false) } }
-            .task { await model.load(pieces) }
     }
 }

@@ -33,61 +33,41 @@ struct PostInteraction {
     let mid: Int
     let vip: Bool
     let text: String
-    let mentionLine: ArticleLine?
+    let captionLine: ArticleLine?
+    let pictures: [Comment.Picture]
 
-    init?(_ item: Object) {
+    init?(_ item: Object, dynamic: String = "") {
         let desc = item.object("desc")
-        var body = desc.text("text")
-        let nodes = desc.items("rich_text_nodes")
-        // A featured comment's leading AT is its author. Mentions later
-        // in the sentence and like notifications are not authors.
+        var body = desc.text("text").decodingHTMLEntities()
+        var nodes = desc.items("rich_text_nodes")[...]
+        // The leading AT of a featured reply is its byline. Subsequent ATs
+        // are part of the body, even when two users share a display name.
         if item.int("type") == 1, let first = nodes.first, first.text("type") == "RICH_TEXT_NODE_TYPE_AT" {
             let raw = first.text("orig_text").isEmpty ? first.text("text") : first.text("orig_text")
-            author = raw.trimmingCharacters(in: CharacterSet(charactersIn: "：: ").union(.whitespacesAndNewlines))
+            author = raw.decodingHTMLEntities().trimmingCharacters(in: CharacterSet(charactersIn: "：: ").union(.whitespacesAndNewlines))
             mid = SocialMention.id(first)
             vip = isActiveVIP(first)
-            if body.isEmpty {
-                body = nodes.dropFirst().map { $0.text("orig_text").isEmpty ? $0.text("text") : $0.text("orig_text") }.joined()
-            } else if body.hasPrefix(author + "：") || body.hasPrefix(author + ":") {
+            nodes = nodes.dropFirst()
+            if body.hasPrefix(author + "：") || body.hasPrefix(author + ":") {
                 body = String(body.dropFirst(author.count + 1))
             }
         } else {
             author = ""
             mid = 0
             vip = false
-            if body.isEmpty {
-                body = nodes.map { $0.text("orig_text").isEmpty ? $0.text("text") : $0.text("orig_text") }.joined()
-            }
         }
-        text = body.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        mentionLine = Self.mentions(in: text, nodes: nodes.dropFirst(author.isEmpty ? 0 : 1))
-    }
-
-    // Preserve the order of the actual AT nodes. Two identical display
-    // names in one interaction can point at different accounts.
-    private static func mentions(in text: String, nodes: ArraySlice<Object>) -> ArticleLine? {
-        var rest = text[...]
-        var runs = [ArticleRun]()
-        func append(_ part: Substring) {
-            guard !part.isEmpty else { return }
-            let run = ArticleRun(value: String(part))
-            if part.contains("@") || part.contains("＠") { runs += PostLinks.plain(run) }
-            else { runs.append(run) }
+        if body.isEmpty {
+            body = nodes.map { node in
+                if node.text("type") == "RICH_TEXT_NODE_TYPE_EMOJI" { return ArticleRun.emoji(node).value }
+                return (node.text("orig_text").isEmpty ? node.text("text") : node.text("orig_text")).decodingHTMLEntities()
+            }.joined()
         }
-        for node in nodes where node.text("type") == "RICH_TEXT_NODE_TYPE_AT" {
-            let raw = node.text("orig_text").isEmpty ? node.text("text") : node.text("orig_text")
-            let name = raw.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = SocialMention.label(name)
-            guard !name.isEmpty, let range = rest.range(of: label) ?? rest.range(of: name),
-                  let url = SocialMention.url(label, mid: SocialMention.id(node)) else { continue }
-            append(rest[..<range.lowerBound])
-            runs.append(ArticleRun(value: String(rest[range]), link: url))
-            rest = rest[range.upperBound...]
-        }
-        guard !runs.isEmpty || rest.contains("@") || rest.contains("＠") else { return nil }
-        append(rest)
-        return runs.contains(where: { $0.link != nil }) ? ArticleLine(runs: runs) : nil
+        pictures = PostLinks.pictures(Array(nodes))
+        let source = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty || !pictures.isEmpty else { return nil }
+        let runs = PostLinks.tokens(nodes, in: source, body: desc, dynamic: dynamic).runs
+        text = pictures.isEmpty ? source : runs.map(\.value).joined()
+        captionLine = runs.contains { $0.link != nil || $0.media != nil } ? ArticleLine(runs: runs) : nil
     }
 }
 
@@ -96,7 +76,7 @@ struct SocialPostMetadata {
     let matchText: String
     let dispute: String
     let interactions: [PostInteraction]
-    init(modules: Object, original: Object) {
+    init(modules: Object, original: Object, dynamic: String = "") {
         let sources = [modules, original]
         let content = sources.map { $0.object("module_dynamic") }
         goods = content.contains { $0.object("additional").text("type") == "ADDITIONAL_TYPE_GOODS" }
@@ -112,7 +92,7 @@ struct SocialPostMetadata {
         dispute = sources.map { $0.object("module_dispute") }.flatMap { [$0.text("title"), $0.text("desc")] }.filter {
             !$0.isEmpty
         }.joined(separator: " · ")
-        interactions = modules.object("module_interaction").items("items").compactMap(PostInteraction.init)
+        interactions = modules.object("module_interaction").items("items").compactMap { PostInteraction($0, dynamic: dynamic) }
     }
     func hidden(words: String, hideGoods: Bool) -> Bool {
         hideGoods && goods || socialFiltered(matchText, words: words)

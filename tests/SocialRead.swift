@@ -3,6 +3,54 @@ import Foundation
 // Read-only smoke checks. Never print responses, server errors, identities, IDs or counts.
 // Chat history, notification feeds, cursor updates and session acknowledgements are excluded.
 enum SocialRead {
+    // Inspect the production wire format without printing post contents or updating the feed cursor.
+    static func dynamicFormat(_ api: BiliService) async throws {
+        let feed = try await api.socialFeed()
+        var sample: String?
+        var formats = Set<String>()
+        for row in feed.items("items") {
+            for item in [row, row.object("orig")] where !item.isEmpty {
+                guard let post = Post(item) else { throw ClientError("动态解析失败") }
+                let modules = item.object("modules")
+                let author = modules.object("module_author")
+                let content = modules.object("module_dynamic")
+                let byline = post.segment.author.byline
+                if CatalogProduct.url(author.object("pendant").text("image")) != nil, byline.pendant.isEmpty {
+                    throw ClientError("动态丢失头像挂件")
+                }
+                let art = author.object("decorate")
+                if CatalogProduct.url(art.text("card_url")) != nil {
+                    guard !byline.card.isEmpty else { throw ClientError("动态丢失装扮") }
+                    formats.insert("card_url")
+                    if !byline.number.isEmpty { formats.insert("fan_number") }
+                }
+                for key in ["pendant","decorate","official_verify","vip","level","avatar"] where author[key] != nil {
+                    formats.insert(key)
+                }
+                let blocks = [content.object("desc"), content.object("major").object("opus").object("summary")]
+                let nodes = blocks.flatMap { $0.items("rich_text_nodes") }
+                for node in nodes {
+                    let type = node.text("type")
+                    if type.hasPrefix("RICH_TEXT_NODE_TYPE_") { formats.insert(String(type.dropFirst(20))) }
+                    if type == "RICH_TEXT_NODE_TYPE_EMOJI", !node.object("emoji").isEmpty {
+                        guard let emote = InlineEmote(node.object("emoji")),
+                              post.segment.captionLine?.runs.contains(where: { $0.media == .emoji(emote.url) }) == true
+                        else { throw ClientError("动态丢失表情") }
+                        if !node.object("emoji").text("icon_url").isEmpty { formats.insert("icon_url") }
+                        sample = emote.url
+                    }
+                }
+            }
+        }
+        guard !formats.isEmpty else { throw ClientError("没有动态样本") }
+        print("dynamic formats", formats.sorted())
+        if let sample {
+            _ = try await ImageStore.shared.loadAsset(sample, width: 96, use: .sticker)
+            print("PASS site emoji decoded")
+        }
+        print("PASS read-only dynamic parsing")
+    }
+
     static func run(_ api: BiliService, mid: Int) async {
         func sample(_ category: String, _ operation: () async throws -> Bool) async {
             guard !Task.isCancelled else { return }

@@ -291,6 +291,9 @@ extension BiliService {
                     for (url, width) in zip(part.pictures, part.pictureWidths) where width > 0 {
                         reading.pictureWidths[url] = width
                     }
+                    for (url, size) in zip(part.pictures, part.segment.dimensions) where size.height > 0 && size.width > 0 {
+                        reading.aspectRatios[url] = size.width / size.height
+                    }
                 }
                 continue
             }
@@ -330,6 +333,7 @@ struct SocialReadingPart: View {
     @ObservedObject var library: Library
     let part: ArticlePart
     var aspectRatios: [String: Double] = [:]
+    var pictureWidths: [String: Int] = [:]
     var openPhoto: ((Int) -> Void)?
     var openTopic: ((SocialTarget) -> Void)?
     @ViewBuilder var body: some View {
@@ -338,7 +342,11 @@ struct SocialReadingPart: View {
             CatalogPicture(url: url, width: 1200, aspect: aspectRatios[url], use: .picture).frame(maxWidth: .infinity)
                 .pointerHighlight().onTapGesture { openPhoto?(0) }
         case .gallery(let urls):
-            TimelineAlbum(sources: urls, tile: 164) { index in
+            let dimensions = urls.map { url -> CGSize in
+                guard let width = pictureWidths[url], let ratio = aspectRatios[url], ratio > 0 else { return .zero }
+                return CGSize(width: Double(width), height: Double(width) / ratio)
+            }
+            TimelineAlbum(sources: urls, dimensions: dimensions, tile: 164) { index in
                 if let openPhoto { openPhoto(index) }
                 else { PhotoGallery.open(urls, at: index) }
             }

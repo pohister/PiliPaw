@@ -73,30 +73,31 @@ enum ArticleMedia: Hashable {
 }
 
 @MainActor private final class LineRenderer: ObservableObject {
-    @Published var line: Text?
+    struct Rendered {
+        let id = UUID()
+        let elements: [InlineElement]
+    }
+    @Published var line: Rendered?
     func render(_ paragraph: ArticleLine, size: Double, dark: Bool) async {
-        var result = Text("")
+        var result = [InlineElement]()
         var group = AttributedString()
         func flush() {
             if !group.characters.isEmpty {
-                result = Text("\(result)\(Text(group))")
+                result.append(.text(Text(group)))
                 group = AttributedString()
             }
         }
         for run in paragraph.runs {
             if Task.isCancelled { return }
-            if let media = run.media {
+            if case .emoji(let url) = run.media {
+                flush()
+                result.append(.sticker(run.value, url, run.scale >= 2))
+                continue
+            }
+            if case .formula(let value) = run.media {
                 do {
-                    let source: NSImage
-                    let factor: Double
-                    switch media {
-                    case .formula(let value):
-                        source = try await CatalogEquations.shared.load(value)
-                        factor = min(size / 32, 570 / max(1, source.size.width))
-                    case .emoji(let url):
-                        source = try await ImageStore.shared.load(url, width: 96)
-                        factor = size * 1.15 * run.scale / max(1, source.size.height)
-                    }
+                    let source = try await CatalogEquations.shared.load(value)
+                    let factor = min(size / 32, 570 / max(1, source.size.width))
                     try Task.checkCancellation()
                     if let scaled = source.copy() as? NSImage {
                         let dimensions = NSSize(
@@ -105,18 +106,18 @@ enum ArticleMedia: Hashable {
                         let symbol = Image(nsImage: scaled).renderingMode(source.isTemplate ? .template : .original)
                         let content = Text(symbol).baselineOffset(-max(0, (dimensions.height - size * 0.64) * 0.5))
                         flush()
-                        result = Text("\(result)\(content)")
+                        result.append(.text(content))
                         continue
                     }
                 } catch {
-                    // Keep the original, selectable TeX or emoji name if rendering fails.
+                    // Keep the original, selectable TeX if rendering fails.
                     if Task.isCancelled { return }
                 }
             }
             group.append(run.display(size: size, heading: paragraph.heading, dark: dark))
         }
         flush()
-        if !Task.isCancelled { line = result }
+        if !Task.isCancelled { line = Rendered(elements: result) }
     }
 }
 struct ArticleMediaLine: View {
@@ -125,7 +126,13 @@ struct ArticleMediaLine: View {
     let dark: Bool
     @StateObject private var renderer = LineRenderer()
     var body: some View {
-        (renderer.line ?? Text(line.content).font(.system(size: size)))
+        Group {
+            if let prepared = renderer.line {
+                InlineStickerText(prepared.elements).id(prepared.id)
+            } else {
+                Text(line.content).font(.system(size: size))
+            }
+        }
             .accessibilityLabel(line.content)
             .task(id: RenderKey(line: line, size: size, dark: dark)) {
                 await renderer.render(line, size: size, dark: dark)

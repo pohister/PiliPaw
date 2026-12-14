@@ -16,6 +16,27 @@ import WebKit
             try await signedIn()
             return
         }
+        if CommandLine.arguments.contains("--live-directory") {
+            try await liveDirectory(.shared)
+            return
+        }
+        if CommandLine.arguments.contains("--feed-channels") {
+            try await feedChannels(.shared)
+            return
+        }
+        if CommandLine.arguments.contains("--film-filters") {
+            for kind in [102] + SeasonCategory.all.map(\.id) {
+                let model = IndexModel(kind: kind, api: .shared)
+                await model.load(refresh: true)
+                let name = SeasonCategory.all.first { $0.id == kind }?.section.rawValue ?? "影视综合"
+                guard let filters = model.fields, !filters.fields.isEmpty,
+                      !filters.orders.isEmpty, model.selection == filters.defaults(),
+                      !model.videos.isEmpty && model.videos.allSatisfy({ $0.season && !$0.title.isEmpty })
+                else { throw ClientError(name + " · " + (model.error ?? "未返回筛选项或影片")) }
+                print("PASS", name, "filters", filters.fields.count, "orders", filters.orders.count, "videos", model.videos.count)
+            }
+            return
+        }
         if CommandLine.arguments.count > 1 {
             try await play(CommandLine.arguments[1], audio: nil, duration: 8)
             return
@@ -108,7 +129,76 @@ import WebKit
         if !errors.isEmpty { throw ClientError(errors.joined(separator: "，")) }
     }
 
-    // Invoked explicitly in a locally signed development build. Never log account or media URLs.
+    static func feedChannels(_ api: BiliService) async throws {
+        let issues = try await api.weeklyIssues()
+        guard let head = issues.first, head.matches(head.number), head.matches(head.subject),
+              head.matches(String(head.id)) else { throw ClientError("周刊索引异常") }
+        print("weekly index", issues.count, head.number, head.period)
+        var errors = [String]()
+        func check(_ label: String, _ section: SectionID, _ category: String, _ order: String = "totalrank",
+                   ascending: Bool = false, season: Bool = false) async {
+            do {
+                let page = try await api.feed(section, query:"", page:1, cursor:nil, folder:nil, order:order,
+                                              category:category, span:ascending ? "1" : "0")
+                guard !page.videos.isEmpty, page.videos.allSatisfy({ !$0.title.isEmpty && $0.season == season })
+                else { throw ClientError("列表为空或视频类型不匹配") }
+                print("PASS", label, page.videos.count, page.videos[0].id)
+            } catch {
+                print("FAIL", label, error.localizedDescription)
+                errors.append(label)
+            }
+        }
+        for issue in issues.prefix(2) { await check(issue.number, .weekly, String(issue.id)) }
+        let full = CommandLine.arguments.contains("--all-areas")
+        for entry in FeedTab.rankings where full || ["0","1005","160","pgc:1","pgc:2"].contains(entry.id) {
+            await check(entry.title + "榜", .ranking, entry.id, season:entry.id.hasPrefix("pgc:"))
+        }
+        for channel in SeasonCategory.all {
+            let key = channel.orders.last!
+            await check(channel.section.rawValue + " · " + channel.label(key), channel.section, "0", key, season:true)
+        }
+        await check("番剧升序", .series, "0", "2", ascending:true, season:true)
+        guard errors.isEmpty else { throw ClientError("榜单或分区异常 · " + errors.joined(separator: "、")) }
+    }
+
+    static func liveDirectory(_ api: BiliService) async throws {
+        let areas = try await api.liveAreas()
+        guard !areas.isEmpty else { throw ClientError("直播分区目录为空") }
+        let all = CommandLine.arguments.contains("--all-areas")
+        var errors = [String]()
+        func check(_ parent: String, _ child: String, _ name: String, next: Bool = false) async {
+            do {
+                func rooms(_ page: Int) async throws -> Page {
+                    try await api.feed(.live, query: "", page: page, cursor: nil, folder: nil, order: "totalrank",
+                                       category: parent, span: child)
+                }
+                let first = try await rooms(1)
+                guard (!first.videos.isEmpty || child != "0"),
+                      first.videos.allSatisfy({ $0.live && !$0.title.isEmpty }) else { throw ClientError("直播间数据无效") }
+                print(name, "rooms", first.videos.count, "next", first.next ?? "-")
+                if next, let index = first.next {
+                    let second = try await rooms(2)
+                    guard index == "2", !Set(second.videos.map(\.id)).subtracting(first.videos.map(\.id)).isEmpty else {
+                        throw ClientError("直播翻页没有新内容")
+                    }
+                    print(name, "page 2", second.videos.count)
+                }
+            } catch {
+                print("FAIL", name, error.localizedDescription)
+                errors.append(name)
+            }
+        }
+        await check("0", "0", "推荐", next: true)
+        for area in areas.prefix(all ? areas.count : 1) {
+            await check(area.id, "0", area.title, next: area.id == areas.first?.id)
+            if let child = area.children.first {
+                await check(area.id, String(child.id), area.title + "/" + child.title)
+            }
+        }
+        guard errors.isEmpty else { throw ClientError("直播分类异常 · " + errors.joined(separator: "、")) }
+        print("PASS live directory")
+    }
+
     @MainActor static func signedIn() async throws {
         let identity = UserDefaults.standard.string(forKey: "identity") ?? "main"
         let web =
@@ -117,6 +207,18 @@ import WebKit
         await api.useWebSession(await web.httpCookieStore.allCookies())
         guard let profile = try await api.account() else { throw ClientError("此构建没有可用的原生登录状态") }
         print("native session active")
+        if CommandLine.arguments.contains("--dynamic-format") {
+            try await SocialRead.dynamicFormat(api)
+            return
+        }
+        if CommandLine.arguments.contains("--feed-channels") {
+            try await feedChannels(api)
+            return
+        }
+        if CommandLine.arguments.contains("--live-directory") {
+            try await liveDirectory(api)
+            return
+        }
         if CommandLine.arguments.contains("--comic") {
             let volume = try await api.catalogComic(26009)
             let unlocked = volume.chapters.filter(\.available)

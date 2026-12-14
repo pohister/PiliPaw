@@ -236,7 +236,8 @@ import SwiftUI
 }
 
 @MainActor final class CoverLoader: ObservableObject {
-    @Published private(set) var image: CGImage?
+    @Published private(set) var asset: ImageAsset?
+    var image: CGImage? { asset?.poster }
     @Published private(set) var unavailable = false
     private var key = ""
     func set(_ source: String, width: Int, use: ImageAsset.Use = .still) async {
@@ -244,20 +245,20 @@ import SwiftUI
         if key == request && image != nil { return }
         key = request
         if unavailable { unavailable = false }
-        if let existing = ImageStore.shared.cachedBitmap(request) {
-            image = existing
+        if let existing = ImageStore.shared.cachedAsset(source, width: width, use: use) {
+            asset = existing
             return
         }
-        if image != nil { image = nil }
+        if asset != nil { asset = nil }
         guard !source.isEmpty else { return }
         do {
-            let result = try await ImageStore.shared.loadAsset(source, width: width, use: use).poster
+            let result = try await ImageStore.shared.loadAsset(source, width: width, use: use)
             if !Task.isCancelled, key == request {
                 #if SCROLL_CHECK
                     let publishStart = CACurrentMediaTime()
                     defer { ScrollTrace.event("publish", publishStart) }
                 #endif
-                image = result
+                asset = result
             }
         } catch { if !Task.isCancelled, key == request { unavailable = true } }
     }

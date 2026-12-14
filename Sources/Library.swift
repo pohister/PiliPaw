@@ -162,7 +162,7 @@ import WebKit
     @Published var filter = ""
     // The text field can contain a draft until the user submits or clears it.
     private var appliedFilter = ""
-    @Published var issues = [Folder]()
+    @Published var issues = [WeeklyIssue]()
     @Published var areas = [StreamArea]()
     @Published var queue = [Video]()
     @Published private(set) var queueLoading = false

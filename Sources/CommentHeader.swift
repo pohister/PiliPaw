@@ -34,6 +34,16 @@ extension Comment.Byline {
         location = control.text("location").decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
         if !location.isEmpty && !location.hasPrefix("IP") { location = "IP属地：" + location }
         self.uploader = uploader > 0 && Comment.authorID(in: row, member: member) == uploader
+        readBadges(member)
+    }
+
+    init(dynamic member: Object) {
+        self.init()
+        time = member.text("pub_time")
+        readBadges(member)
+    }
+
+    private mutating func readBadges(_ member: Object) {
         let fans = member.object("fans_detail")
         let name = fans.text("medal_name").decodingHTMLEntities()
         let level = fans.int("level")
@@ -42,27 +52,51 @@ extension Comment.Byline {
                           background: Int(fans.text("medal_color")) ?? Int(fans.text("medal_color_start")) ?? 0x6994dd,
                           foreground: Int(fans.text("medal_color_name")) ?? 0xffffff)
         }
-        func image(_ source: String) -> String {
-            let value = https(source)
-            guard !value.isEmpty, let url = URL(string: value), url.scheme == "https", url.host != nil else { return "" }
-            return value
-        }
         let sailing = member.object("user_sailing_v2")
         let legacy = member.object("user_sailing")
         let frame = sailing.object("pendant").text("image")
-        pendant = image(frame.isEmpty ? member.object("pendant").text("image") : frame)
+        pendant = CatalogProduct.url(frame.isEmpty ? member.object("pendant").text("image") : frame)?.absoluteString ?? ""
         let cardBG = sailing.object("card_bg")
-        let art = cardBG.text("image").isEmpty ? legacy.object("cardbg") : cardBG
-        card = image(art.text("image"))
+        let decoration = member.object("decorate")
+        let art = [cardBG, legacy.object("cardbg"), decoration, member.object("decoration_card")]
+            .first { !$0.text("image").isEmpty || !$0.text("card_url").isEmpty } ?? [:]
+        let source = art.text("image").isEmpty ? art.text("card_url") : art.text("image")
+        card = CatalogProduct.url(source)?.absoluteString ?? ""
         let fan = art.object("fan")
-        if !card.isEmpty, fan.int("is_fan") == 1 {
-            let label = fan.text("num_desc").isEmpty ? fan.text("number") : fan.text("num_desc")
-            if !label.isEmpty && label != "0" {
+        if !card.isEmpty, fan.int("is_fan") == 1 || (fan["is_fan"] == nil && !art.text("card_url").isEmpty) {
+            if let label = ["num_str", "num_desc", "number"].map(fan.text).first(where: { !$0.isEmpty && $0 != "0" }) {
                 number = [fan.text("num_prefix"), label].filter { !$0.isEmpty }.joined(separator: "\n")
                 let color = fan.text("color").drop(while: { $0 == "#" })
                 numberColor = Int(color.prefix(6), radix: 16) ?? 0xffffff
             }
         }
+    }
+}
+
+struct MemberHeading {
+    let authorID: Int
+    let author: String
+    let avatar: String
+    let vip: Bool
+    let badges: MemberBadges
+    let byline: Comment.Byline
+
+    init(dynamic member: Object) {
+        authorID = member.int("mid")
+        author = member.text("name")
+        avatar = https(member.text("face"))
+        vip = isActiveVIP(member)
+        badges = MemberBadges(member)
+        byline = Comment.Byline(dynamic: member)
+    }
+
+    init(_ reply: Comment) {
+        authorID = reply.authorID
+        author = reply.author
+        avatar = reply.avatar
+        vip = reply.vip
+        badges = reply.badges
+        byline = reply.byline
     }
 }
 
@@ -90,6 +124,7 @@ extension Comment.Byline {
     private var avatarURL: String?
     private var nameWidth: CGFloat = 0
     private var subtitle = ""
+    private var inline = false
     private var medal: NSAttributedString?
     private var medalWidth: CGFloat = 0
     private var medalColor = NSColor.clear
@@ -121,6 +156,11 @@ extension Comment.Byline {
         }
     }
     required init?(coder: NSCoder) { fatalError() }
+    convenience init(inline: Bool) {
+        self.init(frame: .zero)
+        self.inline = inline
+        if inline { author.font = .preferredFont(forTextStyle: .headline) }
+    }
     deinit { avatarTask?.cancel(); pendantTask?.cancel(); cardTask?.cancel() }
     @objc private func open() { library?.show(.author(mid)) }
 
@@ -140,6 +180,23 @@ extension Comment.Byline {
     }
 
     func bind(_ entry: Comment, library: Library, enabled: Bool, original: Bool = false) {
+        bind(MemberHeading(entry), library: library, enabled: enabled, original: original)
+    }
+
+    func reset() {
+        avatarTask?.cancel()
+        pendantTask?.cancel()
+        cardTask?.cancel()
+        avatarURL = nil
+        avatar.image = nil
+        pendant?.image = nil
+        card = nil
+        byline = .init()
+        medal = nil
+        medalWidth = 0
+    }
+
+    func bind(_ entry: MemberHeading, library: Library, enabled: Bool, original: Bool = false) {
         self.library = library
         mid = entry.authorID
         avatar.isEnabled = enabled && mid > 0
@@ -250,20 +307,21 @@ extension Comment.Byline {
 
     override func layout() {
         super.layout()
-        let left = Self.indent
+        let left: CGFloat = inline ? 40 : Self.indent
         let available = max(0, bounds.width - left - cardWidth)
         let withFrame = !byline.pendant.isEmpty
-        let size: CGFloat = withFrame ? 22 : 28
-        let top: CGFloat = byline.hasDetails ? 6 : 3
-        avatar.frame = .init(x: (28 - size) / 2, y: top + (28 - size) / 2, width: size, height: size)
+        let diameter: CGFloat = inline ? 32 : 28
+        let size: CGFloat = withFrame ? 22 : diameter
+        let top: CGFloat = inline ? 0 : byline.hasDetails ? 6 : 3
+        avatar.frame = .init(x: (diameter - size) / 2, y: top + (diameter - size) / 2, width: size, height: size)
         avatar.layer?.cornerRadius = size / 2
-        pendant?.frame = .init(x: -5, y: 1, width: 38, height: 38)
-        verification.frame = .init(x: 15, y: top + 15, width: 13, height: 13)
+        pendant?.frame = .init(x: (diameter - 38) / 2, y: inline ? -3 : 1, width: 38, height: 38)
+        verification.frame = .init(x: diameter - 13, y: top + diameter - 13, width: 13, height: 13)
         let rank = level.image?.size.width ?? 0
         let gap: CGFloat = rank > 0 ? 5 : 0
         let reserved = medalWidth + (medalWidth == 0 ? 0 : 6) + gap + rank
         let width = min(nameWidth, max(min(32, available), available - reserved))
-        author.frame = .init(x: left, y: 3, width: width, height: Self.nameHeight)
+        author.frame = .init(x: left, y: inline ? 6 : 3, width: width, height: inline ? 20 : Self.nameHeight)
         level.frame = .init(x: author.frame.maxX + gap, y: round(author.frame.midY - 5.5), width: rank, height: 11)
         level.isHidden = level.frame.maxX + (byline.uploader ? medalWidth + 6 : 0) > bounds.width - cardWidth
     }
@@ -284,13 +342,14 @@ extension Comment.Byline {
             }
         }
         if !subtitle.isEmpty {
-            let rect = NSRect(x: Self.indent, y: author.frame.maxY + 2,
-                              width: max(1, bounds.width - Self.indent - cardWidth), height: 16)
+            let left = inline ? x + (medalWidth > 0 ? medalWidth + 6 : 0) : Self.indent
+            let rect = NSRect(x: left, y: inline ? 8 : author.frame.maxY + 2,
+                              width: max(1, bounds.width - left - cardWidth), height: 16)
             (subtitle as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                 attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         }
         if let card, cardWidth > 0 {
-            let slot = NSRect(x: bounds.width - cardWidth, y: 1, width: cardWidth, height: 38)
+            let slot = NSRect(x: bounds.width - cardWidth, y: inline ? 0 : 1, width: cardWidth, height: inline ? 32 : 38)
             let ratio = card.size.width / card.size.height
             let numberWidth: CGFloat = byline.number.isEmpty ? 0 : 36
             // A regular square decoration can also be supplied instead of the banner.
@@ -320,6 +379,18 @@ extension Comment.Byline {
                 }
             }
         }
+    }
+}
+
+struct PostAuthor: NSViewRepresentable {
+    let library: Library
+    let member: MemberHeading
+    func makeNSView(context: Context) -> CommentHeader { CommentHeader(inline: true) }
+    func updateNSView(_ view: CommentHeader, context: Context) {
+        view.bind(member, library: library, enabled: context.environment.isEnabled)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CommentHeader, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 200, height: 32)
     }
 }
 

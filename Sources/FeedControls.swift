@@ -45,23 +45,12 @@ struct FeedControls: View {
             }.padding(.vertical, 8)
         } else if section == .live {
             LiveHeader(library: library)
-        } else if [.series, .cartoon, .tv, .film, .documentary, .variety].contains(section) {
-            Button("影视筛选", systemImage: "line.3.horizontal.decrease") { library.show(.catalog(.index)) }.padding(
-                .vertical, 8)
+        } else if let category = section.seasonCategory {
+            SeasonHeader(library: library, category: category)
         } else if section == .ranking {
-            category.padding(.vertical, 8)
-        } else if section == .weekly && !library.issues.isEmpty {
-            Picker("期数", selection: liveBinding(\.category)) {
-                ForEach(library.issues) { item in Text(item.title).tag(String(item.id)) }
-            }.pointerHighlight().frame(maxWidth: 410).padding(.vertical, 8)
-            if library.error != nil {
-                Button("打开当期网页") {
-                    library.show(
-                        .web(
-                            "每周必看", URL(string: "https://www.bilibili.com/v/popular/weekly?num=" + library.category)!)
-                    )
-                }.padding(.bottom, 8)
-            }
+            RankingHeader(library: library)
+        } else if section == .weekly {
+            WeeklyHeader(library: library)
         } else if [.favorites, .history, .later, .saved].contains(section)
             && (!section.needsAccount || library.account != nil)
         {
@@ -170,10 +159,16 @@ struct FeedControls: View {
     }
 
     private var playlist: some View {
-        Menu("播放列表", systemImage: "play.fill") {
-            Button(section == .favorites || section == .later ? "顺序播放 · 自动续页" : "播放已加载内容") { library.playFeed(reversed: false) }
-            Button("倒序播放") { library.playFeed(reversed: true) }
-        }.fixedSize().disabled(library.items.isEmpty)
+        Menu("播放列表", systemImage: "play.fill") { playlistActions }.fixedSize().disabled(library.items.isEmpty)
+    }
+
+    @ViewBuilder private var playlistActions: some View {
+        Button(section == .favorites || section == .later ? "顺序播放 · 自动续页" : "播放已加载内容") { library.playFeed(reversed: false) }
+        Button("倒序播放") { library.playFeed(reversed: true) }
+    }
+
+    private func favoriteIcon(_ name: String) -> some View {
+        Image(systemName: name).frame(width: 36, height: 28).contentShape(Rectangle())
     }
 
     private var newFolder: some View {
@@ -221,16 +216,15 @@ struct FeedControls: View {
             }.labelsHidden().fixedSize().help("收藏排序").pointerHighlight()
             // A native ControlGroup merges the three triggers into one control
             // and drops their individual hover regions.
-            HStack(spacing: 0) {
-                playlist.menuIndicator(.hidden).help("播放列表").frame(width: 26, height: 24)
-                    .pointerHighlight().disabled(library.items.isEmpty)
-                Divider().frame(height: 13)
-                Button(action: toggleSelection) {
-                    Label("批量选择", systemImage: "checkmark.circle")
-                        .frame(width: 26, height: 24).contentShape(Rectangle())
-                }.hoverButtons(.plain).disabled(library.items.isEmpty).help("批量选择")
-                Divider().frame(height: 13)
-                Menu("更多操作", systemImage: "ellipsis") {
+            HStack(spacing: 2) {
+                Menu { playlistActions } label: { favoriteIcon("play.fill") }
+                    .frame(width: 36, height: 28).accessibilityLabel("播放列表")
+                    .help("播放列表").pointerHighlight().disabled(library.items.isEmpty)
+                Divider().frame(height: 14)
+                Button(action: toggleSelection) { favoriteIcon("checkmark.circle") }
+                    .hoverButtons(.plain).disabled(library.items.isEmpty).accessibilityLabel("批量选择").help("批量选择")
+                Divider().frame(height: 14)
+                Menu {
                     newFolder
                     Button("编辑收藏夹", systemImage: "pencil") { library.show(.folder(folder)) }
                     Divider()
@@ -238,10 +232,11 @@ struct FeedControls: View {
                     Button("调整视频顺序") { library.show(.reorder(folder.id)) }
                         .disabled(library.items.count < 2 || !library.filter.isEmpty
                             || !["mtime", "totalrank"].contains(library.sort) || library.items.contains { $0.aid == nil })
-                }.menuIndicator(.hidden).help("管理收藏夹与视频顺序")
-                    .frame(width: 26, height: 24).pointerHighlight()
-            }.labelStyle(.iconOnly).buttonStyle(.automatic).menuStyle(.borderlessButton)
-                .foregroundStyle(.primary).fixedSize().background(.quaternary, in: .rect(cornerRadius: 5))
+                } label: { favoriteIcon("ellipsis") }
+                .frame(width: 36, height: 28).accessibilityLabel("更多操作")
+                .help("管理收藏夹与视频顺序").pointerHighlight()
+            }.buttonStyle(.automatic).menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .foregroundStyle(.primary).fixedSize().background(.quaternary, in: .rect(cornerRadius: 7))
         } else {
             if !library.loading { newFolder }
             Spacer()
@@ -253,18 +248,12 @@ private struct LiveHeader: View {
     @ObservedObject var library: Library
     @StateObject private var state = SheetState()
 
-    private struct Tab: Identifiable {
-        let id: String
-        let title: String
-        var symbol: String? = nil
-    }
-
-    private var channels: [Tab] {
-        var result = [Tab(id: "0", title: "推荐直播", symbol: "dot.radiowaves.left.and.right")]
+    private var channels: [FeedTab] {
+        var result = [FeedTab(id: "0", title: "推荐直播", symbol: "dot.radiowaves.left.and.right")]
         if library.account != nil {
-            result.append(Tab(id: "following", title: "我的关注", symbol: "heart"))
+            result.append(FeedTab(id: "following", title: "我的关注", symbol: "heart"))
         }
-        return result + library.areas.map { Tab(id: $0.id, title: $0.title) }
+        return result + library.areas.map { FeedTab(id: $0.id, title: $0.title) }
     }
 
     private func choose(_ category: String, child: String = "0") {
@@ -272,34 +261,6 @@ private struct LiveHeader: View {
         library.category = category
         library.span = child
         library.reload()
-    }
-
-    private func strip(_ tabs: [Tab], selected: String, secondary: Bool = false, action: @escaping (String) -> Void) -> some View {
-        ScrollViewReader { scroll in
-            ScrollView(.horizontal) {
-                HStack(spacing: secondary ? 4 : 5) {
-                    ForEach(tabs) { tab in
-                        let active = selected == tab.id
-                        Button { action(tab.id) } label: {
-                            HStack(spacing: 5) {
-                                if let symbol = tab.symbol { Image(systemName: symbol) }
-                                Text(verbatim: tab.title)
-                            }
-                            .font(secondary ? .callout : .body).fontWeight(active ? .semibold : .regular)
-                            .foregroundStyle(active ? Color.bili : secondary ? Color.secondary : Color.primary)
-                            .padding(.horizontal, 11).frame(height: secondary ? 26 : 31)
-                            .background(active ? Color.bili.opacity(0.14) : .clear, in: Capsule())
-                            .contentShape(Capsule())
-                        }.buttonStyle(.plain).pointerHighlight(in: Capsule())
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                    }
-                }
-            }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .onChange(of: [selected, tabs.last?.id ?? ""], initial: true) { _, _ in scroll.scrollTo(selected) }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { previous, width in
-                    if width < previous { scroll.scrollTo(selected) }
-                }
-        }
     }
 
     private func loadAreas() async {
@@ -327,7 +288,7 @@ private struct LiveHeader: View {
         let parent = library.areas.first { $0.id == library.category }
         VStack(spacing: 6) {
             HStack(spacing: 9) {
-                strip(tabs, selected: library.category) { id in
+                FeedTabStrip(tabs: tabs, selected: library.category) { id in
                     if id != library.category { choose(id) }
                 }
                 Divider().frame(height: 18)
@@ -356,8 +317,8 @@ private struct LiveHeader: View {
                 }.hoverButtons(.plain).help("打开分区网页").accessibilityLabel("打开分区网页")
             }
             if let parent, !parent.children.isEmpty {
-                let children = [Tab(id: "0", title: "全部")] + parent.children.map { Tab(id: String($0.id), title: $0.title) }
-                strip(children, selected: library.span, secondary: true) { choose(parent.id, child: $0) }
+                let children = [FeedTab(id: "0", title: "全部")] + parent.children.map { FeedTab(id: String($0.id), title: $0.title) }
+                FeedTabStrip(tabs: children, selected: library.span, secondary: true) { choose(parent.id, child: $0) }
                     .id(parent.id)
             }
             if let error = state.error {

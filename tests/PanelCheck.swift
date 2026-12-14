@@ -379,7 +379,8 @@ private struct BindingFixture: View {
             return
         }
         _ = NSApplication.shared
-        if CommandLine.arguments.contains("--monitor-ratio") || CommandLine.arguments.contains("--monitor-entry") {
+        if CommandLine.arguments.contains("--monitor-ratio") || CommandLine.arguments.contains("--monitor-entry")
+            || CommandLine.arguments.contains("--dynamic-media") {
             NSApp.setActivationPolicy(.regular)
         }
         Task { @MainActor in
@@ -395,6 +396,7 @@ private struct BindingFixture: View {
     }
 
     static func run() async throws {
+        if CommandLine.arguments.contains("--dynamic-media") { return try await dynamicMedia() }
         if CommandLine.arguments.contains("--mentions") { return try await mentionEditors() }
         if CommandLine.arguments.contains("--bullet-list") { return try await bulletList() }
         if CommandLine.arguments.contains("--bullet-editor") { return try await bulletEditor() }

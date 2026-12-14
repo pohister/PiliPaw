@@ -44,6 +44,9 @@ sign_test_app() {
     mkdir -p "$(dirname "$testapp")"
     ditto "$app" "$testapp"
     cp "$binary" "$testapp/Contents/MacOS/PiliPlusNative"
+    if [[ -n "${3:-}" ]]; then
+        plutil -replace CFBundleIdentifier -string "$3" "$testapp/Contents/Info.plist"
+    fi
     codesign -s - -f "$testapp"
 }
 run_signed_check() {
@@ -93,6 +96,22 @@ if [[ "${1:-}" =~ ^(settings-test|upgrade|paging|panel-test|contracts|comic-test
     esac
     xcrun swiftc "${flags[@]}" -Xlinker -rpath -Xlinker "$app/Contents/Frameworks" \
         -j 5 -DCONTRACT_CHECK Sources/*.swift "${checks[@]}" "$build/VideoEngine.o" -o "$build/$kind"
+    if [[ "$kind" == panel-test && "${1:-}" == --dynamic-media ]]; then
+        # Standalone SwiftUI text links require a foreground key window.
+        media_app="$build/verify-media/MediaTest.app"
+        sign_test_app "$build/$kind" "$media_app" local.piliplus.check.media
+        snapshots="${PILI_COMMENT_SNAPSHOTS:-$PWD/test-results/dynamic-media}"
+        mkdir -p "$snapshots"
+        # The open utility requires a new path for each output file.
+        run="$(mktemp -d "$build/media-check.XXXXXX")"
+        output="$run/stdout"
+        trap 'rm -f "$output" "$output.err"; rmdir "$run"' EXIT
+        open -nW --env "PILI_COMMENT_SNAPSHOTS=$snapshots" --stdout "$output" --stderr "$output.err" \
+            "$media_app" --args "$@" -incognito YES -mediaKeys NO
+        cat "$output" "$output.err"
+        grep -q '^PASS dynamic media$' "$output"
+        exit 0
+    fi
     if [[ "$kind" =~ ^(paging|panel-test|contracts|audio-test)$ && "${1:-}" == --signed-in ]]; then
         run_signed_check "$build/$kind" "$@"
     fi

@@ -1,48 +1,24 @@
 import SwiftUI
 
-// The same segment can appear in a resized feed and a detail window. Only
-// the feed uses this TextKit layout. The detail still has selectable text.
+// Static layouts can be cached with their segment. Animated runs belong
+// to the visible button and are cancelled when its cell is recycled.
 @MainActor final class TimelineCaption {
-    private let storage = NSTextStorage()
-    private let layout = NSLayoutManager()
-    private let container = NSTextContainer()
+    let text: String
+    let runs: CommentRuns
     private var measured = CGSize.zero
-    private static let link = NSAttributedString.Key("PiliPlus.post.link")
-    var text: String { storage.string }
+    private var lastWidth: CGFloat = -1
 
-    init(_ segment: PostSegment) {
-        container.lineFragmentPadding = 0
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        let font = NSFont.preferredFont(forTextStyle: .body)
-        var linked = false
-        for run in segment.captionLine?.runs ?? [ArticleRun(value: segment.text)] {
-            if linked && run.link != nil { storage.append(NSAttributedString(string: "\u{2002}")) }
-            linked = run.link != nil
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-            if let url = run.link {
-                attributes[Self.link] = url
-                attributes[.foregroundColor] = NSColor.systemBlue
-            }
-            storage.append(NSAttributedString(string: run.value, attributes: attributes))
-        }
+    init(_ segment: PostSegment, button: NSButton? = nil) {
+        text = segment.captionLine?.content ?? segment.text
+        runs = CommentRuns(segment.captionLine?.inlinePieces ?? [.text(segment.text)], duration: 0, button: button)
     }
+
     func measure(_ width: CGFloat) -> CGSize {
-        if width != container.size.width {
-            container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
-            layout.ensureLayout(for: container)
-            let used = layout.usedRect(for: container)
-            measured = .init(width: min(width, ceil(used.width)), height: ceil(used.height))
+        if width != lastWidth {
+            lastWidth = width
+            measured = runs.fittingSize(width)
         }
         return measured
-    }
-    func draw() { layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: container), at: .zero) }
-    func url(at point: NSPoint) -> URL? {
-        let i = layout.glyphIndex(for: point, in: container)
-        guard NSLocationInRange(i, layout.glyphRange(for: container)),
-            layout.boundingRect(forGlyphRange: NSRange(location: i, length: 1), in: container).contains(point)
-        else { return nil }
-        return storage.attribute(Self.link, at: layout.characterIndexForGlyph(at: i), effectiveRange: nil) as? URL
     }
 }
 
@@ -62,7 +38,9 @@ struct TimelineCard: NSViewRepresentable {
         row.original == nil && row.mid != owner && row.tribe == nil && row.voteID == 0 && row.reserve.isEmpty
             && !row.pinned && !row.isPrivate && row.segment.accessCard == nil && row.attachment == nil
             && row.audio == nil && row.videoCard == nil && (!disputes || row.metadata.dispute.isEmpty)
-            && !(row.segment.captionLine?.runs.contains { $0.needsVideoTitle || $0.link?.host == "b23.tv" } ?? false)
+            && row.segment.captionLine?.needsTitleLookup != true
+            && !row.metadata.interactions.contains { !$0.pictures.isEmpty || $0.captionLine?.needsTitleLookup == true
+                || $0.captionLine?.runs.contains { $0.link?.scheme == "piliplus-vote" } == true }
     }
 
     private func activate(_ url: URL) {
@@ -110,38 +88,14 @@ struct TimelineCard: NSViewRepresentable {
         var text: TimelineCaption?
         var link: ((URL) -> Void)?
         override var isFlipped: Bool { true }
-        override func draw(_ dirtyRect: NSRect) { text?.draw() }
+        override func draw(_ dirtyRect: NSRect) { text?.runs.draw() }
         override func mouseUp(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if isEnabled, bounds.contains(point), let url = text?.url(at: point) {
+            if isEnabled, bounds.contains(point), let url = text?.runs.link(at: point) {
                 alphaValue = 1
                 link?(url)
             } else {
                 super.mouseUp(with: event)
-            }
-        }
-    }
-
-    final class Author: ReplyButton {
-        var avatar: NSImage? { didSet { needsDisplay = true } }
-        var verification, level: NSImage?
-        var name = NSAttributedString()
-        var width: CGFloat { 40 + ceil(name.size().width) + (level.map { $0.size.width + 6 } ?? 0) }
-
-        override func draw(_ dirtyRect: NSRect) {
-            NSGraphicsContext.saveGraphicsState()
-            let rect = CGRect(x: 0, y: 0, width: 32, height: 32)
-            NSBezierPath(ovalIn: rect).addClip()
-            NSColor.quaternaryLabelColor.setFill()
-            rect.fill()
-            avatar?.draw(in: rect)
-            NSGraphicsContext.restoreGraphicsState()
-            verification?.draw(in: .init(x: 18, y: 0, width: 14, height: 14))
-            name.draw(at: NSPoint(x: 40, y: round((32 - name.size().height) / 2)))
-            if let level {
-                level.draw(
-                    at: .init(x: 46 + ceil(name.size().width), y: round((32 - level.size.height) / 2)),
-                    from: .zero, operation: .sourceOver, fraction: 1)
             }
         }
     }
@@ -181,13 +135,9 @@ struct TimelineCard: NSViewRepresentable {
                 ])
             authorWidth = row.author.isEmpty ? 0 : ceil(author.attributedTitle.size().width) + 2
             body.label.stringValue = row.text
-            body.label.isHidden = row.mentionLine != nil
-            if let line = row.mentionLine {
-                let pieces = line.runs.map { run -> Comment.Piece in
-                    guard let url = run.link else { return .text(run.value) }
-                    return .link(.init(label: run.value, url: url, topicID: run.postTopic?.id))
-                }
-                body.runs = CommentRuns(pieces, duration: 0, button: body, library: library,
+            body.label.isHidden = row.captionLine != nil
+            if let line = row.captionLine {
+                body.runs = CommentRuns(line.inlinePieces, duration: 0, button: body, library: library,
                                         font: body.label.font, color: .secondaryLabelColor)
             } else {
                 body.runs = nil
@@ -214,14 +164,14 @@ struct TimelineCard: NSViewRepresentable {
         override func layout() {
             super.layout()
             let x = min(authorWidth, bounds.width * 0.48)
-            author.frame = .init(x: 0, y: 0, width: x, height: 16)
+            let offset = (body.runs?.firstBaseline ?? 0) - author.firstBaselineOffsetFromTop
+            author.frame = .init(x: 0, y: max(0, round(offset)), width: x, height: 16)
             body.frame = .init(x: x, y: 0, width: max(0, bounds.width - x), height: bounds.height)
         }
     }
 
     final class Cell: NSView {
-        private let author = Author()
-        private let date = NSTextField(labelWithString: "")
+        private let author = CommentHeader(inline: true)
         private let topic = ReplyButton()
         private var topicWidth: CGFloat = 0
         private var highlights = [Highlight]()
@@ -232,27 +182,24 @@ struct TimelineCard: NSViewRepresentable {
         private let forward = ReplyActions.Item()
         private let reply = ReplyActions.Item()
         private let separator = NSBox()
-        private var avatarTask: Task<Void, Never>?
         fileprivate var row: TimelineCard?
         override var isFlipped: Bool { true }
         override init(frame: NSRect) {
             super.init(frame: frame)
-            for button in [author, caption, topic, like, forward, reply] as [ReplyButton] {
+            for button in [caption, topic, like, forward, reply] as [ReplyButton] {
                 button.title = ""
                 button.target = self
                 button.action = #selector(press(_:))
                 button.isBordered = false
                 addSubview(button)
             }
-            date.textColor = .secondaryLabelColor
-            date.lineBreakMode = .byTruncatingTail
             stripe.boxType = .custom
             stripe.borderWidth = 0
             stripe.fillColor = .quaternaryLabelColor
             stripe.cornerRadius = 1
             addSubview(stripe)
             separator.boxType = .separator
-            addSubview(date)
+            addSubview(author)
             addSubview(album)
             addSubview(separator)
         }
@@ -261,9 +208,7 @@ struct TimelineCard: NSViewRepresentable {
         @objc private func press(_ button: NSButton) {
             guard let row else { return }
             let post = row.post
-            if button === author {
-                row.library.show(.author(post.mid))
-            } else if button === like {
+            if button === like {
                 row.library.vote(.post(post.id), current: post.liked ? 1 : 0)
             } else if button === forward {
                 row.repost()
@@ -275,14 +220,14 @@ struct TimelineCard: NSViewRepresentable {
         }
 
         func reset() {
-            avatarTask?.cancel()
-            avatarTask = nil
+            author.reset()
             row = nil
             caption.link = nil
             caption.text = nil
             caption.setAccessibilityCustomActions([])
+            for highlight in highlights { highlight.removeFromSuperview() }
+            highlights.removeAll()
             album.reset()
-            author.avatar = nil
             for button in [like, forward, reply] {
                 button.layer?.borderWidth = 0
                 button.layer?.backgroundColor = nil
@@ -292,37 +237,6 @@ struct TimelineCard: NSViewRepresentable {
         func bind(_ next: TimelineCard) {
             let post = next.post
             if row?.post.segment !== post.segment {
-                avatarTask?.cancel()
-                author.name = NSAttributedString(
-                    string: post.name,
-                    attributes: [
-                        .font: NSFont.preferredFont(forTextStyle: .headline),
-                        .foregroundColor: post.vip ? NSColor.systemRed : NSColor.labelColor,
-                    ])
-                author.verification = post.badges.avatar.map(BadgeArt.avatar)
-                author.level = post.badges.level.map(BadgeArt.level)
-                author.setAccessibilityLabel(
-                    post.name + (post.badges.avatar.map { "，" + $0.rawValue } ?? "")
-                        + (post.badges.level.map { "，等级 \($0.value)" } ?? ""))
-                author.setAccessibilityHelp("打开个人空间")
-                author.avatar = nil
-                if let image = ImageStore.shared.cachedBitmap(post.avatar + "@96") {
-                    author.avatar = NSImage(cgImage: image, size: .init(width: 32, height: 32))
-                } else if !post.avatar.isEmpty {
-                    let url = post.avatar
-                    avatarTask = Task { [weak author] in
-                        do {
-                            let image = try await ImageStore.shared.load(url, width: 96)
-                            if !Task.isCancelled { author?.avatar = image }
-                        } catch {
-                            if !Task.isCancelled {
-                                author?.avatar = NSImage(
-                                    systemSymbolName: "person.circle", accessibilityDescription: "头像不可用")
-                            }
-                        }
-                    }
-                }
-                date.stringValue = post.date
                 topic.isHidden = post.topic == nil
                 if let tag = post.topic {
                     topic.attributedTitle = NSAttributedString(
@@ -333,7 +247,8 @@ struct TimelineCard: NSViewRepresentable {
                     topic.lineBreakMode = .byTruncatingTail
                     topicWidth = ceil(topic.attributedTitle.size().width) + 4
                 }
-                caption.text = post.segment.feedCaption
+                caption.text = post.segment.captionLine?.hasEmoji == true
+                    ? TimelineCaption(post.segment, button: caption) : post.segment.feedCaption
                 caption.isHidden = caption.text?.text.isEmpty != false
                 caption.needsDisplay = true
                 caption.setAccessibilityLabel(caption.text?.text)
@@ -350,7 +265,7 @@ struct TimelineCard: NSViewRepresentable {
                 album.isHidden = post.segment.pictures.isEmpty
                 let sources = post.segment.pictures
                 let widths = post.segment.pictureWidths
-                TimelineAlbum(sources: sources, openDetail: { [weak self] in
+                TimelineAlbum(sources: sources, dimensions: post.segment.dimensions, openDetail: { [weak self] in
                     guard let row = self?.row else { return }
                     row.library.show(.dynamicDetail(row.post.id))
                 }) { PhotoGallery.open(sources, at: $0, widths: widths) }.bind(album)
@@ -369,11 +284,13 @@ struct TimelineCard: NSViewRepresentable {
                 }
                 stripe.isHidden = highlights.isEmpty
             }
+            if row?.post.segment !== post.segment || row?.enabled != next.enabled {
+                author.bind(post.segment.author, library: next.library, enabled: next.enabled)
+            }
             row = next
             album.enabled = next.enabled
             topic.isEnabled = next.enabled
             caption.link = next.activate
-            author.isEnabled = next.enabled && post.mid > 0
             caption.isEnabled = next.enabled
             func button(
                 _ item: NSButton, _ name: String, _ symbol: String, _ count: Int, color: NSColor = .secondaryLabelColor
@@ -409,9 +326,7 @@ struct TimelineCard: NSViewRepresentable {
             let tagWidth = topic.isHidden ? 0 : min(topicWidth, width * 0.42)
             let available = width - tagWidth
             topic.frame = .init(x: available, y: 5, width: tagWidth, height: 22)
-            author.frame = .init(x: 0, y: 0, width: min(available, author.width), height: 32)
-            let x = author.frame.maxX + 7
-            date.frame = .init(x: x, y: 7, width: max(0, available - x), height: 19)
+            author.frame = .init(x: 0, y: 0, width: max(0, available - (tagWidth > 0 ? 8 : 0)), height: 32)
             var y: CGFloat = 32
             if !caption.isHidden, let size = caption.text?.measure(width) {
                 caption.frame = .init(origin: .init(x: 0, y: y + 9), size: size)

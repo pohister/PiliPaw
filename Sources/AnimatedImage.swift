@@ -42,7 +42,7 @@ final class ImageAsset {
             // stills, keeping text legible without exceeding a 4096² original.
             let ratio = Double(height) / Double(width)
             var edge = 4096.0
-            if ratio > 2.6 && (use == .album || CGImageSourceGetCount(source) == 1) {
+            if ratio > 2.6 && CGImageSourceGetCount(source) == 1 {
                 let side = limit == nil ? 4096.0 : (use == .album ? 2560.0 : 2048.0)
                 edge = min(limit == nil ? 32768 : 16384, side * sqrt(ratio))
             }
@@ -50,7 +50,8 @@ final class ImageAsset {
         }
         guard let poster = thumbnail(source, index: 0, limit: pixels) else { throw ClientError("无法解码图片") }
         let size = width > 0 && height > 0 ? CGSize(width: width, height: height) : nil
-        if use == .album {
+        let animation = AnimatedImage(source, data: data, limit: pixels)
+        if use == .album, animation == nil {
             // Only the top of a long strip is visible in a tile. Keep enough
             // for the gallery's first screen, without retaining the entire
             // decoder buffer through a CGImage subimage.
@@ -65,7 +66,6 @@ final class ImageAsset {
             guard let preview = context.makeImage() else { throw ClientError("无法生成长图预览") }
             return ImageAsset(preview, size: size, visibleFraction: CGFloat(rows) / CGFloat(poster.height))
         }
-        let animation = AnimatedImage(source, data: data, limit: pixels)
         let keep = originalFile && limit != nil && (poster.width != width || poster.height != height)
         return ImageAsset(poster, size: size, animation: animation, sourceData: keep ? data : nil)
     }

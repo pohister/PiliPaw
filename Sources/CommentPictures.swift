@@ -14,10 +14,7 @@ struct CommentPictureLayout {
         let third = (width - 2 * gap) / 3
         columns = pictures.count == 1 ? 1 : (pictures.count == 2 || pictures.count == 4 ? 2 : 3)
         if pictures.count == 1, let picture = pictures.first {
-            let ratio = picture.hasSize ? CGFloat(picture.height) / CGFloat(picture.width) : 1
-            let desired = ratio < 1 / 1.45 ? width : third * (ratio < 1.5 ? 2 : 1.5)
-            let w = picture.hasSize ? min(CGFloat(picture.width), desired) : desired
-            tile = CGSize(width: w, height: max(1, w * min(2.6, ratio)))
+            tile = CGSize(width: picture.width, height: picture.height).photoPreview(in: width)
         } else {
             let side = pictures.count == 2 ? (width - gap) / 2 : third
             tile = CGSize(width: side, height: side)

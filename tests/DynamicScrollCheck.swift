@@ -379,7 +379,7 @@ extension PagingCheck {
         let other: Object = ["type": "RICH_TEXT_NODE_TYPE_AT", "rid": 89, "text": "@一起散步"]
         let twins = PostInteraction(["type": 1, "desc": ["text": "@一起散步@一起散步",
             "rich_text_nodes": [user, mentioned, other]]])
-        try check(twins?.mentionLine?.runs.compactMap { $0.link?.lastPathComponent } == ["88", "89"],
+        try check(twins?.captionLine?.runs.compactMap { $0.link?.lastPathComponent } == ["88", "89"],
                   "精华评论里两个同名提及被合并")
         let feature: Object = ["type": 1, "desc": ["text": "松间月：@一起散步 周日去吗？",
             "rich_text_nodes": [user, mentioned, ["type": "RICH_TEXT_NODE_TYPE_TEXT", "text": " 周日去吗？"]]]]

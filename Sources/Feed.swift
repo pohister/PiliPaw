@@ -27,6 +27,7 @@ struct Feed: View {
                 ProgressView("正在加载…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = library.error, library.items.isEmpty {
                 FailureView(message: error, retry: library.reload)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if library.items.isEmpty {
                 ContentUnavailableView(
                     emptyTitle, systemImage: library.query.isEmpty ? library.section.icon : "magnifyingglass")

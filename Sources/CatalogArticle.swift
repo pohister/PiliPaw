@@ -179,6 +179,29 @@ struct ArticleReaction {
         } catch { self.error = error.localizedDescription }
     }
 }
+// A full Opus paragraph has no album tile. Advance just this layer, so the
+// surrounding text and the scroll position stay put as its frames change.
+private struct AnimatedPhoto: NSViewRepresentable {
+    let poster: CGImage
+    let animation: AnimatedImage
+    final class Surface: NSView {
+        var playback: Task<Void, Never>?
+        deinit { playback?.cancel() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> Surface {
+        let surface = Surface()
+        surface.wantsLayer = true
+        surface.layer?.contentsGravity = .resizeAspect
+        surface.layer?.contents = poster
+        surface.playback = Task { [weak surface] in
+            await animation.play(visible: { surface?.canAnimateImage == true }) { surface?.layer?.contents = $0 }
+        }
+        return surface
+    }
+    func updateNSView(_ view: Surface, context: Context) {}
+}
+
 struct CatalogPicture: View {
     let url: String
     var width = 1400
@@ -188,7 +211,13 @@ struct CatalogPicture: View {
     var body: some View {
         Group {
             if let image = loader.image {
-                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                if let animation = loader.asset?.animation {
+                    AnimatedPhoto(poster: image, animation: animation).id(ObjectIdentifier(image))
+                        .aspectRatio(CGFloat(image.width) / CGFloat(image.height), contentMode: .fit)
+                        .contentShape(Rectangle())
+                } else {
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                }
             } else if loader.unavailable {
                 Button("图片加载失败，点此重试") { Task { await loader.set(url, width: width, use: use) } }
             } else if let aspect {
@@ -280,7 +309,8 @@ struct ArticleView: View {
         return URL(string: "https://www.bilibili.com/read/cv" + String(aid))
     }
     private func photo(_ url: String, width: Int = 1400) -> some View {
-        CatalogPicture(url: url, width: width, aspect: model.article?.aspectRatios[url]).frame(maxWidth: .infinity)
+        CatalogPicture(url: url, width: width, aspect: model.article?.aspectRatios[url],
+                       use: model.article?.dynamic.isEmpty == false ? .picture : .still).frame(maxWidth: .infinity)
             .pointerHighlight().onTapGesture {
                 model.artwork = .artwork(model.article?.title ?? "专栏图片", url)
             }.help("预览或保存图片")
@@ -337,6 +367,10 @@ private struct ArticleNavigation: ViewModifier {
             .environment(
                 \.openURL,
                 OpenURLAction { url in
+                    if url.scheme == "piliplus-photos" {
+                        library.openPostPhotos(url)
+                        return .handled
+                    }
                     if url.scheme == "piliplus-vote", let number = Int(url.lastPathComponent), number > 0 {
                         let additional: Object = ["vote": ["vote_id": number]]
                         let dynamic: Object = ["module_dynamic": ["additional": additional]]

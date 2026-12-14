@@ -476,25 +476,16 @@ struct DynamicView: View {
     private func postHeader(_ post: Post) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Button {
-                    library.show(.author(post.mid))
-                } label: {
-                    HStack(spacing: 8) {
-                        Avatar(url: post.avatar, diameter: 32, badge: post.badges.avatar)
-                        MemberName(name: post.name, vip: post.vip, level: post.badges.level).font(.headline).lineLimit(1)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(ReplyTextStyle()).disabled(post.mid <= 0)
+                PostAuthor(library: library, member: post.segment.author).frame(maxWidth: .infinity)
                 if post.original != nil {
                     Label("转发", systemImage: "arrowshape.turn.up.right")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Text(post.date).foregroundStyle(.secondary)
                 if post.pinned { Image(systemName: "pin.fill").help("置顶") }
                 if post.isPrivate { Image(systemName: "lock.fill").help("仅自己可见") }
-                Spacer()
                 if let tag = post.topic, tag.id != model.topic?.id {
                     Button("#" + tag.name + "#") { model.readingTopic = tag }
-                        .buttonStyle(.plain).foregroundStyle(.blue)
+                        .buttonStyle(.plain).foregroundStyle(.blue).lineLimit(1)
                 }
                 if let tribe = post.tribe {
                     if initialID == nil { caption(tribe.name + "小站", post: post).foregroundStyle(.secondary) }
@@ -515,16 +506,8 @@ struct DynamicView: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
                     if !post.originalAuthor.isEmpty {
-                        Button { library.show(.author(post.originalMID)) } label: {
-                            HStack(spacing: 7) {
-                                Avatar(url: post.originalAvatar, diameter: 24, badge: post.originalBadges.avatar)
-                                MemberName(name: post.originalAuthor, vip: post.originalVIP, level: post.originalBadges.level)
-                                    .fontWeight(.medium).lineLimit(1)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(ReplyTextStyle()).disabled(post.originalMID <= 0)
-                    }
-                    Text(post.originalDate).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
+                        PostAuthor(library: library, member: original.author).frame(maxWidth: .infinity)
+                    } else { Spacer() }
                     Label("原动态", systemImage: "quote.opening").font(.caption).foregroundStyle(.secondary)
                 }
                 segmentBody(original, post: post, original: true)
@@ -546,6 +529,7 @@ struct DynamicView: View {
             }
             ForEach(range, id: \.self) { i in
                 SocialReadingPart(library: library, part: article.body[i], aspectRatios: article.aspectRatios,
+                                  pictureWidths: article.pictureWidths,
                                   openPhoto: { article.openPhoto(in: i, offset: $0) },
                                   openTopic: { model.readingTopic = $0 })
             }
@@ -559,7 +543,7 @@ struct DynamicView: View {
                 caption(segment.text, post: post).fixedSize(horizontal: false, vertical: true)
             }
             if !segment.pictures.isEmpty {
-                TimelineAlbum(sources: segment.pictures, openDetail: initialID == nil ? {
+                TimelineAlbum(sources: segment.pictures, dimensions: segment.dimensions, openDetail: initialID == nil ? {
                     library.show(.dynamicDetail(post.id))
                 } : nil) { index in
                     PhotoGallery.open(post.pictures, at: index + (original ? post.segment.pictures.count : 0),
@@ -662,12 +646,19 @@ struct DynamicView: View {
                                         .fontWeight(.medium).lineLimit(1)
                                 }.buttonStyle(ReplyTextStyle()).disabled(row.mid <= 0)
                             }
-                            if let line = row.mentionLine {
+                            if let line = row.captionLine {
                                 PostLineView(library: library, line: line, openTopic: { model.readingTopic = $0 },
                                              detail: initialID == nil ? post.id : nil)
                                     .foregroundStyle(.secondary).lineLimit(3)
                             } else {
                                 caption(row.text, post: post).foregroundStyle(.secondary).lineLimit(3)
+                            }
+                        }
+                        if !row.pictures.isEmpty {
+                            let sources = row.pictures.map(\.url)
+                            TimelineAlbum(sources: sources, dimensions: row.pictures.map(\.dimensions),
+                                          openDetail: initialID == nil ? { library.show(.dynamicDetail(post.id)) } : nil) {
+                                PhotoGallery.open(sources, at: $0, widths: row.pictures.map(\.width))
                             }
                         }
                     }

@@ -210,10 +210,7 @@ actor BiliService {
                 if category != "0" { return try await liveChannel(page: page, parent: category, area: span) }
                 return try await liveFeed(page: page)
             case .series, .film, .documentary, .cartoon, .tv, .variety:
-                let types: [SectionID: Int] = [
-                    .series: 1, .film: 2, .documentary: 3, .cartoon: 4, .tv: 5, .variety: 7,
-                ]
-                return try await seasons(page: page, type: types[section]!)
+                return try await seasons(page: page, category: section.seasonCategory!, order: order, ascending: span == "1")
             case .followingAnime, .followingFilms:
                 guard let user else { throw ClientError("请登录后查看追番追剧") }
                 let data = try await request(
@@ -273,6 +270,19 @@ actor BiliService {
                 rows = data.items("list")
                 if data["no_more"] as? Bool == true { next = nil }
             case .ranking:
+                if let season = SeasonCategory.all.first(where: { $0.rankingID == category }) {
+                    let anime = season.section == .series
+                    let result = try await request(
+                        anime ? "/pgc/web/rank/list" : "/pgc/season/rank/web/list",
+                        ["day": "3", "season_type": String(season.id)], signed: true
+                    ).object(anime ? "result" : "data")
+                    let videos = result.items("list").compactMap { row -> Video? in
+                        guard row.int("season_id") > 0 else { return nil }
+                        return Video(id: "ss" + row.text("season_id"), title: row.text("title"), cover: https(row.text("cover")),
+                                     author: row.object("new_ep").text("index_show"), views: row.object("stat").int("view"))
+                    }
+                    return Page(videos: videos, next: nil)
+                }
                 let pageURL = "https://www.bilibili.com/v/popular/rank/all"
                 try await loadPage(URL(string: pageURL)!)
                 let data = try await request(
@@ -637,12 +647,12 @@ extension BiliService {
         throw ClientError("当前账号没有可用的直播流")
     }
 
-    private func seasons(page: Int, type: Int) async throws -> Page {
+    private func seasons(page: Int, category: SeasonCategory, order: String, ascending: Bool) async throws -> Page {
         let root = try await request(
             "/pgc/season/index/result",
             [
-                "season_type": String(type), "page": String(page), "pagesize": "24", "type": "1", "order": "2",
-                "sort": "0",
+                "season_type": String(category.id), "page": String(page), "pagesize": "24", "type": "1",
+                "order": category.order(order), "sort": ascending && order != "4" ? "1" : "0",
             ])
         let data = root.object("data").isEmpty ? root.object("result") : root.object("data")
         let rows = data.items("list").compactMap { row -> Video? in
@@ -744,22 +754,21 @@ extension BiliService {
     func liveChannel(page: Int, parent: String, area: String) async throws -> Page {
         let following = parent == "following"
         let host = "api.live.bilibili.com"
+        let size = following ? 9 : 30
         let data: Object
         if following {
             data = try await request(
                 "/xlive/web-ucenter/user/following",
-                ["page": "\(page)", "page_size": "9", "ignoreRecord": "1", "hit_ab": "true"],
+                ["page": "\(page)", "page_size": "\(size)", "ignoreRecord": "1", "hit_ab": "true"],
                 host: host, referer: "https://live.bilibili.com/"
             ).object("data")
         } else {
-            let address = "https://live.bilibili.com/p/eden/area-tags?parentAreaId=\(parent)&areaId=\(area)"
-            if page == 1 { try await loadPage(URL(string: address)!) }
             data = try await request(
-                "/xlive/web-interface/v1/second/getList",
+                "/room/v3/area/getRoomList",
                 [
-                    "parent_area_id": parent, "area_id": area, "page": "\(page)", "page_size": "30",
+                    "parent_area_id": parent, "area_id": area, "page": "\(page)", "page_size": "\(size)",
                     "platform": "web", "sort_type": "online",
-                ], signed: true, host: host, referer: address
+                ], host: host, referer: "https://live.bilibili.com/"
             ).object("data")
         }
         let list = data.items("list")
@@ -771,7 +780,7 @@ extension BiliService {
                 id: "live:" + row.text("roomid"), title: row.text("title"), cover: https(cover),
                 author: row.text("uname"), views: row.int("online"))
         }
-        let more = following ? page * 9 < data.int("live_count") : data.int("has_more") == 1
+        let more = !list.isEmpty && page * size < data.int(following ? "live_count" : "count")
         return Page(videos: rows, next: more ? String(page + 1) : nil)
     }
 }
