@@ -11,6 +11,7 @@ struct RoleBinding {
     let identity: String
     let profile: Profile
     let api: BiliService
+    let follows: CreatorFollows
 }
 
 struct AccountRoleSettings: View {

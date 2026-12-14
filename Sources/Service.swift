@@ -605,9 +605,7 @@ extension BiliService {
         let rows = root.items("data").compactMap { row -> Video? in
             guard row.int("roomid") > 0 else { return nil }
             let cover = row.text("user_cover").isEmpty ? row.text("system_cover") : row.text("user_cover")
-            return Video(
-                id: "live:" + row.text("roomid"), title: row.text("title"), cover: https(cover),
-                author: row.text("uname"), views: row.int("online"))
+            return Self.liveCard(row, cover: cover, following: false)
         }
         return Page(videos: rows, next: rows.count >= 24 ? String(page + 1) : nil)
     }
@@ -776,11 +774,18 @@ extension BiliService {
             guard row.int("roomid") > 0, !following || row.int("live_status") == 1 else { return nil }
             let cover =
                 ["cover", "room_cover", "user_cover", "system_cover"].map(row.text).first { !$0.isEmpty } ?? ""
-            return Video(
-                id: "live:" + row.text("roomid"), title: row.text("title"), cover: https(cover),
-                author: row.text("uname"), views: row.int("online"))
+            return Self.liveCard(row, cover: cover, following: following)
         }
         let more = !list.isEmpty && page * size < data.int(following ? "live_count" : "count")
         return Page(videos: rows, next: more ? String(page + 1) : nil)
+    }
+
+    private static func liveCard(_ row: Object, cover: String, following: Bool) -> Video {
+        var video = Video(id: "live:" + row.text("roomid"), title: row.text("title"), cover: https(cover),
+                          author: row.text("uname"), views: row.int("online"))
+        if row.int("uid") > 0 { video.mid = row.int("uid") }
+        video.applyRecommendationLabels(row)
+        if following { video.followedCreator = true }
+        return video
     }
 }

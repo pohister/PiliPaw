@@ -24,6 +24,8 @@ private final class SpaceFixture: URLProtocol {
             data = ["wbi_img": ["img_url": key, "sub_url": key]]
         case "/x/web-interface/card":
             data = ["card": ["name": "示例作者", "sign": "记录城市与自然的声音"], "archive_count": empty ? 0 : 36, "follower": 53421]
+        case "/x/relation/relations":
+            data = ["42": ["attribute": 0]]
         case "/x/space/wbi/arc/search":
             let titles = ["清晨的山谷", "沿江散步", "日落时分", "城市天际线", "海岛的夏天", "雨后的森林"]
             let second = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
@@ -264,5 +266,116 @@ extension PagingCheck {
         try check(library.scrollTarget == "home" && library.scrollOffset == 28 && library.selecting
                   && library.selection == ["home"] && library.items.map(\.id) == ["home"], "空间影响主窗口选择或位置")
         print("PASS inline channel, cached video return, stable pagination and main selection/scroll isolation")
+    }
+}
+
+private final class FollowFixture: URLProtocol {
+    private static let lock = NSLock()
+    private static var groups = [[Int]]()
+    static var reads: [[Int]] { lock.withLock { groups } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, url.path == "/x/relation/relations", request.httpMethod == "GET",
+              let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let ids = fields.first(where: { $0.name == "fids" })?.value else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let batch = ids.split(separator: ",").compactMap { Int($0) }.sorted()
+        let first = Self.lock.withLock { Self.groups.append(batch); return Self.groups.count == 1 }
+        let data: Object = first ? ["102": ["attribute": 2], "104": ["attribute": 6]] : [:]
+        let bytes = try! JSONSerialization.data(withJSONObject: ["code": 0, "data": data])
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+            headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension PagingCheck {
+    static func videoLabels() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FollowFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let library = Library(api: BiliService(session: session))
+        library.account = Profile(name: "甲", avatar: "", mid: 11)
+        let reasons = ["点赞飙升", "百万播放", "", "这是一条特别长的推荐原因，不能挤掉昵称", ""]
+        var videos = reasons.enumerated().map { i, reason -> Video in
+            var input: Object = ["bvid": "BV000000000\(i)", "title": "视频 \(i + 1)", "duration": 204,
+                "owner": ["mid": i == 4 ? 102 : 101 + i, "name": i == 3 ? "给昵称预留足够位置的作者" : "作者\(i + 1)"],
+                "rcmd_reason": ["content": reason], "stat": ["view": 18202]]
+            if i == 0 { input["is_followed"] = 1 }
+            return Video.space(input)!
+        }
+        videos.append(Video(id: "ss10", title: "番剧", author: "更新至第 10 集"))
+        for i in videos.indices where videos[i].showsUploader {
+            videos[i].spaceInfo = SpaceVideoInfo(published: 1750000000, danmaku: 109, comments: 127, views: 18202)
+        }
+        library.section = .hot
+        library.items = videos
+        let window = host(VideoGrid(library: library).background(Color.white))
+        defer { window.orderOut(nil) }
+        func labels(_ target: NSWindow) throws -> [String] {
+            guard let doc = find(target.contentView!)?.documentView else { throw ClientError("未挂载网格") }
+            return doc.subviews.compactMap { ($0 as? NSButton)?.accessibilityLabel() }
+        }
+        func snapshot(_ target: NSWindow, _ name: String) async throws {
+            guard let path = ProcessInfo.processInfo.environment["PILI_VIDEO_LABELS"] else { return }
+            let shot = Process()
+            shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            shot.arguments = ["-x", "-o", "-l\(target.windowNumber)", path + "/" + name + ".png"]
+            try shot.run()
+            while shot.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+            try check(shot.terminationStatus == 0, "无法记录视频卡片")
+        }
+        try await Task.sleep(for: .milliseconds(420))
+        func verify(_ target: NSWindow) throws {
+            let text = try labels(target)
+            try check(text.contains("视频 1，点赞飙升，已关注，UP主 作者1")
+                && text.contains("视频 2，百万播放，已关注，UP主 作者2")
+                && text.contains("视频 3，UP主 作者3") && text.contains("视频 5，已关注，UP主 作者5")
+                && text.contains { $0.contains("已关注，UP主 给昵称") }
+                && text.contains("番剧，更新至第 10 集"), "标记不正确 \(text)")
+        }
+        try verify(window)
+        try await snapshot(window, "hot")
+        for section in [SectionID.ranking, .weekly, .precious, .history, .later, .favorites, .saved, .home] {
+            library.section = section
+            try await Task.sleep(for: .milliseconds(45))
+            try verify(window)
+        }
+        library.query = "示例搜索"
+        try await Task.sleep(for: .milliseconds(100))
+        try verify(window)
+        let space = SpaceGridPage(videos: videos, position: .init(), more: false, load: {})
+        let other = host(VideoGrid(library: library, space: space))
+        defer { other.orderOut(nil) }
+        other.appearance = NSAppearance(named: .darkAqua)
+        try await Task.sleep(for: .milliseconds(300))
+        try verify(other)
+        try await snapshot(other, "space")
+        try check(FollowFixture.reads == [[102, 103, 104]], "已知或重复作者被重新查询 \(FollowFixture.reads)")
+        print("PASS badges on home, hot, ranking, weekly, precious, history, later, favorites, saved, search and space")
+        let rows = host(VStack(alignment: .leading) {
+            ForEach(videos.prefix(4)) { video in
+                RelatedVideoRow(library: library, item: RelatedVideo(video: video, date: "2026-12-14", danmaku: 109))
+            }
+        }.padding().frame(width: 393).background(Color(nsColor: .windowBackgroundColor)))
+        try await Task.sleep(for: .milliseconds(180))
+        try await snapshot(rows, "related")
+        rows.orderOut(nil)
+        library.creatorFollows.update(102, followed: false)
+        try await Task.sleep(for: .milliseconds(85))
+        for grid in [window, other] {
+            try check(try labels(grid).contains("视频 2，百万播放，UP主 作者2"), "取消关注没有同步")
+        }
+        library.account = Profile(name: "乙", avatar: "", mid: 12)
+        try await Task.sleep(for: .milliseconds(340))
+        try check(FollowFixture.reads.count == 2 && !labels(window).contains { $0.contains("已关注，UP主 给昵称") },
+                  "切换账号后复用了上一账号的关注")
+        print("PASS one batch per account for three distinct missing IDs, cross-window change and account reset")
     }
 }

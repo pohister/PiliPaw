@@ -340,10 +340,15 @@ struct AuthorLink: View {
     let avatar: String
     let name: String
     var diameter: CGFloat = 32
+    var uploader = false
 
     private var label: some View {
         HStack(spacing: 8) {
             Avatar(url: avatar, diameter: diameter)
+            if uploader {
+                Image(nsImage: BadgeArt.uploaderOutline).renderingMode(.template)
+                    .foregroundStyle(.secondary).accessibilityLabel("UP 主")
+            }
             Text(verbatim: name).lineLimit(1)
         }.contentShape(Rectangle())
     }

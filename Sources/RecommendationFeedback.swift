@@ -14,7 +14,6 @@ extension Video {
         video.author = args.text("up_name")
         if args.int("up_id") > 0 { video.mid = args.int("up_id") }
         video.recommendationZone = args.text("tname")
-        video.applyRecommendationLabels(row)
         let count = row.text("cover_left_text_1")
         let scale = count.hasSuffix("亿") ? 1e8 : count.hasSuffix("万") ? 1e4 : 1
         if let n = Double(count.trimmingCharacters(in: CharacterSet(charactersIn: "万亿 "))), n >= 0 && n < 1e10 {

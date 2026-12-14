@@ -173,7 +173,6 @@ struct Video: Identifiable, Codable, Hashable {
         let names = [row.text("tname"), row.text("tname_v2"), row.object("args").text("tname")]
             .filter { !$0.isEmpty }
         if !names.isEmpty { video.recommendationZone = names.joined(separator: " ") }
-        video.applyRecommendationLabels(row)
         return video
     }
 
@@ -183,7 +182,10 @@ struct Video: Identifiable, Codable, Hashable {
         let raw = row["rcmd_reason"] as? String ?? row.object("rcmd_reason").text("content")
         let reason = raw.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
         let follow = reason == "已关注" || reason == "新关注"
-        followedCreator = follow ? true : Int(row.text("is_followed")).map { $0 == 1 }
+        let owner = row.object("owner"), upper = row.object("upper")
+        let flags = [row.text("is_followed"), row.text("is_follow"), owner.text("is_followed"),
+                     owner.text("is_follow"), upper.text("is_followed"), upper.text("is_follow")]
+        followedCreator = follow ? true : flags.lazy.compactMap(Int.init).first.map { $0 == 1 }
         recommendationReason = follow || reason.isEmpty || reason == "竖屏" ? nil : reason
     }
 
@@ -227,6 +229,7 @@ struct Video: Identifiable, Codable, Hashable {
                 author: upper.text("name"), views: data.object("cnt_info").int("play"), duration: data.int("duration")
             )
             if upper.int("mid") > 0 { mid = upper.int("mid") }
+            applyRecommendationLabels(data)
             return
         }
         let history = data.object("history")
@@ -253,10 +256,20 @@ struct Video: Identifiable, Codable, Hashable {
         ].first { $0 > 0 }
         resume = Double(max(0, data.int("progress")))
         cid = max(data.int("cid"), history.int("cid"))
+        applyRecommendationLabels(data)
     }
 
     var live: Bool { id.hasPrefix("live:") }
     var season: Bool { id.hasPrefix("ss") || id.hasPrefix("ep") }
+    // Season cards use the author field for progress or an episode subtitle.
+    var showsUploader: Bool { !author.isEmpty && !season && !id.hasPrefix("/") }
+    // Shared bookmarks, history and downloads can outlive the account
+    // that originally received this card.
+    var localCopy: Video {
+        var copy = self
+        copy.followedCreator = nil
+        return copy
+    }
     var link: URL? {
         if articleID != nil { return URL(string: "https://www.bilibili.com/read/" + id) }
         if id.hasPrefix("course:") { return URL(string: "https://www.bilibili.com/cheese/play/ep" + id.dropFirst(7)) }

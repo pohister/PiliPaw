@@ -79,7 +79,8 @@ final class PagingFixture: URLProtocol {
             ["bvid": String(format: "BV%010d", index * 100 + i), "title": "Page \(index) item \(i)"]
         }
         let body = try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["list": rows, "no_more": index >= 9]])
-        Thread.sleep(forTimeInterval: 0.025)
+        let slowPage = index == 2 && CommandLine.arguments.contains("--pull")
+        Thread.sleep(forTimeInterval: slowPage ? 0.38 : 0.025)
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
@@ -489,10 +490,12 @@ final class PagingFixture: URLProtocol {
         let discussion = CommandLine.arguments.contains("--discussion")
         let threadScroll = CommandLine.arguments.contains("--thread-scroll")
         if threadScroll { NSApp.setActivationPolicy(.accessory) }
-        if taps || profile || discussion || threadScroll || CommandLine.arguments.contains("--scroll-hit") {
+        let labels = CommandLine.arguments.contains("--video-labels")
+        if taps || profile || discussion || labels || threadScroll || CommandLine.arguments.contains("--scroll-hit") {
             Task { @MainActor in
                 do {
-                    if threadScroll { try await measureThread() }
+                    if labels { try await videoLabels() }
+                    else if threadScroll { try await measureThread() }
                     else if discussion { try await discussionWindows() }
                     else if profile { try await space() }
                     else if taps { try await dynamicTaps() }

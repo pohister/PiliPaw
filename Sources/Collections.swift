@@ -144,7 +144,7 @@ struct ShelvesView: View {
                                     .rect(cornerRadius: 8)).pointerHighlight()
                                 Text(video.title).lineLimit(2)
                                 Spacer()
-                                Text(video.author).foregroundStyle(.secondary).lineLimit(1)
+                                VideoByline(video: video, follows: library.creatorFollows)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }

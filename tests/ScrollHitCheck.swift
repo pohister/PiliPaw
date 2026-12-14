@@ -331,11 +331,13 @@ extension PagingCheck {
         player.comments[2] = Comment.parse(["rpid": 3, "mid": 789, "like": 3, "member": [
             "uname": "评论用户 3", "vip": ["vipStatus": 1], "level": 2], "content": ["message": "评论正文"]])
         player.moreComments = false
-        player.related = (1...16).compactMap { i in
-            RelatedVideo(["bvid": "BV" + String(format: "%010d", i + 1), "title": "推荐视频第 \(i) 集，标题长时显示两行",
+        player.related = (1...16).compactMap { i -> RelatedVideo? in
+            var row: Object = ["bvid": "BV" + String(format: "%010d", i + 1), "title": "推荐视频第 \(i) 集，标题长时显示两行",
                 "owner": ["mid": 456, "name": "推荐视频作者", "face": "fixture:author"], "pic": "fixture:cover",
                 "duration": 75, "stat": ["view": 318256, "danmaku": 1456],
-                "pubdate": 1710000000, "rights": ["is_cooperation": i % 2]])
+                "pubdate": 1710000000, "rights": ["is_cooperation": i % 2]]
+            if i == 1 { row["rcmd_reason"] = "点赞飙升"; row["is_followed"] = 1 }
+            return RelatedVideo(row)
         }
         let window = host(WatchView(library: library, player: player).pointerControls().background(Color.white).environment(\.colorScheme, .light))
         defer { library.presentation.closeAll(); window.orderOut(nil) }
@@ -1016,6 +1018,54 @@ extension PagingCheck {
         print("pull requests", PagingFixture.requests)
         try check(PagingFixture.requests == [1,1] && library.items.count == 40, "下拉未刷新或重复插入")
         print("PASS 68/69 release, 103.5 clamp, live height, disable during snap and one request after snap")
+        // Incomplete phase sequences can occur when a surface acquires
+        // focus or the first page finishes loading under the fingers.
+        func verifyPull(_ name: String, _ gesture: () -> Void) async throws {
+            move(0)
+            let before = PagingFixture.requests.count
+            gesture()
+            try await Task.sleep(for: .milliseconds(320))
+            try check(PagingFixture.requests.count == before + 1 && PagingFixture.requests.last == 1,
+                      "\(name) 没有且仅有一次刷新")
+            print("PASS", name)
+        }
+        try await verifyPull("first observed change") {
+            event(.changed, 29); event(.changed, 40); event(.ended, 0)
+        }
+        try await verifyPull("release delta") {
+            event(.began, 25); event(.changed, 40); event(.ended, 4)
+        }
+        try await verifyPull("coalesced release and momentum") {
+            event(.began, 29); event(.changed, 40); event(.ended, 0, inertia: .began)
+            event([], 160, inertia: .changed); event([], 0, inertia: .ended)
+        }
+        try await verifyPull("direct momentum handoff") {
+            event(.began, 10); event(.changed, 60); event([], 40, inertia: .began); event([], 0, inertia: .ended)
+        }
+        try await verifyPull("slight diagonal start") {
+            event(.began, 4, dx: 5); event(.changed, 90); event(.ended, 0)
+        }
+        try await verifyPull("release before the clip reflects a fast scroll to the top") {
+            move(36)
+            event(.began, 105); event(.ended, 0)
+            move(0)
+        }
+        let settled = PagingFixture.requests.count
+        event(.began, 0); event(.changed, 120); event(.cancelled, 0)
+        event(.began, 30); event([], 100, inertia: .began); event([], 0, inertia: .ended)
+        event(.began, 0, dx: 18); event(.changed, 90); event(.ended, 0)
+        event(.began, 25); event([], 120); event(.ended, 0)
+        try await Task.sleep(for: .milliseconds(260))
+        try check(PagingFixture.requests.count == settled, "取消、横滑或惯性超出阈值时误触发刷新")
+        print("PASS cancellation, horizontal gesture and momentum excluded")
+        library.loadMore()
+        try await Task.sleep(for: .milliseconds(65))
+        try check(library.loading && library.canPullRefresh, "续页期间不能主动刷新")
+        event(.began, 40); event(.changed, 50); event(.ended, 0)
+        try await Task.sleep(for: .milliseconds(710))
+        try check(PagingFixture.requests.suffix(2) == [2, 1] && library.items.count == 40 &&
+                  !library.loading && !library.refreshing, "续页覆盖了主动刷新或游标未复位")
+        print("PASS manual pull during a slow continuation")
         move(613)
         let old = view.contentView.bounds.minY
         let saved = library.scrollTarget
@@ -1079,6 +1129,19 @@ extension PagingCheck {
         library.refreshHead()
         try await verifyTop(6, "manual update")
         print("PASS manual refresh resets the timeline for unchanged IDs")
-
+        posts.busy = true
+        library.refreshHead()
+        try await Task.sleep(for: .milliseconds(40))
+        try check(library.refreshing && PagingFixture.followRequests == 6, "动态续页未完成就重新请求")
+        posts.busy = false
+        try await verifyTop(7, "during timeline load")
+        posts.busy = true
+        library.refreshHead()
+        try await Task.sleep(for: .milliseconds(40))
+        library.select(.saved)
+        posts.busy = false
+        try await Task.sleep(for: .milliseconds(160))
+        try check(PagingFixture.followRequests == 7 && !library.refreshing, "离开后仍有待执行的刷新")
+        print("PASS pending timeline refresh, navigation cancels it")
     }
 }

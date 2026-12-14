@@ -706,7 +706,8 @@ struct ContentReplies<Original: View>: View {
     let oid: Int
     let revision: Int
     let refreshPost: (() -> Void)?
-    let startAtComments: Bool
+    private let startAtComments: Bool
+    private var position: State<ScrollPosition>
     let player: Playback?
     let original: () -> Original
     @StateObject private var model: SheetState
@@ -719,7 +720,10 @@ struct ContentReplies<Original: View>: View {
         self.oid = oid
         self.revision = revision
         self.refreshPost = refreshPost
-        self.startAtComments = startAtComments
+        self.startAtComments = startAtComments && type > 0 && oid > 0
+        self.position = State(initialValue: self.startAtComments
+            ? ScrollPosition(id: DiscussionAnchor.comments, anchor: .top)
+            : ScrollPosition())
         self.player = player
         self.original = original
         _model = StateObject(wrappedValue: SheetState(parent: parent, api: library.api))
@@ -873,17 +877,33 @@ struct ContentReplies<Original: View>: View {
             .modifier(ThreadPaging(page: model.page, count: rows.count,
                 ready: enabled && model.more && !model.busy && model.error == nil, load: { fetch() }))
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    original()
-                    if enabled { replies(rows, threaded: []) }
-                }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+            GeometryReader { viewport in
+                ScrollView {
+                    if startAtComments {
+                        // Measure the actual post, not an estimated lazy height.
+                        // Reserve a viewport for the target even before page one.
+                        VStack(alignment: .leading, spacing: 14) {
+                            original()
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                replies(rows, threaded: [])
+                            }.scrollTargetLayout()
+                                .frame(minHeight: max(0, viewport.size.height - 16), alignment: .topLeading)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            original()
+                            if enabled { replies(rows, threaded: []) }
+                        }.scrollTargetLayout().frame(maxWidth: .infinity, alignment: .leading).padding(16).id(DiscussionAnchor.top)
+                    }
+                }
+                .defaultScrollAnchor(startAtComments ? .bottom : nil, for: .initialOffset)
+                .scrollPosition(position.projectedValue, anchor: .top)
+                .automaticPaging(id: [type, oid, model.sort, library.account?.mid ?? 0],
+                    more: enabled && model.page > 0 && model.more, busy: model.busy, error: model.error,
+                    prepare: { model.prepareComments(oid, in: library, type: type) }
+                ) { fetch() }
+                .modifier(CommentSteps(entries: rows))
             }
-            .automaticPaging(id: [type, oid, model.sort, library.account?.mid ?? 0],
-                more: enabled && model.page > 0 && model.more, busy: model.busy, error: model.error,
-                prepare: { model.prepareComments(oid, in: library, type: type) }
-            ) { fetch() }
-            .modifier(CommentSteps(entries: rows, startAtComments: startAtComments && (model.page > 0 || model.error != nil)))
         }
     }
 

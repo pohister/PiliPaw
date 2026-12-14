@@ -50,6 +50,8 @@ enum HistoryKind: String, CaseIterable, Identifiable {
         }
         var video = Video(id: id, title: row.text("title").decodingHTMLEntities(), cover: https(row.text("cover")),
                           author: row.text("author_name"), duration: row.int("duration"))
+        if row.int("author_mid") > 0 { video.mid = row.int("author_mid") }
+        video.applyRecommendationLabels(row)
         if kid > 0 { video.historyKey = kind + "_" + String(kid) }
         video.resume = Double(max(0, row.int("progress")))
         video.cid = h.int("cid")

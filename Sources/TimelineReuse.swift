@@ -66,6 +66,11 @@ struct TimelineCard: NSViewRepresentable {
             addSubview(cell)
         }
         required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            // Return the gaps between controls to the post's background.
+            let hit = super.hitTest(point)
+            return hit is NSButton || hit is TimelineAlbum.Album ? hit : nil
+        }
         func bind(_ next: TimelineCard) {
             #if SCROLL_CHECK
                 let start = CACurrentMediaTime()

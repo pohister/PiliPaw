@@ -215,6 +215,11 @@ extension PagingCheck {
             guard case .author(32)? = try await clickRow(point.0, point.1) else { throw ClientError("作者入口被遮挡") }
         }
         guard case .dynamicDetail("135", false)? = try await clickRow(35, 104) else { throw ClientError("正文未打开详情") }
+        for (x, y) in [(780, 72), (780, 101), (782, 119), (780, 299), (420, 311)] {
+            guard case .dynamicDetail("135", false)? = try await clickRow(x, y) else {
+                throw ClientError("动态空白未打开详情 \(x),\(y)")
+            }
+        }
         guard case .dynamicDetail("135", true)? = try await clickRow(123, 299) else { throw ClientError("评论入口被遮挡") }
         guard case .dynamicDetail("135", false)? = try await clickRow(780, 210), ReadingPanel.openWindows.isEmpty else {
             throw ClientError("配图右侧留白未单独打开动态详情")
@@ -238,10 +243,13 @@ extension PagingCheck {
             guard let album = window.inputView(TimelineAlbum.Album.self), album.frame.width > 480 else {
                 throw ClientError("转发的图片右侧没有可点击区域")
             }
-            let pt = album.convert(NSPoint(x: album.bounds.maxX - 20, y: 70), to: nil)
-            guard case .dynamicDetail(let target, false)? = try await clickRow(Int(pt.x), Int(740 - pt.y)),
-                  target == id, ReadingPanel.openWindows.count == 1 else {
-                throw ClientError("相同配图的转发动态留白跳转了旧窗口或原作者")
+            for p in [NSPoint(x: album.bounds.maxX - 20, y: 70), NSPoint(x: 158, y: 70),
+                      NSPoint(x: album.bounds.maxX - 150, y: -23)] {
+                let pt = album.convert(p, to: nil)
+                guard case .dynamicDetail(let target, false)? = try await clickRow(Int(pt.x), Int(740 - pt.y)),
+                      target == id, ReadingPanel.openWindows.count == 1 else {
+                    throw ClientError("转发动态留白没有单独打开当前动态 \(p)")
+                }
             }
         }
         print("PASS reposts reusing the same pictures open the current post")
@@ -270,7 +278,11 @@ extension PagingCheck {
         }
         try check(!TimelineCard.supports(item, owner: nil, disputes: false), "视频应沿用完整的播放卡片")
         try check(item.video?.cover == cover, "封面未保留")
-        guard case nil = try await clickRow(690, 148) else { throw ClientError("点击视频右侧留白误触播放") }
+        for (x, y) in [(690, 148), (420, 72), (930, 103)] {
+            guard case .dynamicDetail("138", false)? = try await clickRow(x, y) else {
+                throw ClientError("视频动态右侧未打开详情 \(x),\(y)")
+            }
+        }
         print("PASS video metadata and whitespace")
         guard case .dynamicDetail("138", false)? = try await clickRow(35, 104) else { throw ClientError("视频配文未打开详情") }
         guard case .playback(let selected, nil)? = try await clickRow(179, 148), selected.id == item.video?.id else {
@@ -327,6 +339,13 @@ extension PagingCheck {
         try check(blocked.video == nil && blocked.segment.accessCard?.hint == "充电后可见" &&
                   blocked.segment.accessCard?.destination?.absoluteString == "https://www.bilibili.com/h5/upower/",
                   "受限动态缺少站点提示或入口")
+        posts.items = [blocked]
+        try await Task.sleep(for: .milliseconds(160))
+        for (x, y) in [(610, 148), (80, 163), (35, 152)] {
+            guard case .dynamicDetail("142", false)? = try await click(x, y) else {
+                throw ClientError("充电提示未打开详情 \(x),\(y)")
+            }
+        }
         let notice = Post(row(["upower_common": ["id_str": "170001", "title": "活动", "jump_url": "//example.com/"]]))!
         try check(notice.video == nil && notice.segment.accessCard?.destination == nil, "把活动 ID 当作视频或跳到站外")
         print("PASS charged archive, repost ownership, upower video target, locked notice and official link")

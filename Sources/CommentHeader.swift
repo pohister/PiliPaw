@@ -131,6 +131,10 @@ struct MemberHeading {
     private var mid = 0
     private weak var library: Library?
     override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return inline && hit === self ? nil : hit
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)

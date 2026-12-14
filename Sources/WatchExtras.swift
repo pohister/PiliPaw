@@ -242,7 +242,7 @@ struct QueueView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: item.title).fontWeight(.medium).lineLimit(2)
                         if !item.author.isEmpty {
-                            Text(verbatim: item.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            VideoByline(video: item, follows: library.creatorFollows).font(.caption)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(.vertical, 4).contentShape(Rectangle())

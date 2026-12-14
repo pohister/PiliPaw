@@ -28,6 +28,21 @@ import Foundation
         try check(app("  热门  ").recommendationReason == "热门" && app("竖屏").recommendationReason == nil
                   && app(NSNull()).recommendationReason == nil, "App 推荐理由")
         print("PASS web, desktop and app recommendation labels")
+        let video = Video(["bvid": "BV3", "title": "热门", "owner": ["name": "小明", "is_followed": true],
+                           "rcmd_reason": ["content": "点赞飙升"]])!
+        let favorite = Video(["bv_id": "BV4", "title": "收藏", "upper": ["name": "小林", "is_follow": 1],
+                              "rcmd_reason": "已关注"])!
+        let history = HistoryKind.all.video(["history": ["bvid": "BV5"], "title": "历史", "author_name": "小丽",
+                                              "author_mid": 18, "rcmd_reason": "热门"])!
+        try check(video.showsUploader && video.followedCreator == true && video.recommendationReason == "点赞飙升"
+                  && favorite.showsUploader && favorite.followedCreator == true && favorite.recommendationReason == nil
+                  && history.mid == 18 && history.showsUploader && history.recommendationReason == "热门",
+                  "普通视频和历史没有保留作者提示")
+        try check(!Video(id: "ss8", title: "番剧", author: "更新至第 8 集").showsUploader
+                  && !Video(id: "BV6", title: "未知作者").showsUploader, "把分集进度或空名称标记为作者")
+        try check(video.localCopy.followedCreator == nil && video.localCopy.recommendationReason == "点赞飙升",
+                  "共享资料库不应保留此前账号的关注状态")
+        print("PASS non-home uploader metadata, recommendation and watch history labels")
         let old = candidate(1, "旧推荐")
         var blocked = candidate(2, "TeST")
         let fresh = candidate(3, "新推荐")

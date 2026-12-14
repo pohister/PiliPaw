@@ -431,6 +431,9 @@ struct OfflineView: View {
                                         .rect(cornerRadius: 9))
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(item.video.title).font(.headline).lineLimit(2)
+                                        if item.video.showsUploader {
+                                            VideoByline(video: item.video.localCopy, follows: library.creatorFollows).font(.caption)
+                                        }
                                         let position = item.resumePosition(suffix: cache.suffix)
                                         Text(ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file) + (position > 0 ? "  ·  看到 " + clockText(position) : "")).font(.caption).foregroundStyle(.secondary)
                                         Text(item.part + " · " + item.quality).lineLimit(1).foregroundStyle(

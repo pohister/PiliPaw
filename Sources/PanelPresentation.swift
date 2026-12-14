@@ -223,25 +223,26 @@ final class ReadingPanel: NSWindow, NSWindowDelegate {
         isMovable = true
         appearance = owner.effectiveAppearance
         frameKey = "panel.frame." + kind
-        let root = NSHostingView(rootView: PanelPage(page: content, panel: self))
-        root.sizingOptions = []
-        if playbackHost != nil {
-            // AVKit interprets the content layer's return rect in bottom-left
-            // coordinates. NSHostingView is flipped, putting a top-aligned
-            // video at the bottom of the window on the way back from PiP.
-            let container = NSView(frame: CGRect(origin: .zero, size: size))
-            container.wantsLayer = true
-            root.frame = container.bounds
-            root.autoresizingMask = [.width, .height]
-            container.addSubview(root)
-            contentView = container
-        } else { contentView = root }
+        // Lay out the first scroll viewport at the restored window size.
         contentMinSize = playbackHost == nil
             ? CGSize(width: min(size.width, 390), height: min(size.height, 245))
             : CGSize(width: 740, height: 390)
         let proposed = frameRect(forContentRect: CGRect(origin: .zero, size: size)).size
         let previous = savedFrame
         setFrame(initialFrame(size: proposed, owner: owner, previous: previous), display: false)
+        let root = NSHostingView(rootView: PanelPage(page: content, panel: self))
+        root.sizingOptions = []
+        root.frame = CGRect(origin: .zero, size: contentLayoutRect.size)
+        if playbackHost != nil {
+            // AVKit interprets the content layer's return rect in bottom-left
+            // coordinates. NSHostingView is flipped, putting a top-aligned
+            // video at the bottom of the window on the way back from PiP.
+            let container = NSView(frame: root.frame)
+            container.wantsLayer = true
+            root.autoresizingMask = [.width, .height]
+            container.addSubview(root)
+            contentView = container
+        } else { contentView = root }
         // An automatic offset belongs only to this instance. A sibling that
         // closes later must not overwrite the user's most recent adjustment.
         if previous == nil { remember() } else { observedFrame = frame }

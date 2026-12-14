@@ -208,7 +208,7 @@ struct DynamicView: View {
             ScrollViewReader { reader in
                 ContentReplies(library: library, type: post.commentType, oid: post.commentID,
                                revision: model.commentRevision, refreshPost: refreshDetail,
-                               startAtComments: startAtComments && !model.busy) {
+                               startAtComments: startAtComments) {
                     if let error = model.error { Text(error).foregroundStyle(.red) }
                     postHeader(post)
                     postBody(post)
@@ -218,8 +218,8 @@ struct DynamicView: View {
             }
         } else if let error = model.error {
             FailureView(message: error, retry: refreshDetail)
-        } else if model.busy {
-            ProgressView("正在读取动态…")
+        } else if model.busy || model.initialID == nil {
+            ProgressView(startAtComments ? "正在读取评论…" : "正在读取动态…")
         } else {
             Text("暂无动态").foregroundStyle(.secondary)
         }
@@ -262,6 +262,13 @@ struct DynamicView: View {
                         } else {
                             feedRow(post, beforeGap: gap == post.id)
                         }
+                    }
+                    .background {
+                        // Only unclaimed space belongs to the post. A gesture on
+                        // the row itself would also run for links and buttons.
+                        Button { library.show(.dynamicDetail(post.id)) } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }.buttonStyle(ReplyTextStyle()).accessibilityLabel("查看动态详情")
                     }
                 }
                 if let error = model.pageError {
@@ -440,8 +447,6 @@ struct DynamicView: View {
         Task { await model.load(mid: mid, reset: true) }
     }
 
-    // Only captions lead to the discussion. Media, author and action buttons
-    // have their own destinations, and empty space is safe to click.
     private func feedRow(_ post: Post, beforeGap: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             if beforeGap {
@@ -456,7 +461,7 @@ struct DynamicView: View {
             AnyView(postHeader(post))
             AnyView(postBody(post))
             AnyView(postFooter(post))
-            Divider().padding(.top, 3)
+            Divider().padding(.top, 3).allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -478,11 +483,11 @@ struct DynamicView: View {
             HStack {
                 PostAuthor(library: library, member: post.segment.author).frame(maxWidth: .infinity)
                 if post.original != nil {
-                    Label("转发", systemImage: "arrowshape.turn.up.right")
+                    Label("转发", systemImage: "arrowshape.turn.up.right").allowsHitTesting(false)
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                if post.pinned { Image(systemName: "pin.fill").help("置顶") }
-                if post.isPrivate { Image(systemName: "lock.fill").help("仅自己可见") }
+                if post.pinned { Image(systemName: "pin.fill").allowsHitTesting(false).help("置顶") }
+                if post.isPrivate { Image(systemName: "lock.fill").allowsHitTesting(false).help("仅自己可见") }
                 if let tag = post.topic, tag.id != model.topic?.id {
                     Button("#" + tag.name + "#") { model.readingTopic = tag }
                         .buttonStyle(.plain).foregroundStyle(.blue).lineLimit(1)
@@ -493,8 +498,8 @@ struct DynamicView: View {
                 }
             }
             if disputes && !post.metadata.dispute.isEmpty {
-                Label(post.metadata.dispute, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(
-                    .orange)
+                Label(post.metadata.dispute, systemImage: "exclamationmark.triangle").font(.callout)
+                    .foregroundStyle(.orange).allowsHitTesting(false)
             }
             if let error = model.fullError { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
@@ -509,13 +514,14 @@ struct DynamicView: View {
                         PostAuthor(library: library, member: original.author).frame(maxWidth: .infinity)
                     } else { Spacer() }
                     Label("原动态", systemImage: "quote.opening").font(.caption).foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
                 }
                 segmentBody(original, post: post, original: true)
                 media(original, post: post)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            .postCardBackground(Color.primary.opacity(0.05), radius: 12)
         }
         media(post.segment, post: post)
     }
@@ -587,23 +593,23 @@ struct DynamicView: View {
                 audioCard(audio.song, post: post, audioLabel: audio.label)
                 Spacer()
                 Button("音频详情") { library.show(.catalogLink(.music, "au\(audio.id)")) }
-            }.padding(10).background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 12))
+            }.padding(10).postCardBackground(.quaternary.opacity(0.6), radius: 12)
         }
         if let card = segment.videoCard { PostVideoCard(library: library, card: card) }
         if let access = segment.accessCard {
             HStack(spacing: 12) {
-                Image(systemName: "lock.fill").foregroundStyle(Color.bili)
+                Image(systemName: "lock.fill").foregroundStyle(Color.bili).allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: 4) {
                     caption(access.title, post: post).font(.headline)
                     if !access.hint.isEmpty && access.hint != access.title {
-                        Text(verbatim: access.hint).font(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: access.hint).font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
                     }
                 }
                 Spacer(minLength: 0)
                 if let destination = access.destination {
                     Link(access.action, destination: destination).foregroundStyle(Color.bili)
                 }
-            }.padding(12).background(Color.bili.opacity(0.06), in: .rect(cornerRadius: 10))
+            }.padding(12).postCardBackground(Color.bili.opacity(0.06), radius: 10)
         }
         if let attachment = segment.attachment {
             if let card = attachment.videoCard {
@@ -627,7 +633,7 @@ struct DynamicView: View {
             if post.reserve.int("rid") > 0 {
                 HStack {
                     caption(post.reserve.text("title"), post: post)
-                    Text("\(post.total) 人预约").foregroundStyle(.secondary)
+                    Text("\(post.total) 人预约").foregroundStyle(.secondary).allowsHitTesting(false)
                     let status = post.reserve.object("button")
                     if initialID != nil, let user = library.account?.mid, !status.isEmpty, status.text("jump_url").isEmpty {
                         Button(post.reserved ? "取消预约" : "预约") { model.toggleReserve(post, user: user) }.disabled(
@@ -663,7 +669,7 @@ struct DynamicView: View {
                         }
                     }
                 }.font(.callout).padding(.leading, 10)
-                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2) }
+                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2).allowsHitTesting(false) }
             }
             postActions(post, showComments: showComments)
         }

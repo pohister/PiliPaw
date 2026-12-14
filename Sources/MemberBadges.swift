@@ -67,6 +67,10 @@ enum UploaderBadge {
         UploaderBadge.draw(in: $0, color: color(0xfa4f85), outlined: false)
     }
 
+    static let uploaderOutline = raster(UploaderBadge.size, design: UploaderBadge.size) {
+        UploaderBadge.draw(in: $0, color: .black, outlined: true)
+    }
+
     static func avatar(_ type: MemberBadges.Avatar) -> NSImage {
         if let image = avatars[type] { return image }
         let image = raster(CGSize(width: 13, height: 13), design: CGSize(width: 64, height: 64)) { ctx in

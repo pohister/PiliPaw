@@ -135,8 +135,7 @@ struct TimelineAlbum: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             guard enabled, let openDetail, bounds.contains(point),
-                  let last = tiles.last(where: { $0.frame.minY <= point.y && point.y < $0.frame.maxY }),
-                  point.x >= last.frame.maxX else { return }
+                  !tiles.contains(where: { $0.frame.contains(point) }) else { return }
             openDetail()
         }
 

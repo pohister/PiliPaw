@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // Both the AppKit grid and the SwiftUI timeline draw one live material
@@ -224,6 +225,8 @@ final class VideoScrollView: NSScrollView {
     weak var toolbar: FeedToolbarMaterial.Visibility?
     private let library: Library
     private var space: SpaceGridPage?
+    private weak var follows: CreatorFollows?
+    private var followObservation: AnyCancellable?
     fileprivate var isSpace: Bool { space != nil }
     fileprivate var selecting: Bool { space == nil && library.selecting }
     fileprivate var watchLater: Bool { space == nil && library.section == .later && library.query.isEmpty }
@@ -285,6 +288,7 @@ final class VideoScrollView: NSScrollView {
     required init?(coder: NSCoder) { fatalError() }
     func stop() {
         suspended = true
+        followObservation = nil
         dismissGridOverlay()
         coverLink?.invalidate()
         coverLink = nil
@@ -299,6 +303,14 @@ final class VideoScrollView: NSScrollView {
     }
     func apply(minimumWidth: CGFloat, resolution: Int, space: SpaceGridPage?, marker: Int?) {
         self.space = space
+        let source = space == nil ? library.feedFollows : library.creatorFollows
+        if follows !== source {
+            follows = source
+            followObservation = source.$changed.dropFirst().sink { [weak self] ids in
+                guard let self, let source = self.follows else { return }
+                for cell in self.cards.values { cell.refreshFollow(ids, from: source) }
+            }
+        }
         let items = space?.videos ?? library.items
         let target = space == nil ? library.scrollTarget : space?.position.target
         let reset = videos.first?.id != items.first?.id || lastTop != target
@@ -501,7 +513,9 @@ final class VideoScrollView: NSScrollView {
                 }
                 cards[i] = cell
             }
-            cell.apply(item, frame: metrics.frame(metrics.slot(for: i), item.season), resolution: coverWidth)
+            follows?.request(item)
+            cell.apply(item, frame: metrics.frame(metrics.slot(for: i), item.season), resolution: coverWidth,
+                       followed: follows?.isFollowing(item) == true)
         }
         if refresh && top == 0 {
             // Two rows above, three below and one partial row. A short first
@@ -846,7 +860,7 @@ private struct GridCaption {
     let views: String
     let duration: String
     let info: SpaceVideoInfo?
-    let home: Bool
+    let showsUploader: Bool
     let reason: String?
     let followed: Bool
     let dark: Bool
@@ -915,39 +929,47 @@ private struct GridCaption {
         }
         let white = CGColor(gray: 1, alpha: 1)
         draw(title, font: font, color: ink, y: 44, maxWidth: width - 4, double: true)
+        var end = width - 19
         if let info {
             let date = info.published.map { Self.date.string(from: Date(timeIntervalSince1970: Double($0))) }
                 ?? info.publishedText
             let comments = info.comments.map { countText($0) + " 评论" }
-            let detail = [date, comments].compactMap { $0 }.joined(separator: "  ·  ")
-            let detailWidth = ceil((detail as NSString).size(withAttributes: [.font: authorFont]).width)
-            draw(detail, font: authorFont, color: secondary, y: 4, maxWidth: width - 22, right: true)
-            draw(author, font: authorFont, color: secondary, y: 4, maxWidth: width - 30 - detailWidth)
+            let details = [date, comments].compactMap { $0 }.joined(separator: "  ·  ")
+            let reserved = (showsUploader ? 68 : 0) + (followed ? 43 : 0) + (reason == nil ? 0 : 42)
+            let right = width - 29 - CGFloat(reserved)
+            // Keep publication and counters when tags occupy a narrow card.
+            let shortDate = info.published == nil ? nil : date.map { String($0.suffix(5)) }
+            var coverComments = comments
+            for detail in [details, date, shortDate].compactMap({ $0 }) where !detail.isEmpty {
+                let w = ceil((detail as NSString).size(withAttributes: [.font: authorFont]).width)
+                if w <= right {
+                    draw(detail, font: authorFont, color: secondary, y: 4, maxWidth: w, right: true)
+                    end = width - 29 - w
+                    if detail == details { coverComments = nil }
+                    break
+                }
+            }
             let plays = info.views.map { "▷ " + countText($0) }
             let bullets = info.danmaku.map { countText($0) + " 弹幕" }
-            let counts = [plays, bullets].compactMap { $0 }.joined(separator: "   ")
+            let counts = [plays, bullets, coverComments].compactMap { $0 }.joined(separator: "   ")
             let timeWidth = (duration as NSString).size(withAttributes: [.font: counterFont]).width
             draw(counts, font: counterFont, color: white, y: 75, maxWidth: width - 28 - ceil(timeWidth))
         } else {
-            let leading = home ? drawHomeLabels(in: context) : 2
-            draw(author, font: authorFont, color: secondary, y: 4, maxWidth: width - 19 - leading, leading: leading)
             draw(views, font: counterFont, color: white, y: 75, maxWidth: width - 98)
         }
+        let leading = drawLabels(in: context, end: end)
+        draw(author, font: authorFont, color: secondary, y: 4, maxWidth: end - leading, leading: leading)
         draw(duration, font: counterFont, color: white, y: 75, maxWidth: 86, right: true)
         return context.makeImage()
     }
 
-    private func drawHomeLabels(in ctx: CGContext) -> CGFloat {
+    private func drawLabels(in ctx: CGContext, end: CGFloat) -> CGFloat {
         var x: CGFloat = 2
-        let available = width - 19 - (author.isEmpty ? 0 : UploaderBadge.size.width + 4 + 42)
+        let available = end - (showsUploader ? UploaderBadge.size.width + 4 + 42 : 0)
         // Leave space for the follow label, the UP mark, the nickname and the bookmark.
         func pill(_ text: String, follow: Bool, limit: CGFloat) {
             guard limit >= 30 else { return }
-            let color = follow
-                ? (dark ? CGColor(srgbRed: 1, green: 0.61, blue: 0.73, alpha: 1)
-                        : CGColor(srgbRed: 0.72, green: 0.14, blue: 0.35, alpha: 1))
-                : (dark ? CGColor(srgbRed: 1, green: 0.73, blue: 0.43, alpha: 1)
-                        : CGColor(srgbRed: 0.64, green: 0.30, blue: 0.03, alpha: 1))
+            let color = VideoHint.color(follow: follow, dark: dark)
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: color,
             ]
@@ -967,7 +989,7 @@ private struct GridCaption {
         }
         if let reason { pill(reason, follow: false, limit: available - x - (followed ? 43 : 0)) }
         if followed { pill("已关注", follow: true, limit: available - x) }
-        if !author.isEmpty {
+        if showsUploader {
             ctx.saveGState()
             ctx.translateBy(x: x, y: 15.5)
             ctx.scaleBy(x: 1, y: -1)
@@ -996,7 +1018,7 @@ private final class GridButton: NSButton {
     private var render: Operation?
     private var key = ""
     private var item: Video?
-    private var home = false
+    private var followed = false
     private static let blue = NSColor(Color.bili).cgColor
     private static let headline = NSFont.systemFont(ofSize: 14, weight: .semibold)
     private static let caption = NSFont.systemFont(ofSize: 12)
@@ -1088,7 +1110,7 @@ private final class GridButton: NSButton {
                 views: video.views > 0 ? (video.live ? "◉ " : "▷ ") + countText(video.views) : "",
                 duration: video.live ? "直播中" : video.duration > 0 ? clockText(Double(video.duration)) : "",
                 info: grid?.isSpace == true ? video.spaceInfo : nil,
-                home: home, reason: video.recommendationReason, followed: video.followedCreator == true,
+                showsUploader: video.showsUploader, reason: video.recommendationReason, followed: followed,
                 dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
                 scale: window?.backingScaleFactor ?? 2, width: bounds.width,
                 ink: NSColor.labelColor.cgColor, secondary: NSColor.secondaryLabelColor.cgColor,
@@ -1127,9 +1149,21 @@ private final class GridButton: NSButton {
         tag.frame = CGRect(x: 8, y: 8, width: min(bounds.width - 16, CGFloat(text.count) * 12 + 14), height: 17)
         tag.isHidden = false
     }
-    func apply(_ video: Video, frame rect: CGRect, resolution: Int) {
-        let showHome = grid?.isSpace == false && library.section == .home && library.query.isEmpty
-        let changed = item != video || home != showHome
+    func refreshFollow(_ ids: Set<Int>, from source: CreatorFollows) {
+        guard let item, let mid = item.mid, ids.contains(mid) else { return }
+        let current = source.isFollowing(item)
+        guard current != followed else { return }
+        followed = current
+        describe(item)
+        drawCaption()
+    }
+    private func describe(_ video: Video) {
+        let labels = [video.recommendationReason ?? "", followed ? "已关注" : ""]
+        let author = video.showsUploader ? "UP主 " + video.author : video.author
+        setAccessibilityLabel(([video.title] + labels + [author]).filter { !$0.isEmpty }.joined(separator: "，"))
+    }
+    func apply(_ video: Video, frame rect: CGRect, resolution: Int, followed: Bool) {
+        let changed = item != video || self.followed != followed
         let request = "\(video.cover)@\(resolution)"
         let bookmarked = library.bookmarked(video)
         let selecting = grid?.selecting == true
@@ -1143,10 +1177,8 @@ private final class GridButton: NSButton {
         let h = rect.height - 65
         if changed {
             item = video
-            home = showHome
-            let labels = home ? [video.recommendationReason ?? "", video.followedCreator == true ? "已关注" : ""] : []
-            let author = home && !video.author.isEmpty ? "UP主 " + video.author : video.author
-            setAccessibilityLabel(([video.title] + labels + [author]).filter { !$0.isEmpty }.joined(separator: "，"))
+            self.followed = followed
+            describe(video)
         }
         if changed || resized {
             cover.frame = CGRect(x: 0, y: 0, width: w, height: h)

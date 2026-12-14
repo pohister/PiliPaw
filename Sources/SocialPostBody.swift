@@ -423,6 +423,9 @@ struct PostVideoCard: View {
                     .clipShape(.rect(cornerRadius: 8)).pointerHighlight()
                 VStack(alignment: .leading, spacing: 7) {
                     Text(verbatim: video.title).font(.headline)
+                    if video.showsUploader {
+                        VideoByline(video: video, follows: library.creatorFollows).font(.caption)
+                    }
                     if card.plays != nil || card.danmaku != nil {
                         HStack(spacing: 12) {
                             if let plays = card.plays {
@@ -442,6 +445,12 @@ struct PostVideoCard: View {
         .contextMenu {
             GridCardActions(video: video, library: library, bookmarked: library.bookmarked(video), inWatchLater: false)
         }
+    }
+}
+
+extension View {
+    func postCardBackground(_ style: some ShapeStyle, radius: CGFloat) -> some View {
+        background { RoundedRectangle(cornerRadius: radius).fill(style).allowsHitTesting(false) }
     }
 }
 
@@ -486,6 +495,6 @@ struct SocialAttachmentView: View {
                     library.flash("已复制卡片链接")
                 }
             }
-        }.padding(10).background(.quaternary, in: .rect(cornerRadius: 9))
+        }.padding(10).postCardBackground(.quaternary, radius: 9)
     }
 }

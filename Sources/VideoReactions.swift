@@ -51,6 +51,7 @@ extension Library {
         guard account?.mid == user else { return warning }
         switch action {
         case .follow(let mid, let change) where [1, 2, 5].contains(change):
+            creatorFollows.update(mid, followed: change == 1)
             for session in presentation.players + [idlePlayer] {
                 session.setFollowing(mid, change == 1)
             }

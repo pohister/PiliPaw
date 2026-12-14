@@ -31,8 +31,6 @@ extension RelatedVideo {
             badge = "合集"
         } else if row.int("videos") > 1 {
             badge = "\(row.int("videos")) P"
-        } else if video.followedCreator == true {
-            badge = "已关注"
         }
     }
 }
@@ -68,19 +66,17 @@ struct RelatedVideoRow: View {
     let item: RelatedVideo
     private var video: Video { item.video }
 
-    private var byline: some View {
-        let author = AuthorLink(library: library, mid: video.mid, avatar: item.avatar, name: video.author, diameter: 16)
-        return ViewThatFits(in: .horizontal) {
-            if !item.date.isEmpty {
-                HStack(spacing: 4) {
-                    author.fixedSize()
-                    Spacer(minLength: 0)
-                    Text(item.date).fixedSize().allowsHitTesting(false)
-                }
-            }
-            author
+    @ViewBuilder private var author: some View {
+        let label = HStack(spacing: 5) {
+            Avatar(url: item.avatar, diameter: 16)
+            VideoByline(video: video, follows: library.recommendationFollows)
+        }.contentShape(Rectangle())
+        if let mid = video.mid, mid > 0 {
+            Button { library.show(.author(mid)) } label: { label }
+                .hoverButtons(.plain).accessibilityHint("打开个人空间")
+        } else {
+            label.allowsHitTesting(false)
         }
-        .font(.caption).foregroundStyle(.secondary)
     }
 
     private var counts: some View {
@@ -90,6 +86,10 @@ struct RelatedVideoRow: View {
             }
             if let danmaku = item.danmaku {
                 Label(countText(danmaku), systemImage: "text.bubble").accessibilityLabel("弹幕 \(danmaku)")
+            }
+            if !item.date.isEmpty {
+                Spacer(minLength: 0)
+                Text(item.date).layoutPriority(-1)
             }
         }
         .labelStyle(CompactLabel()).font(.caption).foregroundStyle(.secondary)
@@ -105,7 +105,7 @@ struct RelatedVideoRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: video.title).font(.system(size: 13, weight: .medium))
                     .lineLimit(2, reservesSpace: true).allowsHitTesting(false)
-                byline
+                author.font(.caption)
                 counts
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

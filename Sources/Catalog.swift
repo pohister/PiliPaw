@@ -432,7 +432,11 @@ struct CatalogBody: View {
                                     }
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(item.title).font(.body.weight(.medium)).lineLimit(2)
-                                        if !item.summary.isEmpty {
+                                        if case .video(let video) = item.target, video.showsUploader,
+                                           item.summary.hasPrefix(video.author) {
+                                            VideoByline(video: video, follows: library.creatorFollows, text: item.summary)
+                                                .font(.callout)
+                                        } else if !item.summary.isEmpty {
                                             Text(item.summary).lineLimit(2).foregroundStyle(.secondary).font(.callout)
                                         }
                                     }

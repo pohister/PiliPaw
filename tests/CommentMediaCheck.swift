@@ -579,7 +579,7 @@ extension PanelCheck {
         try click(album, x: 395, y: 255)
         try click(album, x: 130, y: 141)
         try await wait("长图角标或图片右侧留白未正确响应") { !chosen.isEmpty }
-        try check(chosen == [0] && opened == 1, "行间距误触或图集触发多次")
+        try check(chosen == [0] && opened == 3, "行间距、列间距和图集右侧应分别打开一次动态详情")
         let galleryModel = PhotoGallery([albumURL], at: 0, widths: [540])
         let photoView = PhotoCanvas(galleryModel)
         photoView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)

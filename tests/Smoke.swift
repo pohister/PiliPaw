@@ -207,6 +207,23 @@ import WebKit
         await api.useWebSession(await web.httpCookieStore.allCookies())
         guard let profile = try await api.account() else { throw ClientError("此构建没有可用的原生登录状态") }
         print("native session active")
+        if CommandLine.arguments.contains("--video-labels") {
+            var authors = Set<Int>()
+            for section in [SectionID.home, .hot, .weekly, .ranking, .live] {
+                let page = try await api.feed(section, query: "", page: 1, cursor: nil, folder: nil, order: "totalrank")
+                let cards = page.videos.filter(\.showsUploader)
+                guard !cards.isEmpty else { throw ClientError(section.rawValue + " 未读取到作者") }
+                print("PASS", section.rawValue, "authors", cards.count, "of", page.videos.count,
+                      "reasons", cards.filter { $0.recommendationReason != nil }.count,
+                      "follow status present", cards.filter { $0.followedCreator != nil }.count)
+                authors.formUnion(cards.filter { $0.followedCreator == nil }.compactMap(\.mid))
+            }
+            let batch = Array(authors.sorted().prefix(50))
+            guard !batch.isEmpty else { throw ClientError("没有可验证的缺失关注标记") }
+            let found = try await api.followedCreators(batch)
+            print("PASS read-only creator relations", batch.count, "followed", found.count)
+            return
+        }
         if CommandLine.arguments.contains("--dynamic-format") {
             try await SocialRead.dynamicFormat(api)
             return

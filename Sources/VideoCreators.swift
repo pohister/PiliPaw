@@ -19,7 +19,7 @@ struct VideoCreators: View {
         if detail.creators.isEmpty {
             HStack(spacing: 10) {
                 AuthorLink(library: library, mid: detail.video.mid, avatar: detail.avatar,
-                           name: detail.video.author, diameter: 34).font(.headline)
+                           name: detail.video.author, diameter: 34, uploader: detail.video.showsUploader).font(.headline)
                 if let mid = detail.video.mid, mid > 0, library.account?.mid != mid {
                     Button(player.engagement.following ? "已关注" : "关注") {
                         player.toggleFollow(library)

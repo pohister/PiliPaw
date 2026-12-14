@@ -12,15 +12,30 @@ private final class DiscussionFixture: URLProtocol {
         let url = request.url!
         let data: Object
         if url.path.hasSuffix("/web-dynamic/v1/detail") {
-            let body = String(repeating: "这是动态正文，用于检查打开评论后的位置。\n", count: 92)
-            let post: Object = ["id_str": "135", "basic": ["comment_type": 17, "comment_id_str": "135"],
-                                "modules": ["module_author": ["name": "作者"], "module_dynamic": ["desc": ["text": body]]]]
+            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "id" }!.value!
+            let body = String(repeating: "这是动态正文，用于检查打开评论后的位置。\n", count: id == "135" ? 92 : 1)
+            var content: Object = ["desc": ["text": body]]
+            if id == "139" { content["major"] = ["opus": ["summary": ["text": body]]] }
+            let post: Object = ["id_str": id, "basic": ["comment_type": id == "140" ? 0 : 17, "comment_id_str": id],
+                                "modules": ["module_author": ["name": "作者"], "module_dynamic": content]]
             data = ["item": post]
+        } else if url.path.hasSuffix("/web-interface/nav") {
+            let key = "https://fixture.invalid/" + String(repeating: "a", count: 32) + ".png"
+            data = ["wbi_img": ["img_url": key, "sub_url": key]]
+        } else if url.path.hasSuffix("/opus/detail") {
+            Thread.sleep(forTimeInterval: 0.33)
+            let paragraph: Object = ["text": ["nodes": [["word": ["words": "第二次请求返回的完整图文内容。"]]]]]
+            data = ["item": ["id_str": "139", "basic": ["comment_type": 17, "comment_id_str": "139"],
+                             "modules": [["module_content": ["paragraphs": Array(repeating: paragraph, count: 42)]]]]]
         } else if url.path.hasPrefix("/x/v2/reply") {
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
             func field(_ name: String) -> Int { Int(fields.first { $0.name == name }!.value!)! }
             let root = field("root"), page = field("pn")
-            let count = [1: 42, 10: 86, 20: 125][root] ?? 20
+            if field("oid") == 138 {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            let count = [136: 1, 137: 0][field("oid")] ?? [1: 42, 10: 86, 20: 125][root] ?? 20
             var cursor = ["num": page, "size": 20, "count": count]
             let ids: [Int]
             if root == 1 {
@@ -138,6 +153,10 @@ extension PagingCheck {
         defer { session.invalidateAndCancel() }
         let api = BiliService(session: session)
         let library = Library(api: api)
+        if CommandLine.arguments.contains("--opening") {
+            try await discussionOpening(library)
+            return
+        }
         let state = SheetState(api: api)
         let root = Comment.parse(["rpid": 1, "rcount": 42])
         for page in 1...3 {
@@ -244,11 +263,78 @@ extension PagingCheck {
         let clip = scroll.contentView
         let landed = header.convert(header.bounds, to: clip).minY - clip.bounds.minY
         try check(clip.bounds.minY > clip.bounds.height && (0...125).contains(landed), "评论定位错误 \(landed), offset \(clip.bounds.minY)")
+        try check(SocialInput.handle(down, in: detail), "动态详情未接收评论快捷键")
+        try await wait("快捷键没有定位第二条动态评论") {
+            headers(view).contains {
+                $0.author.title == "读者101" && abs($0.convert($0.bounds, to: clip).minY - clip.bounds.minY) < 2
+            }
+        }
+        print("PASS Option-Down moves to the next dynamic comment from the initial target")
         move(scroll, remaining: .greatestFiniteMagnitude)
         try await Task.sleep(for: .milliseconds(100))
         library.commentVotes.send(CommentVote(type: 17, oid: 135, id: 100, like: true, on: true))
         try await Task.sleep(for: .milliseconds(140))
         try check(abs(clip.bounds.minY) < 2, "手动滚动后又被拉回评论区")
         print("PASS delayed dynamic comments, first row at \(landed) pt, scroll back and local vote")
+    }
+}
+
+extension PagingCheck {
+    private static func discussionOpening(_ library: Library) async throws {
+        let owner = host(Color.white)
+        owner.makeKeyAndOrderFront(nil)
+        library.presentation.attach(owner, library: library)
+        defer { library.presentation.closeAll(); owner.orderOut(nil) }
+        let parent = Comment.parse(["rpid": 11, "rcount": 20, "member": ["uname":"楼主","mid":125],
+            "content":["message":String(repeating:"楼主评论，第一帧应该与加载完成时一样宽。",count:6)]])
+        func headers(_ v: NSView) -> [CommentHeader] {
+            if let h = v as? CommentHeader { return [h] }
+            return v.subviews.flatMap(headers)
+        }
+        let cases: [(String, Route)] = [
+            ("thread", .replies(48, parent)), ("long", .dynamicDetail("135", comments: true)),
+            ("short", .dynamicDetail("136", comments: true)), ("empty", .dynamicDetail("137", comments: true)),
+            ("offline", .dynamicDetail("138", comments: true)), ("article", .dynamicDetail("139", comments: true)),
+            ("disabled", .dynamicDetail("140", comments: true)), ("post", .dynamicDetail("135"))
+        ]
+        for (name, route) in cases {
+            library.show(route)
+            guard let item = library.presentation.spaces.last,
+                  let panel = library.presentation.panel(for: item.id), let root = panel.contentView
+            else { throw ClientError("缺少评论窗口") }
+            defer { library.presentation.close(item.id) }
+            let start = CACurrentMediaTime()
+            var offsets = [CGFloat](), widths = [CGFloat](), positions = [CGFloat]()
+            while CACurrentMediaTime() - start < (name == "article" ? 0.92 : 0.56) {
+                if let list = find(root), list.contentSize.height > 0, let doc = list.documentView, doc.frame.height > 0 {
+                    let clip = list.contentView
+                    if offsets.last != clip.bounds.minY { offsets.append(clip.bounds.minY) }
+                    if let h = headers(root).first(where: { $0.author.title == (name == "thread" ? "楼主" : "读者100") }) {
+                        let y = h.convert(h.bounds, to: clip).minY - clip.bounds.minY
+                        if widths.last != h.bounds.width { widths.append(h.bounds.width) }
+                        if positions.last != y { positions.append(y) }
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(6))
+            }
+            print(name, "offsets", offsets, "header widths", widths, "row positions", positions)
+            let startAtTop = ["thread", "disabled", "post"].contains(name)
+            try check(!offsets.isEmpty && offsets.allSatisfy { startAtTop ? abs($0) < 1 : $0 > 80 },
+                      "\(name) 首次显示了错误的内容")
+            if name == "article" { try check(offsets.last! > 800, "完整图文没有载入") }
+            if ["thread", "long", "short", "article"].contains(name) {
+                try check(widths.count == 1 && abs(widths[0] - root.bounds.width + 32) < 1, "\(name) 评论宽度发生变化")
+                try check(positions.count == 1 && (0...100).contains(positions[0]), "\(name) 首行评论发生跳动")
+            }
+            if let path = ProcessInfo.processInfo.environment["PILI_OPENING_SNAPSHOTS"] {
+                let shot = Process()
+                shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                shot.arguments = ["-x", "-o", "-l\(panel.windowNumber)", path + "/" + name + ".png"]
+                try shot.run()
+                while shot.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+                try check(shot.terminationStatus == 0, "截图失败 \(name)")
+            }
+        }
+        print("PASS initial discussion size and location across delayed, short, empty, offline, full article and post openings")
     }
 }

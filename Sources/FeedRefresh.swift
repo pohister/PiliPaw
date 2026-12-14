@@ -27,6 +27,8 @@ struct FeedRefresh: NSViewRepresentable {
         private var refresh: (@MainActor () -> Void)?
         var monitor: Any?
         private var distance: CGFloat?
+        private var direction: CGPoint?
+        private var rejected = false
         private var travel: CGFloat = 0
         private weak var scroll: NSScrollView?
         private var metrics = RefreshMetrics(height: RefreshMetrics.defaultHeight)
@@ -186,6 +188,7 @@ struct FeedRefresh: NSViewRepresentable {
             settle?.cancel()
             settle = nil
             scroll = nil
+            if distance != nil { rejected = true }
             distance = nil
             spinning = false
             arrow.removeAllAnimations()
@@ -230,47 +233,72 @@ struct FeedRefresh: NSViewRepresentable {
         }
 
         func observe(_ event: NSEvent) {
-            guard let window, event.window === window, event.hasPreciseScrollingDeltas,
-                event.momentumPhase.isEmpty, !event.phase.isEmpty, refresh != nil else { return }
-            guard !spinning else { return }
-            if event.phase.contains(.began) {
+            guard let window, event.window === window, event.hasPreciseScrollingDeltas else { return }
+            let phase = event.phase
+            let handoff = event.momentumPhase.contains(.began)
+            guard !phase.isEmpty || handoff else { return }
+            let ending = phase.contains(.ended) || handoff
+            if phase.contains(.cancelled) {
+                if distance != nil { reset() }
+                rejected = false
+                return
+            }
+            if phase.contains(.began) || phase.contains(.mayBegin) {
                 if distance != nil { reset(animated: false) }
+                rejected = false
+            }
+            defer { if ending { rejected = false } }
+            guard !rejected, !spinning, refresh != nil,
+                  event.momentumPhase.isEmpty || ending else { return }
+            if distance == nil {
+                // The window can become active or finish loading mid-gesture.
+                // Never restart a rejected horizontal pull on a later change.
+                guard phase.contains(.began) || phase.contains(.changed) else { return }
                 let point = event.locationInWindow
-                guard window.attachedSheet == nil, let root = window.contentView,
+                guard let root = window.contentView,
                     event.modifierFlags.intersection([.command, .control, .shift]).isEmpty,
-                    bounds.contains(convert(point, from: nil)), !isHiddenOrHasHiddenAncestor,
-                    !visibleRect.isEmpty else { return }
+                    visibleRect.contains(convert(point, from: nil)) else {
+                    rejected = true
+                    return
+                }
                 scroll = target(in: root, at: point)
+                direction = .zero
                 distance = 0
             }
             guard let previous = distance else { return }
-            if event.phase.contains(.cancelled) || window.attachedSheet != nil || isHiddenOrHasHiddenAncestor {
+            if window.attachedSheet != nil || isHiddenOrHasHiddenAncestor {
                 reset()
                 return
             }
-            if event.phase.contains(.ended) {
-                if previous >= metrics.trigger { beginRefresh(request: true) }
-                else { reset() }
-                return
-            }
-            let delta = event.scrollingDeltaY
-            if previous == 0 && (delta < 0 || abs(event.scrollingDeltaX) > abs(delta)) {
-                // The first precise sample can be a 1–2 point horizontal wobble.
-                if max(abs(delta), abs(event.scrollingDeltaX)) < 4 { return }
-                reset()
-                return
+            // Include the last finger sample, but none of the momentum.
+            let delta = event.momentumPhase.isEmpty ? event.scrollingDeltaY : 0
+            if var vector = direction {
+                vector.x += event.scrollingDeltaX
+                vector.y += delta
+                if max(abs(vector.x), abs(vector.y)) < 8 {
+                    direction = vector
+                } else if vector.y < abs(vector.x) {
+                    reset()
+                    return
+                } else {
+                    direction = nil
+                }
             }
             // The monitor runs before AppKit scrolls. A single quick sample
             // can both finish the trip to the top and pull past it.
             var pull = previous + delta
-            if let scroll {
+            if previous == 0, let scroll {
                 let remaining = scroll.contentView.bounds.minY + scroll.contentInsets.top
                 if remaining > 1 { pull = delta - remaining }
             }
             pull = max(0, pull)
             distance = pull
-            if previous == 0 && pull == 0 { return }
-            drawPull(pull)
+            if ending {
+                if pull >= metrics.trigger { beginRefresh(request: true) }
+                else { reset() }
+            } else if direction == nil && pull != previous {
+                drawPull(pull)
+            }
         }
     }
 

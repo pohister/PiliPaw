@@ -123,24 +123,15 @@ struct SocialInput: NSViewRepresentable {
 
 struct CommentSteps: ViewModifier {
     let entries: [Comment]
-    let startAtComments: Bool
     // Track the first visible row without publishing scroll changes to the feed.
     private final class Cursor: ObservableObject {
         var first: Int?
-        var positioned = false
     }
     @StateObject private var cursor = Cursor()
 
     func body(content: Content) -> some View {
         ScrollViewReader { proxy in
             content
-                // Wait for both the full post and its first comment page. A later
-                // refresh, sort, or vote must not pull the user back down.
-                .onChange(of: startAtComments, initial: true) { _, ready in
-                    guard ready, !cursor.positioned else { return }
-                    cursor.positioned = true
-                    proxy.scrollTo(DiscussionAnchor.comments, anchor: .top)
-                }
                 .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.01) { ids in
                     cursor.first = ids.first
                 }

@@ -54,6 +54,7 @@ import WebKit
     @Published var account: Profile? {
         didSet {
             if oldValue?.mid != account?.mid {
+                creatorFollows = CreatorFollows(api: api, owner: account?.mid)
                 if oldValue != nil || defaults.bool(forKey: "separateLibraries") {
                     presentation.closeAll()
                     clearQueue()
@@ -188,6 +189,13 @@ import WebKit
     @Published private(set) var changingRole = false
     @Published private(set) var roleError: String?
     var recommendationProfile: Profile? { roles[.recommendation]?.profile ?? account }
+    private(set) var creatorFollows: CreatorFollows
+    var recommendationFollows: CreatorFollows { roles[.recommendation]?.follows ?? creatorFollows }
+    var feedFollows: CreatorFollows {
+        if query.isEmpty && section == .home { return recommendationFollows }
+        if query.isEmpty && section == .history && cloudHistory { return roles[.history]?.follows ?? creatorFollows }
+        return creatorFollows
+    }
     var historyProfile: Profile? { roles[.history]?.profile ?? account }
     private var historyService: BiliService { roles[.history]?.api ?? api }
     private var feedService: BiliService {
@@ -213,7 +221,8 @@ import WebKit
                 await client.useWebSession(store.httpCookieStore.allCookies())
                 guard let profile = try await client.account() else { throw ClientError("此账号需要重新登录") }
                 guard !switching, owner == account?.mid else { return }
-                roles[role] = RoleBinding(identity: id, profile: profile, api: client)
+                roles[role] = RoleBinding(identity: id, profile: profile, api: client,
+                                          follows: CreatorFollows(api: client, owner: profile.mid))
             }
             if role == .history {
                 progressTask?.cancel()
@@ -333,7 +342,7 @@ import WebKit
 
     var canPullRefresh: Bool {
         !refreshing && !selecting && !switching &&
-            (!loading || (section == .home && query.isEmpty && page > 0)) &&
+            (!loading || page > 0) &&
             (!section.needsAccount || account != nil || !query.isEmpty)
     }
 
@@ -386,7 +395,14 @@ import WebKit
             if canPullRefresh { reload() }
             return
         }
-        guard !loading, !refreshing, !switching else { return }
+        guard !refreshing, !switching else { return }
+        if loading {
+            // The visible page owns the cursor. A manual pull can supersede a
+            // pending continuation, but never the initial load.
+            guard page > 0, !restoring else { return }
+            cancelFeed()
+            loading = false
+        }
         if !query.isEmpty { reload(); return }
         if section == .downloads { cache.refreshIndex(); return }
         if section == .saved || (section == .history && !cloudHistory) {
@@ -395,12 +411,17 @@ import WebKit
         }
         if section.needsAccount && account == nil { return }
         if section == .subscriptions, let posts = following {
-            guard !posts.busy else { return }
+            if restoring && posts.busy { return }
             refreshing = true
             feedTask = Task {
-                guard !Task.isCancelled else { return }
+                defer { if !Task.isCancelled { refreshing = false } }
+                // The timeline owns its continuation. Let it release the
+                // cursor before the requested head refresh uses it.
+                if posts.busy {
+                    for await busy in posts.$busy.values where !busy { break }
+                }
+                guard !Task.isCancelled, following === posts else { return }
                 await posts.load(mid: nil, reset: true, incremental: true, restoring: restoring)
-                if !Task.isCancelled { refreshing = false }
             }
             return
         }
@@ -518,6 +539,7 @@ import WebKit
 
     init(api: BiliService = .shared) {
         self.api = api
+        creatorFollows = CreatorFollows(api: api, owner: nil)
         cache = OfflineCache(suffix: UserDefaults.standard.bool(forKey: "separateLibraries") ? ".guest" : "")
         loadLocalLibrary(initial: true)
         if section == .history { category = defaults.string(forKey: "historyKind") ?? "all" }
@@ -535,7 +557,7 @@ import WebKit
         guard let raw = defaults.object(forKey: localKey(key)) else { return [] }
         do {
             guard let data = raw as? Data else { throw ClientError("记录格式无效") }
-            return try JSONDecoder().decode([Video].self, from: data)
+            return try JSONDecoder().decode([Video].self, from: data).map(\.localCopy)
         } catch {
             unreadable.insert(key)
             self.error = "读取本机记录失败 · \(error.localizedDescription)"
@@ -586,6 +608,7 @@ import WebKit
     func remember(_ video: Video) {
         guard !defaults.bool(forKey: "incognito") else { return }
         guard video.id.hasPrefix("BV") || video.season else { return }
+        let video = video.localCopy
         if history.first?.id == video.id {
             history[0] = video
             store([video], key: "history.latest")
@@ -601,7 +624,7 @@ import WebKit
 
     func toggleBookmark(_ video: Video) {
         guard !unreadable.contains("bookmarks") else { flash("书签损坏，已保留原件并暂停写入"); return }
-        if bookmarked(video) { bookmarks.removeAll { $0.id == video.id } } else { bookmarks.insert(video, at: 0) }
+        if bookmarked(video) { bookmarks.removeAll { $0.id == video.id } } else { bookmarks.insert(video.localCopy, at: 0) }
         store(bookmarks, key: "bookmarks")
         if section == .saved && query.isEmpty { items = filtered(bookmarks) }
     }
@@ -1293,7 +1316,7 @@ extension Library {
             var owner: String?
             if defaults.bool(forKey: "restoreQueue"), let bytes = defaults.data(forKey: "queue." + sessionKey) {
                 let snapshot = try JSONDecoder().decode(SavedQueue.self, from: bytes)
-                queue = snapshot.pending.filter(\.queueable)
+                queue = snapshot.pending.filter(\.queueable).map(\.localCopy)
                 playedQueue = snapshot.played.filter(\.queueable)
                 queueSource = snapshot.source
                 owner = snapshot.owner
