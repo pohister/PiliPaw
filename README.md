@@ -1,8 +1,15 @@
-# PiliPlus Native 1.0.8
+# PiliPlus Native 1.0.9
 
 面向 Apple 芯片、macOS 26 及以上版本的独立 SwiftUI 客户端。使用系统侧栏、工具栏和 Liquid Glass，播放由 libmpv、VideoToolbox 和 AVSampleBufferDisplayLayer 完成。应用标识为 `local.piliplus.native.mac`，不共享 Flutter 版本的登录信息、设置和播放记录。
 
 [对照原版的迁移清单和实测结果](MIGRATION.md) 列出 115 个原版页面目录以及各自的实现范围。轻按一次 ⌘ 后立即再按住 ⌘，约 0.3 秒后显示当前窗口的快捷键。按住期间可继续使用 ⌘ 组合键，松开即收起。单次按住 ⌘ 仍会显示主窗口侧栏数字键。播放器沿用原版键位，浏览快捷键可在「设置 → 快捷键与触控板」修改。
+
+## 1.0.9 提及、动态配图与关窗
+
+- 阅读动态、转发、精华评论或楼中楼时，点击蓝色 @昵称 打开个人空间。只有昵称、没有 UID 时，会打开用户搜索供你辨认。
+- 写动态和评论时输入半角 @、全角 ＠ 或点击「提及」，选人后会在光标处插入。动态保留每次选择的 UID。评论按昵称提交 UID，选中两位同名用户时会提示冲突。
+- 动态长图显示顶部和「长图」角标。点图片查看大图，点这一排最后一张图右侧的留白从顶部打开动态详情。点评论按钮仍直接到评论区。
+- ⌘W 或红色关闭按钮只关窗口。关闭全部窗口后，点 Dock 图标重新打开主窗口。按 ⌘Q 退出应用。
 
 ## 1.0.8 评论详情与图片预览
 
@@ -82,7 +89,7 @@
 - 评论支持选图、粘贴图片、截取当前视频画面、按 UID 提及用户和同步动态。发布后的可见性检查只代表本次查询结果。收到发布成功提示后，若本机归档失败，请先到站点核对。旧评论档案没有账号信息，导入前须确认目标账号。
 - 用「离线下载」迁移已完成缓存，先接入磁盘并保留足够空间。确认复制时原目录和未完成任务会保留，切回原目录即可继续原任务。已有同名且内容不同的音视频会停止切换。无痕时离线续播不读取或更新断点。
 - 「备份与恢复」中的偏好文件包含浏览快捷键和优先线路。个人资料另行勾选并导出到本机，其中的笔记、截图和浏览记录可能包含私人内容。账号隔离、系统索引、会话恢复、下载目录、云同步、第三方片段查询开关、更新地址和凭据保留在原设备。
-- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.0.8","build":46}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
+- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.0.9","build":47}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
 
 ## 触控板与快捷键
 
@@ -227,10 +234,12 @@ PILIPLUS_SMOKE_OPTIMIZED=1 ./build.sh test --signed-in --overlay --alternate --s
 
 - 首次构建从 `/opt/homebrew/opt/mpv/include` 与 `/Applications/PiliPlus.app` 提取头文件、图标和依赖框架。可分别用 `MPV_INCLUDE`、`PILIPLUS_APP` 指定位置。使用 Python 3.9 以上版本和 Xcode Command Line Tools。`NativeSDK.lock.json` 记录原版构建、mpv 和文件摘要。验证通过后缓存在 `.native-sdk`，清理 `.build` 或更新原版不影响本机已经锁定的依赖。构建环境见 `.build/build-environment.json`。
 - `./build.sh check-sdk` 校验依赖。有意更换依赖时运行 `./build.sh lock-sdk`，复查锁文件变更并重新验证播放器。请使用带 VideoToolbox 修复的框架。
-- `./build.sh upgrade` 检查跨页、资料隔离、缓存目录、播放进度、字幕和设置恢复。加 `--public` 只读检查推荐源和搜索联想。`./build.sh settings-test -out test-results/1.0.8/ui/settings` 记录各分组、窄窗口与深色外观。
+- `./build.sh upgrade` 检查跨页、资料隔离、缓存目录、播放进度、字幕和设置恢复。加 `--public` 只读检查推荐源和搜索联想。`./build.sh settings-test -out test-results/1.0.9/ui/settings` 记录各分组、窄窗口与深色外观。
 - `.build/PiliPlus Native.app` 为本地临时签名的独立应用，可脱离 Flutter 和原版运行，未经过 Apple 公证。构建脚本不会更改「应用程序」里的应用。
 - `contracts` 离线检查请求参数、账号保护、投屏协议、备份和记录兼容性。`overlay-test` 检查时钟和实际图层位置。`test` 不带文件参数时使用独立访客会话，检查目录接口并播放 BV1YRxn6jE6e。若站点要求验证，命令末尾会列出失败的目录。指定文件时会在原生窗口中以播放器音量 0 测试 1×、3×、暂停和跳转，需有至少 30 秒、带音轨且支持本机硬件解码的素材。`--overlay` 会同时检验运动轨迹，`--capture` 检查截图、动图和音频模式。用 `tests/Smoke.swift` 记录提交帧数及 mpv 时钟读数。实测日志位于 `test-results/`，该目录不纳入版本控制。
 - `contracts --signed-in` 只读检查当前账号四个提醒设置分组并尝试读取一条可编辑的动态。`audio-test` 使用本地模拟数据检查音频互动和移动消息协议，加 `--signed-in` 后只读检查当前网页会话下的 AU 状态与接口响应。
+- `./build.sh panel-test --mentions` 使用模拟候选用户验证输入、选人、组字、取消和提交内容。运行 `./build.sh contracts --social` 检查动态草稿与编辑协议。两者均不发布内容。
+- `PILI_WINDOW_LIFECYCLE=1 ./build.sh panel-test` 用应用的主窗口和设置窗口验证关窗驻留、Dock 重开事件和 ⌘Q 退出。
 - `./build.sh panel-test --comment-media` 用本地图片和模拟接口检查 GIF、动态 WebP、APNG、长图、比例自适应、隐藏暂停与恢复、原图切换及评论链接跳转。设置 `PILI_COMMENT_SNAPSHOTS` 为已有目录可保存两帧窗口截图。
 - `./build.sh panel-test --offline-session /绝对路径/无声样片.mp4` 使用 90 秒的本地样片检查离线续播、文稿窗口、双语字幕、定时和迷你窗口恢复。`./build.sh engine-test /绝对路径/样片.mp4` 检查四个暂停窗口、时钟、A–B 循环和复位，样片需有音画且超过 8 秒。
 - `./build.sh memory-test /绝对路径/4k60.mp4` 构建优化版测试应用，通过 macOS 启动并用本机 HTTP 播放样片。连续开 5 窗，检查后台释放、恢复、跳转、关闭后 3 秒及 10 秒的整进程占用和分配区快照。加 `--local` 直接读文件，加 `--linger` 让每窗先播放 6 秒。加 `--repeat-memory` 在同一进程重复 3 轮。使用约 95 秒的 4K60 样片。

@@ -71,7 +71,8 @@ import SwiftUI
         cachedAsset(source + "@\(width)" + use.rawValue)
     }
     func galleryPreview(_ source: String) -> ImageAsset? {
-        picturePreviews.object(forKey: source as NSString) ?? cachedAsset(source, width: 400, use: .still)
+        picturePreviews.object(forKey: source as NSString) ?? cachedAsset(source, width: 400, use: .album)
+            ?? cachedAsset(source, width: 400, use: .still)
     }
     func cachedOriginal(_ source: String) -> ImageAsset? { cachedAsset(source + "@original") }
     private func cachedAsset(_ key: String) -> ImageAsset? {
@@ -151,7 +152,7 @@ import SwiftUI
             group = pending
         } else {
             // The CDN's single-frame WebP conversion can flatten animated PNGs and stickers.
-            let ext = use == .still ? nil : URL(string: source)?.pathExtension.lowercased()
+            let ext = use == .picture || use == .sticker ? URL(string: source)?.pathExtension.lowercased() : nil
             let original = ext == "webp" || ext == "png"
             let url = try Self.url(source, width: original ? nil : width)
             let originalFile = use == .picture && url.absoluteString == https(source)
@@ -238,8 +239,8 @@ import SwiftUI
     @Published private(set) var image: CGImage?
     @Published private(set) var unavailable = false
     private var key = ""
-    func set(_ source: String, width: Int) async {
-        let request = "\(source)@\(width)"
+    func set(_ source: String, width: Int, use: ImageAsset.Use = .still) async {
+        let request = "\(source)@\(width)" + use.rawValue
         if key == request && image != nil { return }
         key = request
         if unavailable { unavailable = false }
@@ -250,7 +251,7 @@ import SwiftUI
         if image != nil { image = nil }
         guard !source.isEmpty else { return }
         do {
-            let result = try await ImageStore.shared.loadBitmap(source, width: width)
+            let result = try await ImageStore.shared.loadAsset(source, width: width, use: use).poster
             if !Task.isCancelled, key == request {
                 #if SCROLL_CHECK
                     let publishStart = CACurrentMediaTime()

@@ -6,13 +6,27 @@ struct ReplyExtras {
     var files = [URL]()
     var sync = false
 
+    private func contains(_ name: String, in text: String) -> Bool {
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        return text.range(of: "@" + escaped + #"(?=\s|$|[，。、！：？,!?@])"#, options: .regularExpression) != nil
+    }
+
+    mutating func insert(_ person: SocialTarget, into text: inout String, at insertion: MentionInsertion) throws -> Int {
+        guard let mid = Int(person.id), mid > 0, !person.name.isEmpty else { throw ClientError("提及用户信息无效") }
+        let (before, after) = try insertion.split(text)
+        if let current = mentions[person.name], current != mid,
+           contains(person.name, in: before) || contains(person.name, in: after) {
+            throw ClientError("评论只能为同一昵称指定一个 UID。请先移除同名提及")
+        }
+        let prefix = before + "@" + person.name
+        text = prefix + after
+        mentions[person.name] = mid
+        return prefix.utf16.count + 1
+    }
+
     func fields(message: String, api: BiliService, user: Int) async throws -> [String:String] {
         var result = [String:String]()
-        let active = mentions.filter { name, uid in
-            guard uid > 0 else { return false }
-            let escaped = NSRegularExpression.escapedPattern(for: name)
-            return message.range(of: "@" + escaped + #"(?=\s|$|[，。、！：？,!?])"#, options: .regularExpression) != nil
-        }
+        let active = mentions.filter { name, uid in uid > 0 && contains(name, in: message) }
         if !active.isEmpty { result["at_name_to_mid"] = String(decoding: try JSONEncoder().encode(active), as: UTF8.self) }
         if sync { result["sync_to_dynamic"] = "1" }
         if !files.isEmpty {
@@ -53,7 +67,30 @@ extension Library {
 @MainActor final class ReplyAttachments: ObservableObject {
     @Published var values = ReplyExtras()
     @Published var showMentions = false
+    private weak var editor: NSTextView?
+    private var insertion: MentionInsertion?
     private var scratch: URL?
+
+    func pick(_ text: String, at position: MentionInsertion? = nil) {
+        guard let input = NSApp.keyWindow?.inputView(NSTextView.self, where: { $0.isEditable && !$0.isFieldEditor }),
+              !input.hasMarkedText() else { return }
+        editor = input
+        let selected = Range(input.selectedRange(), in: text)
+        insertion = position ?? MentionInsertion(text, selection: selected.map { TextSelection(range: $0) })
+        showMentions = true
+    }
+    func choose(_ person: SocialTarget, in state: SheetState) throws {
+        guard let editor, let insertion else { throw ClientError("评论编辑窗口已关闭") }
+        let caret = try values.insert(person, into: &state.message, at: insertion)
+        // TextEditor resets its selection when replacing the binding. Restore
+        // the insertion point once the editor has committed the new string.
+        DispatchQueue.main.async { [weak editor, text = state.message] in
+            guard let editor, editor.string == text else { return }
+            let position = NSRange(location: caret, length: 0)
+            editor.setSelectedRange(position)
+            editor.scrollRangeToVisible(position)
+        }
+    }
 
     func add(_ files: [URL]) throws {
         guard values.files.count + files.count <= 9 else { throw ClientError("一条评论最多选择 9 张图片") }
@@ -126,10 +163,15 @@ struct ReplyEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let parent { CommentText(library: library, entry: parent).lineLimit(2).foregroundStyle(.secondary) }
-            TextEditor(text: $state.message).focused($focused).pointerHighlight().font(.body).frame(minHeight: 60).padding(7)
+            TextEditor(text: $state.message)
+                .focused($focused).pointerHighlight().font(.body).frame(minHeight: 60).padding(7)
                 .background(.background, in: .rect(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(.separator))
                 .background { if focused { SocialInput(send: submit, pasteImage: paste) } }
+                .onChange(of: state.message) { old, text in
+                    guard focused, !draft.showMentions, let location = MentionInsertion.typed(from: old, to: text) else { return }
+                    draft.pick(text, at: location)
+                }
             if !draft.values.files.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
@@ -150,14 +192,14 @@ struct ReplyEditor: View {
             }
             HStack {
                 SocialEmojiButton(text: $state.message, business: "reply")
-                Button("提及", systemImage: "at") { draft.showMentions = true }.popover(isPresented: $draft.showMentions) {
-                    SocialLookup(mentions: true) { target in
-                        guard let uid = Int(target.id), uid > 0, !target.name.isEmpty else { return }
-                        draft.values.mentions[target.name] = uid
-                        state.message += "@" + target.name + " "
+                Button("提及", systemImage: "at") {
+                    draft.pick(state.message)
+                }.popover(isPresented: $draft.showMentions) {
+                    SocialLookup(mentions: true, api: state.api) { target in
+                        do { try draft.choose(target, in: state) } catch { state.error = error.localizedDescription }
                         draft.showMentions = false
-                        focused = true
                     }.frame(width: 370, height: 320)
+                    .onDisappear { focused = true }
                 }
                 Button("图片", systemImage: "photo") {
                     do { try draft.add(pickSocialPhoto(multiple: true)) } catch { state.error = error.localizedDescription }

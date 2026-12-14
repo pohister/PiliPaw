@@ -15,6 +15,7 @@ final class PostSegment {
         return PostLineView.caption(line)
     }()
     let pictures: [String]
+    let pictureWidths: [Int]
     let videoCard: PostVideo?
     let accessCard: PostAccessCard?
     let audio: CatalogAudio?
@@ -29,10 +30,12 @@ final class PostSegment {
         ].filter { !$0.isEmpty }.joined(separator: "\n").decodingHTMLEntities()
         let runs = PostLinks.caption(content, dynamic: dynamic)
         captionLine = runs.contains { $0.link != nil } ? ArticleLine(runs: runs) : nil
-        var photos = opus.items("pics").map { $0.text("url") }
-        photos += major.object("draw").items("items").map { $0.text("src") }
-        photos += major.object("article")["covers"] as? [String] ?? []
-        pictures = photos.filter { !$0.isEmpty }.map(https)
+        var photos = opus.items("pics").map { ($0.text("url"), $0.int("width")) }
+        photos += major.object("draw").items("items").map { ($0.text("src"), $0.int("width")) }
+        photos += (major.object("article")["covers"] as? [String] ?? []).map { ($0, 0) }
+        photos.removeAll { $0.0.isEmpty }
+        pictures = photos.map { https($0.0) }
+        pictureWidths = photos.map { $0.1 }
         audio = CatalogAudio(dynamic: major.object("music"), owner: owner)
         let exclusive = basic.int("is_only_fans") == 1
         let blocked = major.object("blocked")
@@ -59,6 +62,7 @@ struct Post: Identifiable {
     let original: PostSegment?
     var text: String { [segment.text, original?.text ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") }
     var pictures: [String] { segment.pictures + (original?.pictures ?? []) }
+    var pictureWidths: [Int] { segment.pictureWidths + (original?.pictureWidths ?? []) }
     var videoCard: PostVideo? { segment.videoCard ?? original?.videoCard }
     var video: Video? { videoCard?.video }
     var audio: CatalogAudio? { segment.audio ?? original?.audio }

@@ -33,6 +33,7 @@ struct PostInteraction {
     let mid: Int
     let vip: Bool
     let text: String
+    let mentionLine: ArticleLine?
 
     init?(_ item: Object) {
         let desc = item.object("desc")
@@ -43,7 +44,7 @@ struct PostInteraction {
         if item.int("type") == 1, let first = nodes.first, first.text("type") == "RICH_TEXT_NODE_TYPE_AT" {
             let raw = first.text("orig_text").isEmpty ? first.text("text") : first.text("orig_text")
             author = raw.trimmingCharacters(in: CharacterSet(charactersIn: "：: ").union(.whitespacesAndNewlines))
-            mid = first.int("rid")
+            mid = SocialMention.id(first)
             vip = isActiveVIP(first)
             if body.isEmpty {
                 body = nodes.dropFirst().map { $0.text("orig_text").isEmpty ? $0.text("text") : $0.text("orig_text") }.joined()
@@ -54,9 +55,39 @@ struct PostInteraction {
             author = ""
             mid = 0
             vip = false
+            if body.isEmpty {
+                body = nodes.map { $0.text("orig_text").isEmpty ? $0.text("text") : $0.text("orig_text") }.joined()
+            }
         }
         text = body.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
+        mentionLine = Self.mentions(in: text, nodes: nodes.dropFirst(author.isEmpty ? 0 : 1))
+    }
+
+    // Preserve the order of the actual AT nodes. Two identical display
+    // names in one interaction can point at different accounts.
+    private static func mentions(in text: String, nodes: ArraySlice<Object>) -> ArticleLine? {
+        var rest = text[...]
+        var runs = [ArticleRun]()
+        func append(_ part: Substring) {
+            guard !part.isEmpty else { return }
+            let run = ArticleRun(value: String(part))
+            if part.contains("@") || part.contains("＠") { runs += PostLinks.plain(run) }
+            else { runs.append(run) }
+        }
+        for node in nodes where node.text("type") == "RICH_TEXT_NODE_TYPE_AT" {
+            let raw = node.text("orig_text").isEmpty ? node.text("text") : node.text("orig_text")
+            let name = raw.decodingHTMLEntities().trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = SocialMention.label(name)
+            guard !name.isEmpty, let range = rest.range(of: label) ?? rest.range(of: name),
+                  let url = SocialMention.url(label, mid: SocialMention.id(node)) else { continue }
+            append(rest[..<range.lowerBound])
+            runs.append(ArticleRun(value: String(rest[range]), link: url))
+            rest = rest[range.upperBound...]
+        }
+        guard !runs.isEmpty || rest.contains("@") || rest.contains("＠") else { return nil }
+        append(rest)
+        return runs.contains(where: { $0.link != nil }) ? ArticleLine(runs: runs) : nil
     }
 }
 

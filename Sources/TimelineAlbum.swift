@@ -4,29 +4,33 @@ import SwiftUI
 // node and update the tile layers directly as decoded images arrive.
 struct TimelineAlbum: NSViewRepresentable {
     let sources: [String]
+    var tile: CGFloat = 154
+    var openDetail: (() -> Void)?
     let open: (Int) -> Void
-    private static let tile: CGFloat = 154
     private static let spacing: CGFloat = 8
-    private static func columns(_ width: CGFloat) -> Int {
+    private static func columns(_ width: CGFloat, tile: CGFloat) -> Int {
         max(1, Int((width + spacing) / (tile + spacing)))
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Album, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
-        return CGSize(width: width, height: Self.height(width, sources.count))
+        return CGSize(width: width, height: Self.height(width, sources.count, tile: tile))
     }
-    private static func height(_ width: CGFloat, _ count: Int) -> CGFloat {
-        let n = columns(width)
+    private static func height(_ width: CGFloat, _ count: Int, tile: CGFloat) -> CGFloat {
+        let n = columns(width, tile: tile)
         return max(0,CGFloat((count+n-1)/n) * (tile+spacing) - spacing)
     }
 
     func makeNSView(context: Context) -> Album { Album() }
 
     func updateNSView(_ album: Album, context: Context) {
-        bind(album)
+        bind(album, enabled: context.environment.isEnabled)
     }
-    func bind(_ album: Album) {
+    func bind(_ album: Album, enabled: Bool = true) {
+        if album.tile != tile { album.tile = tile; album.needsLayout = true }
         album.open = open
+        album.openDetail = enabled ? openDetail : nil
+        album.enabled = enabled
         guard album.sources != sources else { return }
         album.cancel()
         album.sources = sources
@@ -40,6 +44,7 @@ struct TimelineAlbum: NSViewRepresentable {
             }
             let tile = album.tiles[index]
             tile.tag = index
+            tile.isEnabled = enabled
             tile.target = album
             tile.action = #selector(Album.selectPhoto(_:))
             tile.setAccessibilityLabel("查看第 \(index + 1) 张图片，共 \(sources.count) 张")
@@ -61,14 +66,12 @@ struct TimelineAlbum: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ album: Album, coordinator: ()) {
-        album.open = nil
-        album.cancel()
+        album.reset()
         // Keep at most two nine-photo grids' worth of buttons. Cancel the
         // old loads before releasing their tiles to another post.
         while recycled.count < 18, let tile = album.tiles.popLast() {
             guard !tile.isHighlighted else { continue }
             tile.removeFromSuperview()
-            tile.reset()
             recycled.append(tile)
         }
     }
@@ -77,7 +80,11 @@ struct TimelineAlbum: NSViewRepresentable {
 
     final class Album: NSView {
         var sources = [String]()
-        func height(_ width: CGFloat) -> CGFloat { TimelineAlbum.height(width, sources.count) }
+        fileprivate var tile: CGFloat = 154
+        var enabled = true {
+            didSet { if enabled != oldValue { for button in tiles { button.isEnabled = enabled } } }
+        }
+        func height(_ width: CGFloat) -> CGFloat { TimelineAlbum.height(width, sources.count, tile: tile) }
         fileprivate var tiles = [Tile]()
         var workers = [Task<Void, Never>]()
         func cancel() {
@@ -86,16 +93,28 @@ struct TimelineAlbum: NSViewRepresentable {
         }
         func reset() {
             cancel()
+            open = nil
+            openDetail = nil
             sources = []
             for tile in tiles { tile.reset() }
         }
         var open: ((Int) -> Void)?
+        var openDetail: (() -> Void)?
         override var isFlipped: Bool { true }
         @objc func selectPhoto(_ sender: NSButton) { open?(sender.tag) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { openDetail != nil && enabled }
+
+        override func mouseUp(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            guard enabled, let openDetail, bounds.contains(point),
+                  let last = tiles.last(where: { $0.frame.minY <= point.y && point.y < $0.frame.maxY }),
+                  point.x >= last.frame.maxX else { return }
+            openDetail()
+        }
 
         override func layout() {
             super.layout()
-            let count = columns(bounds.width)
+            let count = columns(bounds.width, tile: tile)
             let step = tile + spacing
             for (index, button) in tiles.enumerated() {
                 button.frame = CGRect(x: CGFloat(index % count) * step, y: CGFloat(index / count) * step,
@@ -106,6 +125,8 @@ struct TimelineAlbum: NSViewRepresentable {
 
     fileprivate final class Tile: NSButton {
         private let photo = CALayer()
+        private var badge: NSTextField?
+        override var isFlipped: Bool { true }
         override init(frame: NSRect) {
             super.init(frame: frame)
             title = ""
@@ -115,32 +136,62 @@ struct TimelineAlbum: NSViewRepresentable {
             photo.contentsGravity = .resizeAspectFill
             photo.cornerRadius = 8
             photo.backgroundColor = NSColor.gray.withAlphaComponent(0.1).cgColor
-            photo.frame = CGRect(x: 0, y: 0, width: tile, height: tile)
-            photo.actions = ["contents": NSNull(), "borderWidth": NSNull()]
+            photo.actions = ["contents": NSNull(), "contentsRect": NSNull(), "borderWidth": NSNull(),
+                             "bounds": NSNull(), "position": NSNull()]
             photo.borderColor = NSColor(Color.bili).cgColor
             layer?.addSublayer(photo)
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
                                            owner: self))
         }
         required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+        override func layout() {
+            super.layout()
+            photo.frame = bounds
+            badge?.frame = NSRect(x: bounds.maxX - 38, y: bounds.maxY - 22, width: 32, height: 16)
+        }
         override func mouseEntered(with event: NSEvent) { photo.borderWidth = 2 }
         override func mouseExited(with event: NSEvent) { photo.borderWidth = 0 }
         func reset() {
             target = nil
-            photo.contents = nil
+            show(nil)
             photo.borderWidth = 0
             image = nil
         }
         func showCached(_ url: String) -> Bool {
             photo.borderWidth = 0
-            photo.contents = ImageStore.shared.cachedBitmap(url + "@400")
+            show(ImageStore.shared.cachedAsset(url, width: 400, use: .album))
             image = nil
             return photo.contents != nil
         }
+        private func show(_ asset: ImageAsset?) {
+            photo.contents = asset?.poster
+            guard let asset, asset.isLong else {
+                photo.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                badge?.isHidden = true
+                return
+            }
+            let height = CGFloat(asset.poster.width) / CGFloat(asset.poster.height)
+            photo.contentsRect = CGRect(x: 0, y: 0, width: 1, height: height)
+            if badge == nil {
+                let tag = NSTextField(labelWithString: "长图")
+                tag.font = .systemFont(ofSize: 10, weight: .medium)
+                tag.textColor = .white
+                tag.alignment = .center
+                tag.wantsLayer = true
+                tag.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+                tag.layer?.cornerRadius = 4
+                tag.setAccessibilityElement(false)
+                addSubview(tag)
+                badge = tag
+                needsLayout = true
+            }
+            badge?.isHidden = false
+        }
         func load(_ url: String) async {
             do {
-                let bitmap = try await ImageStore.shared.loadBitmap(url, width: 400)
-                if !Task.isCancelled { photo.contents = bitmap }
+                let asset = try await ImageStore.shared.loadAsset(url, width: 400, use: .album)
+                if !Task.isCancelled { show(asset) }
             } catch {
                 if !Task.isCancelled {
                     image = NSImage(systemSymbolName: "photo", accessibilityDescription: "无法加载图片")

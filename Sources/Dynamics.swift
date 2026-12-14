@@ -559,8 +559,11 @@ struct DynamicView: View {
                 caption(segment.text, post: post).fixedSize(horizontal: false, vertical: true)
             }
             if !segment.pictures.isEmpty {
-                TimelineAlbum(sources: segment.pictures) { index in
-                    PhotoGallery.open(post.pictures, at: index + (original ? post.segment.pictures.count : 0))
+                TimelineAlbum(sources: segment.pictures, openDetail: initialID == nil ? {
+                    library.show(.dynamicDetail(post.id))
+                } : nil) { index in
+                    PhotoGallery.open(post.pictures, at: index + (original ? post.segment.pictures.count : 0),
+                                      widths: post.pictureWidths)
                 }
             }
         }
@@ -659,7 +662,13 @@ struct DynamicView: View {
                                         .fontWeight(.medium).lineLimit(1)
                                 }.buttonStyle(ReplyTextStyle()).disabled(row.mid <= 0)
                             }
-                            caption(row.text, post: post).foregroundStyle(.secondary).lineLimit(3)
+                            if let line = row.mentionLine {
+                                PostLineView(library: library, line: line, openTopic: { model.readingTopic = $0 },
+                                             detail: initialID == nil ? post.id : nil)
+                                    .foregroundStyle(.secondary).lineLimit(3)
+                            } else {
+                                caption(row.text, post: post).foregroundStyle(.secondary).lineLimit(3)
+                            }
                         }
                     }
                 }.font(.callout).padding(.leading, 10)

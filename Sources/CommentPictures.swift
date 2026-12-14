@@ -128,7 +128,7 @@ struct CommentGrid: NSViewRepresentable {
     func bind(_ picture: Comment.Picture, display: CommentDisplay, single: Bool, width: Int) {
         let width = picture.hasSize ? min(picture.width, width) : width
         if url == picture.url && width <= requestWidth {
-            if long != picture.long {
+            if picture.hasSize && long != picture.long {
                 long = picture.long
                 updateBadge()
                 needsLayout = true
@@ -136,13 +136,14 @@ struct CommentGrid: NSViewRepresentable {
             return
         }
         load?.cancel()
-        long = picture.long
+        long = picture.hasSize ? picture.long : url == picture.url && long
         let previous = url == picture.url ? photo.contents : nil
         url = picture.url
         image = nil
         animation = nil
         requestWidth = width
         let cached = ImageStore.shared.cachedAsset(picture.url, width: width, use: .picture)
+        if !picture.hasSize, let cached { long = cached.isLong }
         photo.contents = cached?.poster ?? previous
         updateBadge()
         load = Task { [weak self, weak display] in
@@ -152,6 +153,9 @@ struct CommentGrid: NSViewRepresentable {
                 else { asset = try await ImageStore.shared.loadAsset(picture.url, width: width) }
                 try Task.checkCancellation()
                 self?.photo.contents = asset.poster
+                // Multi-photo grids have fixed tile sizes and do not send
+                // image dimensions back through the discussion layout.
+                if !picture.hasSize { self?.long = asset.isLong }
                 self?.animation = asset.animation
                 self?.updateBadge()
                 self?.needsLayout = true

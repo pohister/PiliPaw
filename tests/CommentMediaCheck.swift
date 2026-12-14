@@ -49,7 +49,7 @@ private final class CommentFixture: URLProtocol {
                 c.setFillColor(colors[1])
                 c.fill(CGRect(x: 0, y: 0, width: w, height: h * 0.5))
             }
-            if height > 16000 {
+            if height >= 16000 {
                 // A one-pixel resolution target at the top of the strip.
                 c.setFillColor(CGColor(gray: 1, alpha: 1))
                 c.fill(CGRect(x: 20, y: h - 240, width: w - 40, height: 220))
@@ -82,6 +82,8 @@ extension PanelCheck {
             "still.jpg@200w_85q.webp": try CommentFixture.picture(.jpeg, 200, 100),
             "still.jpg": try CommentFixture.picture(.jpeg, 600, 300)
         ]
+        CommentFixture.files["album.png@400w_85q.webp"] = try CommentFixture.picture(.png, 400, 16000)
+        CommentFixture.files["album.png"] = CommentFixture.files["strip.png"]
         ImageStore.fixture = CommentFixture.self
         let root = "https://fixture.invalid/"
         func isBlue(_ image: CGImage?) -> Bool {
@@ -183,16 +185,34 @@ extension PanelCheck {
         first.replies = 12
         let single = Comment(id: 63, author: "散步的人", avatar: "", vip: false, text: "竖图旁的空白", likes: 5,
                              pictures: [portrait])
+        let mention = Comment.parse(["rpid": 64, "member": ["uname": "同行者"], "content": [
+            "message": "回复 @山水 : ＠阿明  @同 名，@找朋友 邮箱 a@b.cn 01:02",
+            "members": [["uname": "山水", "mid": "641"], ["uname": "同 名", "mid": 643]],
+            "at_name_to_mid": ["阿明": 642]
+        ]])
+        let people = mention.pieces.compactMap { if case .link(let link) = $0 { return link }; return nil }
+        let consecutive = Comment.parse(["content": ["message": "@Aaa@Bbb  mail@Aaa.com",
+            "members": [["uname": "Aaa", "mid": 44], ["uname": "Bbb", "mid": 55]]]])
+        let profiles = consecutive.pieces.compactMap { if case .link(let link) = $0 { return link.url.lastPathComponent }; return nil }
+        try check(profiles == ["44", "55"], "连续 @ 或邮箱被错误解析")
+        try check(people.map(\.label) == ["@山水", "＠阿明", "@同 名", "@找朋友"] &&
+                  people.prefix(3).map { $0.url.lastPathComponent } == ["641", "642", "643"] &&
+                  mention.pieces.contains(.text(" : ")) && mention.pieces.contains(.timestamp("01:02", 62)),
+                  "评论 @、回复冒号或时间丢失")
+        people[3].follow(in: library)
+        guard case .userSearch("找朋友")? = library.presentation.spaces.last?.route else {
+            throw ClientError("无 UID 的提及未打开用户搜索")
+        }
         let view = NSHostingView(rootView: HStack(alignment: .top, spacing: 24) {
             ScrollView {
-                CommentColumn(library: library, player: library.idlePlayer, entries: [first, single],
-                              limit: 5, highlights: [[featured], []])
+                CommentColumn(library: library, player: library.idlePlayer, entries: [first, single, mention],
+                              limit: 5, highlights: [[featured], [], []])
                     .frame(width: 390)
             }.frame(width: 396)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("四张图").font(.headline)
-                    CommentGrid(pictures: [gif, portrait, long, still], display: display)
+                    CommentGrid(pictures: [gif, portrait, .init(url: long.url), still], display: display)
                     Text("长图预览").font(.headline)
                     CommentGrid(pictures: [long], display: display) { library.show(.replies(7, featured)) }
                 }.frame(width: 320)
@@ -217,6 +237,8 @@ extension PanelCheck {
               let tall = buttons.first(where: { $0.bounds.height > 350 }) else { throw ClientError("单图比例异常") }
         print("picture frames", buttons.map { $0.bounds.size }, "long crop", tall.crop)
         try check(abs(tall.crop.height - 2.6 / 6) < 0.01, "长图未截取顶部")
+        try check(buttons.contains { $0.bounds.width < 120 && abs($0.crop.height - 1 / 6.0) < 0.01 },
+                  "多图评论缺失宽高时未按图片实际比例截取顶部")
         guard let small = buttons.first(where: { $0.bounds.width < 120 })?.displayedBitmap,
               let wide = animated.displayedBitmap, small.width < wide.width,
               small.width <= 256 else { throw ClientError("四格缩略图仍按单图尺寸解码") }
@@ -276,6 +298,32 @@ extension PanelCheck {
         details.orderOut(nil)
         print("PASS clicking sidebar topic, featured link, nested video and nested body routes each exactly once")
         window.makeKeyAndOrderFront(nil)
+        let routes = library.presentation.spaces.count
+        guard let person = descendants(view).compactMap({ $0 as? PlainComment.TextButton }).first(where: {
+            $0.accessibilityLabel() == mention.text
+        }) else { throw ClientError("未显示含提及的评论") }
+        person.scrollToVisible(person.bounds)
+        try await Task.sleep(for: .milliseconds(130))
+        try click(person, x: 43, y: 8)
+        try await wait("侧栏 @ 未跳转") { library.presentation.spaces.count > routes }
+        guard case .author(641)? = library.presentation.spaces.last?.route, library.presentation.spaces.count == routes + 1
+        else { throw ClientError("侧栏 @ 误开评论") }
+        let nested = NSHostingView(rootView: ReplyBody(library: library, entry: mention) {
+            library.show(.replies(7, mention))
+        }.frame(width: 440, height: 44, alignment: .leading))
+        details.contentView = nested
+        details.setContentSize(NSSize(width: 440, height: 44))
+        details.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        try click(nested, x: 94, y: 22)
+        try await wait("楼中楼 @ 未跳转") { library.presentation.spaces.count > routes + 1 }
+        guard case .author(642)? = library.presentation.spaces.last?.route, library.presentation.spaces.count == routes + 2
+        else { throw ClientError("楼中楼 @ 误开评论") }
+        details.orderOut(nil)
+        window.makeKeyAndOrderFront(nil)
+        text.scrollToVisible(text.bounds)
+        try await Task.sleep(for: .milliseconds(100))
+        print("PASS @ in sidebar and thread, UID map, spaced name, plain user search, email and timestamp")
         guard let footer = descendants(view).compactMap({ $0 as? ReplyButton }).first(where: {
             $0.accessibilityLabel() == "共12条回复 ›"
         }), let side = buttons.first(where: { $0.bounds.height > 220 && $0.bounds.height < 300 })?.superview,
@@ -312,6 +360,47 @@ extension PanelCheck {
         try check(staticImage === canvas.displayedBitmap, "前一张动图覆盖了当前图片")
         gallery.close()
         print("PASS animated original, GIF to APNG to still transition, no stale updates")
+        let albumURL = "https://i0.hdslb.com/bfs/album.png"
+        let album = TimelineAlbum.Album(frame: CGRect(x: 0, y: 0, width: 492, height: 316))
+        var chosen = [Int](), opened = 0
+        let sources = [albumURL, root + "still.jpg", root + "cloud.png", albumURL]
+        TimelineAlbum(sources: sources, openDetail: { opened += 1 }) { chosen.append($0) }.bind(album)
+        let gridWindow = NSWindow(contentRect: album.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        gridWindow.contentView = album
+        gridWindow.center()
+        gridWindow.makeKeyAndOrderFront(nil)
+        defer { gridWindow.orderOut(nil) }
+        try await wait("动态长图缩略图未显示") {
+            descendants(album).compactMap { $0 as? NSTextField }.filter { $0.stringValue == "长图" && !$0.isHidden }.count == 2
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        guard let tile = ImageStore.shared.cachedAsset(albumURL, width: 400, use: .album),
+              tile.poster.width == 400, tile.poster.height == 1600, isBlue(tile.poster),
+              tile.cost < 3 * 1024 * 1024, tile.visibleFraction == 0.1 else { throw ClientError("动态长图清晰度或缓存大小异常") }
+        let testStrip = NSBitmapImageRep(cgImage: tile.poster)
+        try check((testStrip.colorAt(x: 36, y: 80)?.brightnessComponent ?? 1) < 0.1 &&
+                  (testStrip.colorAt(x: 37, y: 80)?.brightnessComponent ?? 0) > 0.9, "长图顶部的相邻像素已糊成一片")
+        try await capture(gridWindow, "dynamic-strip")
+        try click(album, x: 158, y: 60)
+        try click(album, x: 380, y: 158)
+        try click(album, x: 395, y: 255)
+        try click(album, x: 130, y: 141)
+        try await wait("长图角标或图片右侧留白未正确响应") { !chosen.isEmpty }
+        try check(chosen == [0] && opened == 1, "行间距误触或图集触发多次")
+        let galleryModel = PhotoGallery([albumURL], at: 0, widths: [540])
+        let photoView = PhotoCanvas(galleryModel)
+        photoView.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        photoView.positionImages()
+        guard let firstLayer = photoView.layer?.sublayers?.first?.sublayers?.first, galleryModel.image == nil,
+              photoView.displayedBitmap === tile.poster, firstLayer.frame.width == 540, firstLayer.frame.maxY == 600
+        else { throw ClientError("动态预览未按原图宽度从顶部显示") }
+        await galleryModel.load()
+        photoView.positionImages()
+        try check(firstLayer.frame.width == 540 && firstLayer.frame.maxY == 600 && firstLayer.frame.height == 21600 &&
+                  galleryModel.image?.height == 21600, "长图预览替换为原图时错位，或使用了裁剪版")
+        gridWindow.orderOut(nil)
+        print("PASS album: 400x16000 → 400x1600, 1px contrast, cache bytes", tile.cost,
+              "badge, gaps, trailing click and 540x21600 gallery replacement")
         let url = root + "strip.png"
         let thumbnail = try await ImageStore.shared.loadAsset(url, width: 320)
         let start = CACurrentMediaTime()

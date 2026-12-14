@@ -34,6 +34,9 @@ enum PostLinks {
         var run = input
         let jump = rich.text("jump_url")
         switch type {
+        case "RICH_TEXT_NODE_TYPE_AT":
+            run.value = SocialMention.label(run.value)
+            run.link = SocialMention.url(run.value, mid: SocialMention.id(rich))
         case "RICH_TEXT_NODE_TYPE_TOPIC":
             return [tag(run, topic: topic, rich: rich)]
         case "RICH_TEXT_NODE_TYPE_LOTTERY":
@@ -57,7 +60,7 @@ enum PostLinks {
     // Some posts contain only desc.text. Limit recognition to visible web
     // links, complete video references and paired topic markers.
     private static let tokens = try! NSRegularExpression(
-        pattern: #"(?i)(?:https?://|b23\.tv/|www\.bilibili\.com/)[^\s<>"“”【】。，、！？；（）\p{Han}]+|#[^#\n]{1,100}#|(?<![a-z0-9])(?:BV[a-z0-9]{10}|av[0-9]{1,16})(?![a-z0-9])"#)
+        pattern: #"(?i)(?:https?://|b23\.tv/|www\.bilibili\.com/)[^\s<>"“”【】。，、！？；（）\p{Han}]+|#[^#\n]{1,100}#|(?<![a-z0-9])(?:BV[a-z0-9]{10}|av[0-9]{1,16})(?![a-z0-9])|"# + SocialMention.pattern)
     static func plain(_ run: ArticleRun, topic: Object = [:]) -> [ArticleRun] {
         let value = run.value
         guard !value.isEmpty else { return [] }
@@ -70,6 +73,8 @@ enum PostLinks {
             word.value = String(value[range])
             if word.value.first == "#" {
                 word = tag(word, topic: topic, rich: [:])
+            } else if word.value.first == "@" || word.value.first == "＠" {
+                word.link = SocialMention.url(word.value, mid: 0)
             } else {
                 if let url = videoURL(word.value) { word.link = url }
                 else {
@@ -329,6 +334,12 @@ struct PostLineView: View {
                     }
                 }
             } else { openTopic(topic) }
+        } else if url.host == "space.bilibili.com", let mid = Int(url.lastPathComponent), mid > 0 {
+            library.show(.author(mid))
+        } else if url.host == "search.bilibili.com", url.path == "/upuser",
+                  let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first(where: { $0.name == "keyword" })?.value, !name.isEmpty {
+            library.show(.userSearch(name))
         } else if var video = PostLinks.video(url) {
             if let label = run?.value, label.hasPrefix("▶ ") { video.title = String(label.dropFirst(2)) }
             library.open(video)

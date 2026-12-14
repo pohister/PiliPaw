@@ -29,7 +29,7 @@ extension NSMutableAttributedString {
     private var actions = [(String, () -> Void)]()
 
     init(_ pieces: [Comment.Piece], duration: Double, button: NSButton?, library: Library? = nil,
-         font: NSFont? = nil, seek: @escaping (Int) -> Void = { _ in }) {
+         font: NSFont? = nil, color: NSColor = .labelColor, seek: @escaping (Int) -> Void = { _ in }) {
         container.lineFragmentPadding = 0
         container.lineBreakMode = .byTruncatingTail
         layout.addTextContainer(container)
@@ -44,7 +44,7 @@ extension NSMutableAttributedString {
         }
         for piece in pieces {
             switch piece {
-            case .text(let value): text.append(NSAttributedString(string: value, attributes: [.foregroundColor: NSColor.labelColor]))
+            case .text(let value): text.append(NSAttributedString(string: value, attributes: [.foregroundColor: color]))
             case .link(let link):
                 appendAction(link.label, named: "打开\(link.label)") { [weak library] in
                     if let library { link.follow(in: library) }

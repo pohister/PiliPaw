@@ -5,19 +5,24 @@ import UniformTypeIdentifiers
 // Retain the poster and compressed bytes, never an array of decoded frames.
 // Full-size gallery photos are weakly shared by ImageStore.
 final class ImageAsset {
-    enum Use: String { case still = "", sticker = "-sticker", picture = "-picture" }
+    enum Use: String { case still = "", sticker = "-sticker", picture = "-picture", album = "-album" }
     let poster: CGImage
     let animation: AnimatedImage?
     let pixelSize: CGSize
+    var isLong: Bool { pixelSize.width > 100 && pixelSize.height > pixelSize.width * 2.6 }
+    // Fraction of the original height present in a top-aligned album preview.
+    let visibleFraction: CGFloat
     // A downsampled comment photo may already have downloaded the original.
     // Account for the encoded file in the same bounded cache as its poster.
     let sourceData: Data?
     var cost: Int { poster.bytesPerRow * poster.height + (sourceData?.count ?? animation?.data.count ?? 0) }
 
-    init(_ poster: CGImage, size: CGSize? = nil, animation: AnimatedImage? = nil, sourceData: Data? = nil) {
+    init(_ poster: CGImage, size: CGSize? = nil, animation: AnimatedImage? = nil, sourceData: Data? = nil,
+         visibleFraction: CGFloat = 1) {
         self.poster = poster
         self.animation = animation
         self.pixelSize = size ?? CGSize(width: poster.width, height: poster.height)
+        self.visibleFraction = visibleFraction
         self.sourceData = sourceData
     }
 
@@ -32,19 +37,34 @@ final class ImageAsset {
         var width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
         var height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
         if (props?[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 { swap(&width, &height) }
-        if use == .picture && width > 0 && height > width {
+        if (use == .picture || use == .album) && width > 0 && height > width {
             // ImageIO limits the long edge. Budget by area instead for long
             // stills, keeping text legible without exceeding a 4096² original.
             let ratio = Double(height) / Double(width)
             var edge = 4096.0
-            if ratio > 2.6 && CGImageSourceGetCount(source) == 1 {
-                let side = limit == nil ? 4096.0 : 2048.0
+            if ratio > 2.6 && (use == .album || CGImageSourceGetCount(source) == 1) {
+                let side = limit == nil ? 4096.0 : (use == .album ? 2560.0 : 2048.0)
                 edge = min(limit == nil ? 32768 : 16384, side * sqrt(ratio))
             }
             pixels = Int(min(edge, ceil(Double(min(width, pixels)) * ratio)))
         }
         guard let poster = thumbnail(source, index: 0, limit: pixels) else { throw ClientError("无法解码图片") }
         let size = width > 0 && height > 0 ? CGSize(width: width, height: height) : nil
+        if use == .album {
+            // Only the top of a long strip is visible in a tile. Keep enough
+            // for the gallery's first screen, without retaining the entire
+            // decoder buffer through a CGImage subimage.
+            let rows = poster.width * 4
+            guard poster.height > rows else { return ImageAsset(poster, size: size) }
+            let area = CGRect(x: 0, y: 0, width: poster.width, height: rows)
+            guard let top = poster.cropping(to: area),
+                  let context = CGContext(data: nil, width: poster.width, height: rows, bitsPerComponent: 8,
+                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { throw ClientError("无法裁切长图") }
+            context.draw(top, in: area)
+            guard let preview = context.makeImage() else { throw ClientError("无法生成长图预览") }
+            return ImageAsset(preview, size: size, visibleFraction: CGFloat(rows) / CGFloat(poster.height))
+        }
         let animation = AnimatedImage(source, data: data, limit: pixels)
         let keep = originalFile && limit != nil && (poster.width != width || poster.height != height)
         return ImageAsset(poster, size: size, animation: animation, sourceData: keep ? data : nil)

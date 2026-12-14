@@ -323,7 +323,61 @@ private struct BindingFixture: View {
         print("PASS cached episode note links to the correct episode")
     }
 
+    // Exercise the real Window scene. A bare NSApplication has different
+    // last-window defaults, and would pass without our delegate.
+    private static func lifecycle() async throws {
+        func windows() -> [NSWindow] {
+            NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.closable) }
+        }
+        func send(_ character: String, _ code: UInt16) {
+            NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: NSApp.keyWindow?.windowNumber ?? 0,
+                context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code)!)
+        }
+        try await wait("未显示主窗口", timeout: 3) { windows().count == 1 && NSApp.mainMenu != nil }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let main = windows()[0]
+        main.makeKeyAndOrderFront(nil)
+        try await wait("主窗口未激活") { main.isKeyWindow }
+        send(",", 43)
+        try await wait("未显示设置窗口") { windows().count == 2 && NSApp.keyWindow !== main }
+        main.performClose(nil)
+        try await wait("关闭主窗口影响了设置") { windows().count == 1 && !main.isVisible && windows().first?.isKeyWindow == true }
+        command(windows()[0], "w")
+        try await wait("设置窗口未关闭") { windows().isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        try check(windows().isEmpty, "关窗后自动重开了窗口")
+        print("PASS zero windows, still running", getpid())
+        let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+            eventID: AEEventID(kAEReopenApplication), targetDescriptor: .init(processIdentifier: getpid()),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        _ = try reopen.sendEvent(options: .noReply, timeout: 2)
+        try await wait("Dock 重新打开应用时没有主窗口") { windows().count == 1 }
+        try check(windows()[0].identifier == main.identifier, "没有恢复主窗口")
+        // The Dock activates the process as well as dispatching kAEReopenApplication.
+        NSApp.activate(ignoringOtherApps: true)
+        try await wait("重开后主窗口没有获得键盘焦点") { windows().first?.isKeyWindow == true }
+        command(windows()[0], "w")
+        try await wait("主窗口未关闭") { windows().isEmpty }
+        try await Task.sleep(for: .milliseconds(450))
+        print("PASS Dock reopen and ⌘W last main window, sending ⌘Q", getpid())
+        fflush(stdout)
+        send("q", 12)
+        try await Task.sleep(for: .seconds(3))
+        throw ClientError("⌘Q 未退出")
+    }
+
     static func main() {
+        if ProcessInfo.processInfo.environment["PILI_WINDOW_LIFECYCLE"] == "1" {
+            UserDefaults.standard.register(defaults: ["restoreWindows": false, "incognito": true, "mediaKeys": false])
+            Task { @MainActor in
+                do { try await lifecycle() }
+                catch { print("FAIL", error.localizedDescription); exit(1) }
+            }
+            NativeApp.main()
+            return
+        }
         _ = NSApplication.shared
         if CommandLine.arguments.contains("--monitor-ratio") || CommandLine.arguments.contains("--monitor-entry") {
             NSApp.setActivationPolicy(.regular)
@@ -341,6 +395,7 @@ private struct BindingFixture: View {
     }
 
     static func run() async throws {
+        if CommandLine.arguments.contains("--mentions") { return try await mentionEditors() }
         if CommandLine.arguments.contains("--bullet-list") { return try await bulletList() }
         if CommandLine.arguments.contains("--bullet-editor") { return try await bulletEditor() }
         if CommandLine.arguments.contains("--comment-media") {

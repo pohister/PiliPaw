@@ -168,7 +168,7 @@ struct TimelineCard: NSViewRepresentable {
             body.label.maximumNumberOfLines = 3
         }
         required init?(coder: NSCoder) { fatalError() }
-        func apply(_ row: PostInteraction) {
+        func apply(_ row: PostInteraction, library: Library) {
             mid = row.mid
             author.isHidden = row.author.isEmpty
             author.isEnabled = row.mid > 0
@@ -181,6 +181,19 @@ struct TimelineCard: NSViewRepresentable {
                 ])
             authorWidth = row.author.isEmpty ? 0 : ceil(author.attributedTitle.size().width) + 2
             body.label.stringValue = row.text
+            body.label.isHidden = row.mentionLine != nil
+            if let line = row.mentionLine {
+                let pieces = line.runs.map { run -> Comment.Piece in
+                    guard let url = run.link else { return .text(run.value) }
+                    return .link(.init(label: run.value, url: url, topicID: run.postTopic?.id))
+                }
+                body.runs = CommentRuns(pieces, duration: 0, button: body, library: library,
+                                        font: body.label.font, color: .secondaryLabelColor)
+            } else {
+                body.runs = nil
+                body.setAccessibilityCustomActions([])
+            }
+            body.needsDisplay = true
             body.setAccessibilityLabel(row.text)
         }
         @objc private func selected(_ sender: NSButton) {
@@ -191,6 +204,9 @@ struct TimelineCard: NSViewRepresentable {
             let width = max(1, width)
             let x = min(authorWidth, width * 0.48)
             let w = width - x
+            if let runs = body.runs {
+                return CGSize(width: width, height: max(16, runs.measure(w, limit: 3).height))
+            }
             let bounds = NSRect(x: 0, y: 0, width: w, height: 10000)
             let size = body.label.cell?.cellSize(forBounds: bounds) ?? .zero
             return CGSize(width: min(width, x + ceil(size.width)), height: max(16, ceil(size.height)))
@@ -265,7 +281,6 @@ struct TimelineCard: NSViewRepresentable {
             caption.link = nil
             caption.text = nil
             caption.setAccessibilityCustomActions([])
-            album.open = nil
             album.reset()
             author.avatar = nil
             for button in [like, forward, reply] {
@@ -334,7 +349,11 @@ struct TimelineCard: NSViewRepresentable {
                 caption.setAccessibilityCustomActions(actions)
                 album.isHidden = post.segment.pictures.isEmpty
                 let sources = post.segment.pictures
-                TimelineAlbum(sources: sources) { PhotoGallery.open(sources, at: $0) }.bind(album)
+                let widths = post.segment.pictureWidths
+                TimelineAlbum(sources: sources, openDetail: { [weak self] in
+                    guard let row = self?.row else { return }
+                    row.library.show(.dynamicDetail(row.post.id))
+                }) { PhotoGallery.open(sources, at: $0, widths: widths) }.bind(album)
             }
             if row?.post.segment !== post.segment || row?.interactions != next.interactions {
                 let rows = next.interactions ? post.metadata.interactions : []
@@ -346,11 +365,12 @@ struct TimelineCard: NSViewRepresentable {
                         highlights.append(view)
                         view.card = self
                     }
-                    highlights[i].apply(message)
+                    highlights[i].apply(message, library: next.library)
                 }
                 stripe.isHidden = highlights.isEmpty
             }
             row = next
+            album.enabled = next.enabled
             topic.isEnabled = next.enabled
             caption.link = next.activate
             author.isEnabled = next.enabled && post.mid > 0

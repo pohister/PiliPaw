@@ -26,16 +26,10 @@ struct SocialFragment: Identifiable {
             label = "表情"
         case "RICH_TEXT_NODE_TYPE_AT":
             kind = 2
-            let linked = SocialLink(node.text("jump_url"))
-            if (Int(rid) ?? 0) > 0 {
-                target = rid
-            } else if case .author(let mid) = linked, mid > 0 {
-                target = String(mid)
-            } else {
-                target = ""
-            }
+            let mid = SocialMention.id(node)
+            target = mid > 0 ? String(mid) : ""
             label = "提及"
-            if !text.hasPrefix("@") && !text.isEmpty { text = "@" + text }
+            text = SocialMention.label(text)
         case "RICH_TEXT_NODE_TYPE_VOTE":
             kind = 4
             target = rid

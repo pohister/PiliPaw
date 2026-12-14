@@ -253,6 +253,7 @@ struct PostReading {
     var body = [ArticlePart]()
     var originalStart: Int?
     var aspectRatios = [String: Double]()
+    var pictureWidths = [String: Int]()
 
     // A long post can interleave several albums and individual pictures.
     // Build their reading order on click, keeping repeated URLs distinct.
@@ -267,7 +268,7 @@ struct PostReading {
             default: break
             }
         }
-        PhotoGallery.open(sources, at: selected)
+        PhotoGallery.open(sources, at: selected, widths: sources.map { pictureWidths[$0] ?? 0 })
     }
 }
 
@@ -285,7 +286,12 @@ extension BiliService {
             guard part.hasOpus || part.articleID > 0 else {
                 if let line = part.segment.captionLine { reading.body.append(.styled(line)) }
                 else if !part.text.isEmpty { reading.body.append(.paragraph(part.text)) }
-                if !part.pictures.isEmpty { reading.body.append(.gallery(part.pictures)) }
+                if !part.pictures.isEmpty {
+                    reading.body.append(.gallery(part.pictures))
+                    for (url, width) in zip(part.pictures, part.pictureWidths) where width > 0 {
+                        reading.pictureWidths[url] = width
+                    }
+                }
                 continue
             }
             let article = try await fullArticle(part)
@@ -293,6 +299,7 @@ extension BiliService {
             else if !article.title.isEmpty { reading.body.append(.heading(article.title)) }
             reading.body += part.readingOrder(article.body)
             reading.aspectRatios.merge(article.aspectRatios) { _, new in new }
+            reading.pictureWidths.merge(article.pictureWidths) { _, new in new }
         }
         return reading
     }
@@ -328,10 +335,13 @@ struct SocialReadingPart: View {
     @ViewBuilder var body: some View {
         switch part {
         case .image(let url):
-            CatalogPicture(url: url, width: 1200, aspect: aspectRatios[url]).frame(maxWidth: .infinity)
+            CatalogPicture(url: url, width: 1200, aspect: aspectRatios[url], use: .picture).frame(maxWidth: .infinity)
                 .pointerHighlight().onTapGesture { openPhoto?(0) }
         case .gallery(let urls):
-            PhotoGrid(sources: urls, tile: 164, open: openPhoto)
+            TimelineAlbum(sources: urls, tile: 164) { index in
+                if let openPhoto { openPhoto(index) }
+                else { PhotoGallery.open(urls, at: index) }
+            }
         case .styled(let line):
             if line.runs.contains(where: { $0.link != nil }) {
                 PostLineView(library: library, line: line, openTopic: openTopic)

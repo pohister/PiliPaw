@@ -25,6 +25,11 @@ import WebKit
                 return
             }
             NSApp.finishLaunching()
+            if CommandLine.arguments.contains("--social") {
+                try SocialCheck.run()
+                print("PASS social contracts")
+                return
+            }
             if CommandLine.arguments.contains("--backup") {
                 try backup()
                 return

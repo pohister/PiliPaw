@@ -20,6 +20,7 @@ enum Route {
     case favorite([Int], Int?, later: Bool = false)
     case folder(Folder?)
     case author(Int)
+    case userSearch(String)
     case article(Int)
     case catalog(CatalogKind)
     case catalogLink(CatalogKind, String)
@@ -76,7 +77,7 @@ enum Route {
         case .transcript: "字幕与大纲"
         case .notes: "本机笔记"
         case .queue: "播放队列"
-        case .search: "搜索与发现"
+        case .search, .userSearch: "搜索与发现"
         case .logs: "账号记录"
         case .services: "更多服务"
         case .localData: "备份与恢复"
@@ -155,7 +156,7 @@ struct WorkPanel: View {
         case .web: (1050, 700)
         case .author: (970, 680)
         case .community(let page) where !page.social: (855, 570)
-        case .community, .services, .search, .dynamics: (775, 570)
+        case .community, .services, .search, .userSearch, .dynamics: (775, 570)
         default: (640, 510)
         }
     }
@@ -268,6 +269,7 @@ struct WorkPanel: View {
             DownloadPicker(library: library, cache: library.cache, video: video, parts: parts, quality: quality)
         case .services: ServiceDirectory(library: library)
         case .search: SearchHub(library: library)
+        case .userSearch(let name): SearchHub(library: library, user: name)
         case .localData: BackupView(library: library)
         }
     }

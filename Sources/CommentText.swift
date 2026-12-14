@@ -12,6 +12,7 @@ extension Comment {
         let member = row.object("member")
         let body = row.object("content")
         let message = body.text("message").decodingHTMLEntities()
+        let mentions = mentionIDs(body)
         let id = row.int("rpid")
         let preview = includePreview ? row.items("replies").filter {
             $0.int("root") == id && $0.int("rpid") > 0
@@ -25,14 +26,14 @@ extension Comment {
                 guard let url = CatalogProduct.url(image.text("img_src")) else { return nil }
                 return Picture(url: url.absoluteString, width: image.int("img_width"), height: image.int("img_height"))
             },
-            mentions: body.items("members").map { $0.text("uname") }.filter { !$0.isEmpty },
+            mentions: Array(mentions.keys),
             product: message.contains("https://gaoneng.bilibili.com/tetris")
                 || body.object("jump_url").values.contains { item in
                     let extra = (item as? Object)?.object("extra") ?? [:]
                     return extra.int("goods_cm_control") == 1 || extra["goods_item_id"] != nil
                         || extra["goods_prefetched_cache"] != nil
                 },
-            pieces: pieces(message, body: body), preview: preview, badges: MemberBadges(member),
+            pieces: pieces(message, body: body, mentions: mentions), preview: preview, badges: MemberBadges(member),
             byline: Byline(row, member: member, uploader: uploader), ownerID: uploader,
             pinned: row.object("reply_control")["is_up_top"] as? Bool == true || row.int("is_up_top") == 1)
     }

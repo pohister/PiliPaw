@@ -1,31 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Fixed tile frames keep the containing list stable as thumbnails arrive.
-/// No nested horizontal scroll view competes with the main vertical gesture.
-struct PhotoGrid: View {
-    let sources: [String]
-    let tile: CGFloat
-    var open: ((Int) -> Void)?
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: tile, maximum: tile), spacing: 8)], alignment: .leading, spacing: 8) {
-            ForEach(sources.indices, id: \.self) { index in
-                Button {
-                    if let open { open(index) }
-                    else { PhotoGallery.open(sources, at: index) }
-                } label: {
-                    Cover(url: sources[index], width: 400)
-                        .frame(width: tile, height: tile).clipShape(.rect(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                }
-                .hoverButtons(.plain)
-                .accessibilityLabel("查看第 \(index + 1) 张图片，共 \(sources.count) 张")
-            }
-        }
-    }
-}
-
 @MainActor final class PhotoGallery: ObservableObject {
     let sources: [String]
     @Published private(set) var index: Int
@@ -194,10 +169,17 @@ final class PhotoCanvas: NSView {
         positionImages()
     }
 
-    private func fitted(_ image: CGImage, zoom: CGFloat = 1) -> CGSize {
-        let width = CGFloat(image.width), height = CGFloat(image.height)
+    private func fitted(_ asset: ImageAsset, zoom: CGFloat = 1) -> CGSize {
+        let width = CGFloat(asset.poster.width), height = CGFloat(asset.poster.height) / asset.visibleFraction
         let scale = min(bounds.width / width, bounds.height / height) * zoom
         return CGSize(width: width * scale, height: height * scale)
+    }
+
+    // Reserve the full strip's geometry while only its first screen is in
+    // cache. Preserve the top edge and any scroll already made on replacement.
+    private func visibleFrame(_ full: CGRect, for asset: ImageAsset) -> CGRect {
+        let height = full.height * asset.visibleFraction
+        return CGRect(x: full.minX, y: full.maxY - height, width: full.width, height: height)
     }
 
     private func openingZoom(_ asset: ImageAsset, at index: Int) -> CGFloat {
@@ -206,12 +188,12 @@ final class PhotoCanvas: NSView {
         guard pixels > 100, source.height > source.width * 2.6 else { return 1 }
         if model.images[index] != nil { pixels = min(pixels, CGFloat(asset.poster.width)) }
         let width = pixels / (window?.backingScaleFactor ?? 1)
-        return max(1, min(bounds.width, width) / fitted(asset.poster).width)
+        return max(1, min(bounds.width, width) / fitted(asset).width)
     }
 
     private var panLimit: CGPoint {
-        guard let image = model.visibleAsset?.poster else { return .zero }
-        let size = fitted(image, zoom: zoom)
+        guard let asset = model.visibleAsset else { return .zero }
+        let size = fitted(asset, zoom: zoom)
         return CGPoint(x: max(0, (size.width - bounds.width) / 2),
                        y: max(0, (size.height - bounds.height) / 2))
     }
@@ -244,13 +226,15 @@ final class PhotoCanvas: NSView {
                 zoom = openingZoom(displayed, at: model.index)
                 offset = CGPoint(x: 0, y: -panLimit.y)
             }
-            let size = fitted(displayed.poster, zoom: zoom)
+            let size = fitted(displayed, zoom: zoom)
             let limit = panLimit
             offset.x = min(limit.x, max(-limit.x, offset.x))
-            offset.y = min(limit.y, max(-limit.y, offset.y))
-            photo.frame = CGRect(x: bounds.midX - size.width / 2 + offset.x,
-                                 y: bounds.midY - size.height / 2 + offset.y,
-                                 width: size.width, height: size.height)
+            let bottom = limit.y - size.height * (1 - displayed.visibleFraction)
+            offset.y = max(-limit.y, min(bottom, offset.y))
+            let frame = CGRect(x: bounds.midX - size.width / 2 + offset.x,
+                               y: bounds.midY - size.height / 2 + offset.y,
+                               width: size.width, height: size.height)
+            photo.frame = visibleFrame(frame, for: displayed)
         }
         if slide != 0 {
             let step = slide < 0 ? 1 : -1
@@ -258,10 +242,11 @@ final class PhotoCanvas: NSView {
             let next = model.images[target] ?? ImageStore.shared.galleryPreview(model.sources[target])
             if (neighbor.contents as AnyObject?) !== next?.poster { neighbor.contents = next?.poster }
             if let next {
-                let size = fitted(next.poster, zoom: openingZoom(next, at: target))
-                neighbor.frame = CGRect(x: bounds.midX + CGFloat(step) * bounds.width - size.width / 2,
-                                        y: min(bounds.midY - size.height / 2, bounds.maxY - size.height),
-                                        width: size.width, height: size.height)
+                let size = fitted(next, zoom: openingZoom(next, at: target))
+                let frame = CGRect(x: bounds.midX + CGFloat(step) * bounds.width - size.width / 2,
+                                   y: min(bounds.midY - size.height / 2, bounds.maxY - size.height),
+                                   width: size.width, height: size.height)
+                neighbor.frame = visibleFrame(frame, for: next)
             }
         }
     }

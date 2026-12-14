@@ -21,6 +21,8 @@ extension Color {
 // The last player can outlive the main SwiftUI window.
 @MainActor private final class NativeDelegate: NSObject, NSApplicationDelegate {
     weak var library: Library?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     func applicationWillTerminate(_ notification: Notification) {
         guard let library else { return }
         library.saveSession()

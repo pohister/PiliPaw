@@ -60,15 +60,16 @@ struct SocialDraft {
             throw ClientError("请补全投票选项，并检查可选数量")
         }
     }
-    mutating func mention(_ person: SocialTarget) throws {
+    mutating func mention(_ person: SocialTarget, at insertion: MentionInsertion? = nil) throws {
+        let (before, after) = try (insertion ?? MentionInsertion(text)).split(text)
         let token = try SocialFragment(node: [
             "type": "RICH_TEXT_NODE_TYPE_AT", "orig_text": "@" + person.name, "rid": person.id,
         ])
-        if !text.isEmpty {
-            fragments.append(try SocialFragment(node: ["type": "RICH_TEXT_NODE_TYPE_TEXT", "orig_text": text]))
+        if !before.isEmpty {
+            fragments.append(try SocialFragment(node: ["type": "RICH_TEXT_NODE_TYPE_TEXT", "orig_text": before]))
         }
         fragments.append(token)
-        text = " "
+        text = after
     }
     func segments(card: Int?) -> [Object] {
         var segments = fragments.filter { !$0.text.isEmpty }.map(\.value)
@@ -121,6 +122,7 @@ struct SocialDraft {
     @Published var draft = SocialDraft()
     @Published var mentionPicker = false
     var replacingMention: UUID?
+    var insertion: MentionInsertion?
     @Published var topicPicker = false
     @Published var error: String?
     @Published var busy = false
@@ -212,6 +214,8 @@ struct RichPostEditor: View {
     var startingDraft: SocialDraft? = nil
     let success: () -> Void
     @StateObject private var model = ComposerStore()
+    @FocusState private var writing: Bool
+    private var selection = State<TextSelection?>(initialValue: nil)
     @Environment(\.closePanel) private var closePanel
 
     @ViewBuilder var attachment: some View {
@@ -284,11 +288,20 @@ struct RichPostEditor: View {
                         TextField("标题（可选）", text: $model.draft.title).pointerHighlight()
                     }
                     if editing != nil || !model.draft.fragments.isEmpty { RevisionNodes(model: model) }
-                    TextEditor(text: $model.draft.text).pointerHighlight().font(.body).frame(minHeight: 126).padding(6).background(
-                        .background, in: .rect(cornerRadius: 10))
+                    TextEditor(text: $model.draft.text, selection: selection.projectedValue)
+                        .focused($writing).pointerHighlight().font(.body).frame(minHeight: 126).padding(6)
+                        .background(.background, in: .rect(cornerRadius: 10))
+                        .onChange(of: model.draft.text) { old, text in
+                            guard writing, !model.mentionPicker,
+                                  let location = MentionInsertion.typed(from: old, to: text) else { return }
+                            model.insertion = location
+                            model.replacingMention = nil
+                            model.mentionPicker = true
+                        }
                     HStack {
                         SocialEmojiButton(text: $model.draft.text, business: "reply")
                         Button("提及", systemImage: "at") {
+                            model.insertion = MentionInsertion(model.draft.text, selection: selection.wrappedValue)
                             model.replacingMention = nil
                             model.mentionPicker = true
                         }
@@ -370,7 +383,7 @@ struct RichPostEditor: View {
             .onChange(of: library.account?.mid) { _, _ in closePanel() }
             .childWindow("提及用户", isPresented: $model.mentionPicker) {
                 SocialChild(title: "提及用户") {
-                    SocialLookup(mentions: true) { person in
+                    SocialLookup(mentions: true, api: library.api) { person in
                         do {
                             if let id = model.replacingMention,
                                 let i = model.draft.fragments.firstIndex(where: { $0.id == id })
@@ -380,7 +393,9 @@ struct RichPostEditor: View {
                                     "rid": person.id,
                                 ])
                             } else {
-                                try model.draft.mention(person)
+                                try model.draft.mention(person, at: model.insertion)
+                                selection.wrappedValue = TextSelection(insertionPoint: model.draft.text.index(after: model.draft.text.startIndex))
+                                writing = true
                             }
                             model.error = nil
                         } catch { model.error = error.localizedDescription }

@@ -4,17 +4,31 @@ extension Comment {
     // Rank exact API tokens before plain text detection. Match against the
     // original string once so substitutions never turn into new links.
     private static let references = try! NSRegularExpression(
-        pattern: #"(?i)(?:(?:https?|bilibili)://|(?:www\.|m\.)?bilibili\.com/|b23\.tv/)[^\s<>"“”【】\[\]。，、！？；（）\p{Han}]+|#[^#\n]{1,100}#|(?<![a-z0-9_])(?:BV[a-z0-9]{10}|av[0-9]{1,16})(?![a-z0-9_])(?:\?[a-z0-9_&=.%+-]+)?"#)
+        pattern: #"(?i)(?:(?:https?|bilibili)://|(?:www\.|m\.)?bilibili\.com/|b23\.tv/)[^\s<>"“”【】\[\]。，、！？；（）\p{Han}]+|#[^#\n]{1,100}#|(?<![a-z0-9_])(?:BV[a-z0-9]{10}|av[0-9]{1,16})(?![a-z0-9_])(?:\?[a-z0-9_&=.%+-]+)?|"#
+            + SocialMention.pattern + "|[@＠]")
     private static let timestamp = try! NSRegularExpression(
         pattern: #"(?<![0-9A-Za-z_/.=&?])(?<![0-9][:：])(?:[0-9]{1,3}[:：][0-5][0-9]|[0-9]{1,3})[:：][0-5][0-9](?![0-9A-Za-z_]|[:：.][0-9])"#)
 
-    static func pieces(_ message: String, body: Object) -> [Piece] {
+    static func mentionIDs(_ body: Object) -> [String: Int] {
+        let map = body.object("at_name_to_mid")
+        var ids = [String: Int]()
+        for name in map.keys where !name.isEmpty && map.int(name) > 0 { ids[name] = map.int(name) }
+        for member in body.items("members") {
+            let name = member.text("uname").decodingHTMLEntities()
+            let mid = member.int("mid")
+            if !name.isEmpty && mid > 0 { ids[name] = mid }
+        }
+        return ids
+    }
+
+    static func pieces(_ message: String, body: Object, mentions: [String: Int]) -> [Piece] {
         let emotes = body.object("emote"), jumps = body.object("jump_url")
         let times = message.contains(":") || message.contains("：")
-        let links = message.contains("#") || message.contains("://") || message.contains("b23.tv/")
+        let links = message.contains("@") || message.contains("＠") || message.contains("#")
+            || message.contains("://") || message.contains("b23.tv/")
             || message.contains("bilibili.com/") || message.localizedCaseInsensitiveContains("bv")
             || message.localizedCaseInsensitiveContains("av")
-        guard times || links || !emotes.isEmpty || !jumps.isEmpty || message.contains("@") else { return [] }
+        guard times || links || !emotes.isEmpty || !jumps.isEmpty else { return [] }
 
         var tokens = [(range: NSRange, piece: Piece)]()
         let text = message as NSString
@@ -43,19 +57,18 @@ extension Comment {
             guard let link = target else { continue }
             add(key, .link(link))
         }
-        if message.contains("@") {
-            for member in body.items("members") {
-                let name = member.text("uname")
-                guard !name.isEmpty, member.int("mid") > 0,
-                      let url = URL(string: "https://space.bilibili.com/" + member.text("mid")) else { continue }
-                add("@" + name, .link(Link(label: "@" + name, url: url)))
-            }
-        }
         if links {
             for match in references.matches(in: message, range: all) {
                 var word = text.substring(with: match.range)
                 while let last = word.last, ".,!?:;')".contains(last) { word.removeLast() }
-                let link = word.first == "#" ? Link.topic(word, body: body) : Link.reference(word)
+                let link: Link?
+                if word.first == "@" || word.first == "＠" {
+                    let resolved = SocialMention.resolve(word, in: text, at: match.range.location, ids: mentions)
+                    word = resolved.0
+                    link = resolved.1.map { Link(label: word, url: $0) }
+                } else {
+                    link = word.first == "#" ? Link.topic(word, body: body) : Link.reference(word)
+                }
                 if let link {
                     tokens.append((NSRange(location: match.range.location, length: word.utf16.count), .link(link)))
                 }

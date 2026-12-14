@@ -208,6 +208,12 @@ private struct SearchHit {
     @Published var more = false
     private(set) var keyword = ""
     private var received = Set<String>()
+    init(user: String? = nil) {
+        if let user {
+            kind = .user
+            term = user
+        }
+    }
     func exitSearch() {
         term = ""
         keyword = ""
@@ -261,7 +267,12 @@ private struct SearchHit {
 }
 struct SearchHub: View {
     @ObservedObject var library: Library
-    @StateObject var state = SearchData()
+    @StateObject private var state: SearchData
+
+    init(library: Library, user: String? = nil) {
+        self.library = library
+        _state = StateObject(wrappedValue: SearchData(user: user))
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
@@ -342,6 +353,10 @@ struct SearchHub: View {
                 else { state.run(library, refresh: true) }
             }
         }.padding().task(id: state.trendsRevision) {
+            if state.kind == .user, !state.term.isEmpty, state.keyword.isEmpty {
+                state.run(library)
+                return
+            }
             state.trendsError = nil
             do { state.trends = try await BiliService.shared.trending() } catch {
                 if !Task.isCancelled { state.trendsError = error.localizedDescription }

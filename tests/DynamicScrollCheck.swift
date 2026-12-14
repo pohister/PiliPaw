@@ -216,8 +216,8 @@ extension PagingCheck {
         }
         guard case .dynamicDetail("135", false)? = try await clickRow(35, 104) else { throw ClientError("正文未打开详情") }
         guard case .dynamicDetail("135", true)? = try await clickRow(123, 299) else { throw ClientError("评论入口被遮挡") }
-        guard case nil = try await clickRow(780, 210), ReadingPanel.openWindows.isEmpty else {
-            throw ClientError("空白处触发了详情")
+        guard case .dynamicDetail("135", false)? = try await clickRow(780, 210), ReadingPanel.openWindows.isEmpty else {
+            throw ClientError("配图右侧留白未单独打开动态详情")
         }
         guard case nil = try await clickRow(100, 184), ReadingPanel.openWindows.count == 1,
               let gallery = ReadingPanel.openWindows.first, gallery.isVisible, gallery.title == "查看图片" else {
@@ -225,6 +225,26 @@ extension PagingCheck {
         }
         print("PASS avatar, name, caption, gallery, whitespace and comment icon isolated")
         window.makeKeyAndOrderFront(nil)
+        let photos: [Object] = [["url": "fixture:first", "width": 540], ["url": "fixture:second", "width": 812]]
+        let quoted: Object = ["id_str": "126", "modules": [
+            "module_author": ["name": "原作者", "mid": 90],
+            "module_dynamic": ["major": ["opus": ["pics": photos]]]]]
+        for id in ["136", "137"] {
+            let item = Post(["id_str": id, "modules": ["module_author": ["mid": 32, "name": "作者"]],
+                             "orig": quoted])!
+            try check(item.pictureWidths == [540, 812], "转发动态没有保留原图宽度")
+            posts.items = [item]
+            try await Task.sleep(for: .milliseconds(190))
+            guard let album = window.inputView(TimelineAlbum.Album.self), album.frame.width > 480 else {
+                throw ClientError("转发的图片右侧没有可点击区域")
+            }
+            let pt = album.convert(NSPoint(x: album.bounds.maxX - 20, y: 70), to: nil)
+            guard case .dynamicDetail(let target, false)? = try await clickRow(Int(pt.x), Int(740 - pt.y)),
+                  target == id, ReadingPanel.openWindows.count == 1 else {
+                throw ClientError("相同配图的转发动态留白跳转了旧窗口或原作者")
+            }
+        }
+        print("PASS reposts reusing the same pictures open the current post")
         let cover = "https://fixture.invalid/timeline.jpg"
         let bitmap = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 0,
                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -355,6 +375,22 @@ extension PagingCheck {
         guard case .author(43)? = try await click(40, 130),
               case .dynamicDetail("148", false)? = try await click(119, 130)
         else { throw ClientError("图文精华评论昵称或正文点击目标有误") }
+        let mentioned: Object = ["type": "RICH_TEXT_NODE_TYPE_AT", "rid": 88, "text": "@一起散步"]
+        let other: Object = ["type": "RICH_TEXT_NODE_TYPE_AT", "rid": 89, "text": "@一起散步"]
+        let twins = PostInteraction(["type": 1, "desc": ["text": "@一起散步@一起散步",
+            "rich_text_nodes": [user, mentioned, other]]])
+        try check(twins?.mentionLine?.runs.compactMap { $0.link?.lastPathComponent } == ["88", "89"],
+                  "精华评论里两个同名提及被合并")
+        let feature: Object = ["type": 1, "desc": ["text": "松间月：@一起散步 周日去吗？",
+            "rich_text_nodes": [user, mentioned, ["type": "RICH_TEXT_NODE_TYPE_TEXT", "text": " 周日去吗？"]]]]
+        featuredModules["module_interaction"] = ["items": [feature]]
+        posts.items = [Post(["id_str": "149", "modules": featuredModules])!]
+        try await Task.sleep(for: .milliseconds(160))
+        try snapshot(window, "featured-mention")
+        guard case .author(43)? = try await click(40, 130), case .author(88)? = try await click(112, 130),
+              case .dynamicDetail("149", false)? = try await click(175, 130)
+        else { throw ClientError("精华评论中的 @ 用户和作者未独立响应") }
+        print("PASS featured author, body @ and ordinary text")
         posts.items = [row]
         try await Task.sleep(for:.milliseconds(180))
         try snapshot(window, "repost")
@@ -389,7 +425,9 @@ extension PagingCheck {
             ["type": "RICH_TEXT_NODE_TYPE_TOPIC", "text": "#话题#", "rid": "8"],
             ["type": "RICH_TEXT_NODE_TYPE_LOTTERY", "text": "互动抽奖", "rid": "9999"],
             ["type": "RICH_TEXT_NODE_TYPE_BV", "text": "视频标题", "rid": bv, "jump_url": url],
-            ["type": "RICH_TEXT_NODE_TYPE_WEB", "text": "网页链接", "jump_url": "https://example.com"]
+            ["type": "RICH_TEXT_NODE_TYPE_WEB", "text": "网页链接", "jump_url": "https://example.com"],
+            ["type": "RICH_TEXT_NODE_TYPE_AT", "text": "被提到的朋友", "rid": 781],
+            ["type": "RICH_TEXT_NODE_TYPE_AT", "orig_text": "@同行", "jump_url": "bilibili://space/782"]
         ]
         let content: Object = ["desc": ["rich_text_nodes": nodes]]
         let original: Object = ["id_str": "72", "modules": ["module_dynamic": content]]
@@ -402,6 +440,11 @@ extension PagingCheck {
         let article = try CatalogArticle(["dyn_id_str": "72", "opus": ["content": ["paragraphs": [rich]]]])
         guard case .styled(let detail) = article.body.first else { throw ClientError("图文详情丢失链接") }
         try check(detail.runs.map(\.link) == line.runs.map(\.link), "摘要和正文目标不一致")
+        try check(line.runs[5].value == "@被提到的朋友" && line.runs[5].link?.lastPathComponent == "781"
+                  && line.runs[6].value == "@同行" && line.runs[6].link?.lastPathComponent == "782",
+                  "提及文本或 UID 解析错误")
+        let plain = PostLinks.plain(ArticleRun(value: "邮件 a@example.com  你好 @山水之间！"))
+        try check(plain.compactMap(\.link).count == 1 && plain[1].value == "@山水之间", "误把邮箱当作昵称")
         let raw = PostLinks.plain(ArticleRun(value: "#话题# 看 " + url + "，保留文字"))
         try check(raw.count == 4 && raw[2].needsVideoTitle && raw[0].postTopic?.name == "话题", "纯文字链接未识别")
         try check(PostLinks.video(URL(string: "https://example.com/video/" + bv)!) == nil, "外链被误判为站内视频")
@@ -453,6 +496,10 @@ extension PagingCheck {
         }
         try check(video.id == bv && video.title == "视频标题" && video.partIndex == 2 && video.resume == 31 &&
                   library.presentation.spaces.count == 3, "视频窗口覆盖旧窗口或目标错误")
+        try await click(354)
+        guard case .author(781)? = library.presentation.spaces.last?.route,
+              library.presentation.spaces.count == 4 else { throw ClientError("点击 @ 没有单独打开被提及的用户") }
+        print("PASS @ hit opens only profile, native app URL, Opus and unlinked email")
         print("PASS dynamic feed and Opus links, plain URLs, topic hit, original lottery, independent video with p/t")
     }
 }

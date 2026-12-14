@@ -18,14 +18,13 @@ import SwiftUI
     private var appliedOrdering = 0
     var tribeMatches: Bool { category == appliedCategory && ordering == appliedOrdering }
 
-    func load(mention: Bool = false, tribe: Bool = false, reset: Bool = true) async {
+    func load(mention: Bool = false, tribe: Bool = false, reset: Bool = true, api: BiliService = .shared) async {
         guard !busy, reset || (more && (!tribe || tribeMatches)) else { return }
         busy = true
         error = nil
         if reset { more = false }
         defer { busy = false }
         do {
-            let api = BiliService.shared
             let key = reset ? term.trimmingCharacters(in: .whitespacesAndNewlines) : lastTerm
             let next = reset ? 1 : page + 1
             var fresh: [SocialTarget] = []
@@ -93,8 +92,10 @@ import SwiftUI
 
 struct SocialLookup: View {
     let mentions: Bool
+    var api: BiliService = .shared
     let choose: (SocialTarget) -> Void
     @StateObject private var model = DiscoveryModel()
+    @FocusState private var searching: Bool
     var body: some View {
         VStack {
             HStack {
@@ -109,14 +110,14 @@ struct SocialLookup: View {
                     }
                 }
                 if !model.favorites {
-                    TextField(mentions ? "按昵称搜索用户" : "搜索话题", text: $model.term).pointerHighlight().onSubmit {
-                        Task { await model.load(mention: mentions) }
-                    }
-                    Button("搜索") { Task { await model.load(mention: mentions) } }
+                    TextField(mentions ? "按昵称搜索用户" : "搜索话题", text: $model.term)
+                        .focused($searching).pointerHighlight()
+                        .onSubmit { Task { await model.load(mention: mentions, api: api) } }
+                    Button("搜索") { Task { await model.load(mention: mentions, api: api) } }.disabled(model.busy)
                 }
-            }.disabled(model.busy)
+            }.disabled(model.busy && !mentions)
             if let error = model.error {
-                SocialPageFailure(message: error) { Task { await model.load(mention: mentions, reset: !model.more) } }
+                SocialPageFailure(message: error) { Task { await model.load(mention: mentions, reset: !model.more, api: api) } }
             }
             if model.busy && model.records.isEmpty { ProgressView().controlSize(.small) }
             List {
@@ -136,11 +137,14 @@ struct SocialLookup: View {
             }.automaticPaging(
                 id: "\(mentions)/\(model.favorites)/\(model.lastTerm)", more: model.more,
                 busy: model.busy, error: model.error
-            ) { Task { await model.load(mention: mentions, reset: false) } }
+            ) { Task { await model.load(mention: mentions, reset: false, api: api) } }
             .pullToRefresh(id: "\(mentions)/\(model.favorites)/\(model.lastTerm)", enabled: !model.busy) {
-                Task { await model.load(mention: mentions) }
+                Task { await model.load(mention: mentions, api: api) }
             }
-        }.padding().task { await model.load(mention: mentions) }
+        }.padding().task {
+            if mentions { searching = true }
+            await model.load(mention: mentions, api: api)
+        }
     }
 }
 struct SocialTribe: View {

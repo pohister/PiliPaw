@@ -1,6 +1,12 @@
 // Compile only with Sources/TimelineAlbum.swift. Deliberately delay the old album’s image requests.
 import SwiftUI
 
+struct ImageAsset {
+    enum Use { case album }
+    let poster: CGImage
+    let isLong = false
+}
+
 @MainActor final class ImageStore {
     static let shared = ImageStore()
     var oldLoads = [CheckedContinuation<CGImage,Never>]()
@@ -12,9 +18,11 @@ import SwiftUI
         ctx.fill(.init(x: 0, y: 0, width: 5, height: 5))
         return ctx.makeImage()!
     }
-    func cachedBitmap(_ key: String) -> CGImage? { key.hasPrefix("fresh") ? fresh : nil }
-    func loadBitmap(_ key: String, width: Int?) async throws -> CGImage {
-        await withCheckedContinuation { oldLoads.append($0) }
+    func cachedAsset(_ key: String, width: Int, use: ImageAsset.Use) -> ImageAsset? {
+        key.hasPrefix("fresh") ? ImageAsset(poster: fresh) : nil
+    }
+    func loadAsset(_ key: String, width: Int, use: ImageAsset.Use) async throws -> ImageAsset {
+        ImageAsset(poster: await withCheckedContinuation { oldLoads.append($0) })
     }
 }
 extension Color { static let bili = Color.pink }

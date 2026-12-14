@@ -27,6 +27,7 @@ struct CatalogArticle {
     let publication: Int
     var body = [ArticlePart]()
     var aspectRatios = [String: Double]()
+    var pictureWidths = [String: Int]()
     static func plain(_ text: String) -> String {
         let line = text.replacingOccurrences(
             of: #"(?i)<(?:br\s*/?|/p|/div|/h[1-6])>"#, with: "\n", options: .regularExpression)
@@ -182,20 +183,21 @@ struct CatalogPicture: View {
     let url: String
     var width = 1400
     var aspect: Double?
+    var use: ImageAsset.Use = .still
     @StateObject private var loader = CoverLoader()
     var body: some View {
         Group {
             if let image = loader.image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
             } else if loader.unavailable {
-                Button("图片加载失败，点此重试") { Task { await loader.set(url, width: width) } }
+                Button("图片加载失败，点此重试") { Task { await loader.set(url, width: width, use: use) } }
             } else if let aspect {
                 RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.5)).aspectRatio(
                     aspect, contentMode: .fit)
             } else {
                 ProgressView().frame(minHeight: 75)
             }
-        }.task(id: "\(url)@\(width)") { await loader.set(url, width: width) }
+        }.task(id: "\(url)@\(width)" + use.rawValue) { await loader.set(url, width: width, use: use) }
     }
 }
 struct ArticleView: View {

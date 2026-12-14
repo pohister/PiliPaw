@@ -72,8 +72,9 @@ struct ArticleRun: Equatable {
         if rich.text("type") == "RICH_TEXT_NODE_TYPE_VOTE", rich.int("rid") > 0 {
             run.link = URL(string: "piliplus-vote://show/" + rich.text("rid"))
         }
-        if run.link == nil, rich.text("type") == "RICH_TEXT_NODE_TYPE_AT", rich.int("rid") > 0 {
-            run.link = URL(string: "https://space.bilibili.com/" + rich.text("rid"))
+        if rich.text("type") == "RICH_TEXT_NODE_TYPE_AT" {
+            run.value = SocialMention.label(run.value)
+            run.link = SocialMention.url(run.value, mid: SocialMention.id(rich))
         }
         return run
     }
@@ -197,6 +198,7 @@ extension CatalogArticle {
                 guard let url = BiliService.catalogImageURL(pic.text("url"))?.absoluteString else { return nil }
                 let w = pic.int("width")
                 let h = pic.int("height")
+                if w > 0 { pictureWidths[url] = w }
                 if w > 0, h > 0 {
                     let ratio = Double(w) / Double(h)
                     if (0.04...32).contains(ratio) { aspectRatios[url] = ratio }
