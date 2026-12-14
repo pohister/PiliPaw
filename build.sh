@@ -82,7 +82,10 @@ if [[ "${1:-}" =~ ^(settings-test|upgrade|paging|panel-test|contracts|comic-test
         settings-test) checks=(tests/SettingsCheck.swift);;
         upgrade) checks=(tests/UpgradeCheck.swift);;
         paging) checks=(tests/PagingCheck.swift tests/DiscussionCheck.swift tests/SpaceCheck.swift tests/PredictiveCheck.swift tests/DynamicScrollCheck.swift tests/ScrollHitCheck.swift tests/ScrollFixtures.swift);;
-        panel-test) checks=(tests/PanelCheck.swift tests/CommentMediaCheck.swift tests/MentionCheck.swift tests/PlayerFeatureCheck.swift tests/WorkspaceCheck.swift);;
+        panel-test)
+            # The window lifecycle test runs NativeApp outside the app bundle.
+            cp Resources/PiliPawTemplate.svg "$build/"
+            checks=(tests/PanelCheck.swift tests/CommentMediaCheck.swift tests/MentionCheck.swift tests/PlayerFeatureCheck.swift tests/WorkspaceCheck.swift);;
         comic-test) checks=(tests/ComicCheck.swift);;
         audio-test) checks=(tests/AudioCheck.swift);;
         contracts) checks=(tests/ContractCheck.swift tests/SocialCheck.swift tests/WebDAVCheck.swift tests/LoadingCheck.swift tests/InboxCheck.swift tests/RevisionCheck.swift tests/PointerCheck.swift);;

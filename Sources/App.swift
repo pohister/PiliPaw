@@ -65,7 +65,9 @@ struct NativeApp: App {
         MenuBarExtra(isInserted: $showMenuBarIcon) {
             MenuBarActions()
         } label: {
-            Image("PiliPawTemplate").renderingMode(.template).accessibilityLabel("PiliPaw")
+            // The system menu host cannot resolve our standalone SVG by name.
+            Image(nsImage: NSImage(named: "PiliPawTemplate")!)
+                .renderingMode(.template).accessibilityLabel("PiliPaw")
         }
     }
 }
