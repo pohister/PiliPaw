@@ -178,7 +178,7 @@ import SwiftUI
             let insetX = size.guides?.width ?? 0
             let left = insetX + CommentHeader.indent
             let w = max(1, bounds.width - left)
-            header.frame = .init(x: insetX, y: 0, width: bounds.width - insetX, height: row.actions.entry.byline.hasDetails ? 40 : 31)
+            header.frame = .init(x: insetX, y: 0, width: bounds.width - insetX, height: row.actions.entry.byline.hasDetails ? 40 : CommentHeader.diameter)
             let limit = row.expanded ? 0 : row.limit
             _ = message.runs?.measure(w, limit: limit)
             message.frame = .init(x: left, y: size.name + 10, width: w, height: size.text)

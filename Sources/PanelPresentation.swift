@@ -59,9 +59,22 @@ import SwiftUI
                 library?.didClosePlayer(player)
             }
         }
-        panel.present(view, title: space.route.title, kind: space.route.frameKey,
-                      size: CGSize(width: view.layout.0, height: view.layout.1),
-                      in: owner)
+        func showPanel() {
+            panel.present(view, title: space.route.title, kind: space.route.frameKey,
+                          size: CGSize(width: view.layout.0, height: view.layout.1), in: owner)
+        }
+        switch space.route {
+        case .replies, .repliesFor, .dynamicDetail:
+            // A click can arrive inside the opener's animation group. The
+            // window's order animation is separate from its initial resize.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                showPanel()
+            }
+        default:
+            showPanel()
+        }
     }
     func panel(for id: UUID) -> ReadingPanel? { panels[id] }
     func close(_ id: UUID) {

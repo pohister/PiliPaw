@@ -83,7 +83,7 @@ extension PanelCheck {
         CommentFixture.files = [
             "pulse.gif": try CommentFixture.picture(.gif, 96, 96, animate: true),
             "face.png@96w_85q.webp": try CommentFixture.picture(.png, 96, 96),
-            "frame.png@96w_85q.webp": try CommentFixture.picture(.png, 96, 96, ring:true),
+            "frame.png@104w_85q.webp": try CommentFixture.picture(.png, 104, 104, ring:true),
             "card.png@480w_85q.webp": try CommentFixture.picture(.png, 100, 72),
             "sun.png": try CommentFixture.picture(.png, 64, 64)
         ]
@@ -175,7 +175,7 @@ extension PanelCheck {
         try await wait("动态图未按表情模式载入") {
             ImageStore.shared.cachedAsset(root + "pulse.gif", width:96, use:.sticker)?.animation != nil
                 && ImageStore.shared.cachedBitmap(root + "card.png@480") != nil
-                && ImageStore.shared.cachedBitmap(root + "frame.png@96") != nil
+                && ImageStore.shared.cachedBitmap(root + "frame.png@104") != nil
         }
         try await wait("测试应用需以前台窗口运行才能点击 SwiftUI 文本链接") { NSApp.isActive && window.isKeyWindow }
         let initial = view.fittingSize
@@ -248,8 +248,9 @@ extension PanelCheck {
         window.makeKeyAndOrderFront(nil)
         try await wait("相册恢复后未继续播放") { layer.contents as AnyObject? !== paused }
         print("PASS timeline 2:1 aspect, visible animation, pause and resume")
-        let view = NSHostingView(rootView: CatalogPicture(url:segment.pictures[0], width:640, aspect:2, use:.picture)
-            .frame(width:460,height:230))
+        let url = segment.pictures[0]
+        let view = NSHostingView(rootView: SocialReadingPart(library: Library(), part: .image(url),
+            aspectRatios: [url: 2]).frame(width:460,height:230))
         window.contentView = view
         container.reset()
         func descendants(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(descendants) }

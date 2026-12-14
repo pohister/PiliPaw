@@ -255,6 +255,33 @@ struct PostReading {
     var aspectRatios = [String: Double]()
     var pictureWidths = [String: Int]()
 
+    // Resolve only a post's leading single picture. Later article paragraphs
+    // stay lazy, and a grid already has fixed tile sizes.
+    @MainActor mutating func sizeOpeningPicture() async throws {
+        for part in body {
+            if case .gallery = part { return }
+            guard case .image(let url) = part else { continue }
+            guard aspectRatios[url] == nil else { return }
+            let store = ImageStore.shared
+            let size: CGSize
+            if let preview = store.galleryPreview(url) {
+                size = preview.pixelSize
+            } else {
+                do {
+                    size = try await store.loadAsset(url, width: 400, use: .album).pixelSize
+                } catch {
+                    try Task.checkCancellation()
+                    // The article is still readable if the small preview is
+                    // unavailable. CatalogPicture reports full image errors.
+                    NSLog("动态预览图尺寸读取失败 (%ld)", (error as NSError).code)
+                    return
+                }
+            }
+            aspectRatios[url] = size.width / size.height
+            return
+        }
+    }
+
     // A long post can interleave several albums and individual pictures.
     // Build their reading order on click, keeping repeated URLs distinct.
     @MainActor func openPhoto(in paragraph: Int, offset: Int) {
@@ -283,17 +310,16 @@ extension BiliService {
         var reading = PostReading(dynamic: post.id)
         for (index, part) in segments.enumerated() {
             if index == 1 { reading.originalStart = reading.body.count }
+            // Some full paragraphs omit dimensions already present in the summary.
+            for (url, size) in zip(part.segment.pictures, part.segment.dimensions) where size.width > 1 {
+                reading.pictureWidths[url] = Int(size.width)
+                if size.height > 1 { reading.aspectRatios[url] = size.width / size.height }
+            }
             guard part.hasOpus || part.articleID > 0 else {
                 if let line = part.segment.captionLine { reading.body.append(.styled(line)) }
                 else if !part.text.isEmpty { reading.body.append(.paragraph(part.text)) }
                 if !part.pictures.isEmpty {
                     reading.body.append(.gallery(part.pictures))
-                    for (url, width) in zip(part.pictures, part.pictureWidths) where width > 0 {
-                        reading.pictureWidths[url] = width
-                    }
-                    for (url, size) in zip(part.pictures, part.segment.dimensions) where size.height > 0 && size.width > 0 {
-                        reading.aspectRatios[url] = size.width / size.height
-                    }
                 }
                 continue
             }
@@ -339,8 +365,17 @@ struct SocialReadingPart: View {
     @ViewBuilder var body: some View {
         switch part {
         case .image(let url):
-            CatalogPicture(url: url, width: 1200, aspect: aspectRatios[url], use: .picture).frame(maxWidth: .infinity)
-                .pointerHighlight().onTapGesture { openPhoto?(0) }
+            let preview = ImageStore.shared.galleryPreview(url)
+            let picture = CatalogPicture(url: url, width: 1200, aspect: aspectRatios[url], use: .picture,
+                                         preview: preview?.visibleFraction == 1 ? preview?.poster : nil)
+            Group {
+                if let ratio = aspectRatios[url] {
+                    // Swapping in decoded pixels must not resize the surrounding text.
+                    Color.clear.aspectRatio(ratio, contentMode: .fit).overlay { picture }
+                } else {
+                    picture.frame(maxWidth: .infinity)
+                }
+            }.contentShape(Rectangle()).pointerHighlight().onTapGesture { openPhoto?(0) }
         case .gallery(let urls):
             let dimensions = urls.map { url -> CGSize in
                 guard let width = pictureWidths[url], let ratio = aspectRatios[url], ratio > 0 else { return .zero }
@@ -405,14 +440,6 @@ struct PostVideoCard: View {
                         Image(systemName: "play.fill").font(.callout).foregroundStyle(.white)
                             .padding(7).background(.black.opacity(0.5), in: Circle())
                     }
-                    .overlay(alignment: .topLeading) {
-                        if let badge = card.badge {
-                            Text(verbatim: badge).font(.system(size: 10, weight: .semibold)).lineLimit(1)
-                                .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 2)
-                                .background(badge == "充电专属" ? Color.red : Color.bili, in: .rect(cornerRadius: 4))
-                                .padding(4)
-                        }
-                    }
                     .overlay(alignment: .bottomTrailing) {
                         if video.duration > 0 {
                             Text(clockText(Double(video.duration))).font(.caption.monospacedDigit())
@@ -423,9 +450,6 @@ struct PostVideoCard: View {
                     .clipShape(.rect(cornerRadius: 8)).pointerHighlight()
                 VStack(alignment: .leading, spacing: 7) {
                     Text(verbatim: video.title).font(.headline)
-                    if video.showsUploader {
-                        VideoByline(video: video, follows: library.creatorFollows).font(.caption)
-                    }
                     if card.plays != nil || card.danmaku != nil {
                         HStack(spacing: 12) {
                             if let plays = card.plays {
@@ -442,6 +466,7 @@ struct PostVideoCard: View {
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityHint("在新窗口播放视频")
+        .help(card.badge.map { $0 + " · " + video.title } ?? video.title)
         .contextMenu {
             GridCardActions(video: video, library: library, bookmarked: library.bookmarked(video), inWatchLater: false)
         }

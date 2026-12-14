@@ -321,7 +321,7 @@ struct TimelineCard: NSViewRepresentable {
         func height(_ width: CGFloat) -> CGFloat {
             let captionHeight = caption.isHidden ? 0 : (caption.text?.measure(width).height ?? 0) + 9
             let extra = highlights.reduce(CGFloat(0)) { $0 + $1.size(width - 10).height + 5 }
-            return 32 + captionHeight + (album.isHidden ? 0 : album.height(width) + 9)
+            return CommentHeader.postDiameter + captionHeight + (album.isHidden ? 0 : album.height(width) + 9)
                 + (highlights.isEmpty ? 0 : 4 + extra) + 9 + 28 + 13
         }
         override func layout() {
@@ -330,9 +330,9 @@ struct TimelineCard: NSViewRepresentable {
             guard width > 0 else { return }
             let tagWidth = topic.isHidden ? 0 : min(topicWidth, width * 0.42)
             let available = width - tagWidth
-            topic.frame = .init(x: available, y: 5, width: tagWidth, height: 22)
-            author.frame = .init(x: 0, y: 0, width: max(0, available - (tagWidth > 0 ? 8 : 0)), height: 32)
-            var y: CGFloat = 32
+            topic.frame = .init(x: available, y: CommentHeader.postDiameter / 2 - 11, width: tagWidth, height: 22)
+            author.frame = .init(x: 0, y: 0, width: max(0, available - (tagWidth > 0 ? 8 : 0)), height: CommentHeader.postDiameter)
+            var y = author.frame.maxY
             if !caption.isHidden, let size = caption.text?.measure(width) {
                 caption.frame = .init(origin: .init(x: 0, y: y + 9), size: size)
                 y = caption.frame.maxY

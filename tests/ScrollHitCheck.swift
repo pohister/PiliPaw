@@ -611,16 +611,39 @@ extension PagingCheck {
         print("PASS interrupted animation leaves one interactive sidebar")
         print("PASS player sidebar two directions, successive gestures, inertia, bounds, diagonal and outside regions")
 
-        var selected: Int?
-        let row = CommunityRow(id: "11", title: "关注列表里的作者", detail: "有新动态", mid: 321)
-        let person = FollowedCreator(library: library, person: row, live: nil, selected: false) { selected = row.mid }
-        window.contentView = NSHostingView(rootView: person.frame(width: 1060, height: 740, alignment: .topLeading))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PagingFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let model = PostModel(api: BiliService(session: session))
+        model.tab = "video"
+        model.creators.items = [CommunityRow(id: "11", title: "林间漫步", detail: "有新动态", mid: 321),
+                                CommunityRow(id: "12", title: "云上看海", detail: "", mid: 322)]
+        let people = FollowingCreators(library: library, model: model, people: model.creators, owner: 123)
+        window.contentView = NSHostingView(rootView: people.frame(width: 1060, height: 740, alignment: .topLeading)
+            .background(Color.white).environment(\.colorScheme, .light))
         try await Task.sleep(for: .milliseconds(120))
-        try await author(321, 16, 16)
-        try check(selected == nil, "头像触发了作者筛选")
-        try await click(65, top: 16)
-        try check(selected == 321 && library.presentation.spaces.isEmpty, "筛选作者打开了个人空间")
-        print("PASS profile avatar and creator filter independent")
+        let count = PagingFixture.followRequests
+        try await click(88, top: 20)
+        try check(model.selectedCreator?.mid == 321 && library.presentation.spaces.isEmpty, "点击头像未筛选动态")
+        try capture("creator-filter", NSRect(x: 0, y: 0, width: 525, height: 55))
+        try await click(88, top: 20)
+        try await Task.sleep(for: .milliseconds(220))
+        try check(model.selectedCreator == nil && model.tab == "video" && !model.items.isEmpty &&
+                  PagingFixture.followRequests == count + 2, "读取中再次点击同一头像没有恢复原分类")
+        try await click(132, top: 20)
+        try await Task.sleep(for: .milliseconds(180))
+        try check(model.selectedCreator?.mid == 321 && model.items.first?.mid == 321, "昵称没有筛选作者")
+        try await click(246, top: 20)
+        try await Task.sleep(for: .milliseconds(180))
+        try check(model.selectedCreator?.mid == 322 && model.items.first?.mid == 322, "无法切换作者")
+        model.keyword = "过期的筛选词"
+        try await click(246, top: 20)
+        try check(model.selectedCreator == nil && model.keyword.isEmpty && model.items.first?.mid == 0 &&
+                  library.presentation.spaces.isEmpty, "再次点击头像没有取消筛选")
+        try await author(321, 204, 20)
+        try check(model.selectedCreator == nil && PagingFixture.followRequests == count + 5, "个人空间入口误触筛选")
+        print("PASS creator avatar toggles even during load, switch, clear, category and profile isolation")
     }
 }
 

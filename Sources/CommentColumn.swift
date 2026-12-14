@@ -54,7 +54,7 @@ struct CommentColumn: NSViewRepresentable {
         view.update(rendered, expanded: unfolded.wrappedValue, enabled: context.environment.isEnabled, display: display)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Surface, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 37 else { return nil }
+        guard let width = proposal.width, width.isFinite, width > CommentHeader.indent else { return nil }
         return CGSize(width: width, height: nsView.measure(width))
     }
 
@@ -205,7 +205,7 @@ struct CommentColumn: NSViewRepresentable {
 
         override func layout() {
             super.layout()
-            guard bounds.width > 37 else { return }
+            guard bounds.width > CommentHeader.indent else { return }
             _ = measure(bounds.width)
             keys.frame = bounds
             if pendingShift != 0, let clip {

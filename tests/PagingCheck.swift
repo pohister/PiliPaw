@@ -59,8 +59,11 @@ final class PagingFixture: URLProtocol {
             var data: Object = [:]
             if url.path.hasSuffix("/feed/all") {
                 Self.lock.withLock { Self.following += 1 }
+                let mid = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first { $0.name == "host_mid" }?.value.flatMap(Int.init)
+                if mid != nil { Thread.sleep(forTimeInterval: 0.15) }
                 data["items"] = (1...40).map { i -> Object in
-                    ["id_str": String(i), "modules": ["module_author": ["name": "作者"],
+                    ["id_str": String(i), "modules": ["module_author": ["name": "作者", "mid": mid ?? 0] as Object,
                          "module_dynamic": ["desc": ["text": "第 \(i) 条内容"]]]]
                 }
             }

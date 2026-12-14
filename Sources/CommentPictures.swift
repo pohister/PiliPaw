@@ -8,13 +8,16 @@ struct CommentPictureLayout {
     let height: CGFloat
     private let gap: CGFloat
 
-    init(_ pictures: [Comment.Picture], width: CGFloat) {
+    @MainActor init(_ pictures: [Comment.Picture], width: CGFloat) {
         let width = min(525, max(1, width))
         gap = min(5, width / 5)
         let third = (width - 2 * gap) / 3
         columns = pictures.count == 1 ? 1 : (pictures.count == 2 || pictures.count == 4 ? 2 : 3)
         if pictures.count == 1, let picture = pictures.first {
-            tile = CGSize(width: picture.width, height: picture.height).photoPreview(in: width)
+            // A newly opened reply has its own CommentDisplay. Reuse the
+            // source view's decoded size without limiting the download width.
+            let size = picture.hasSize ? picture.dimensions : ImageStore.shared.galleryPreview(picture.url)?.pixelSize
+            tile = (size ?? .zero).photoPreview(in: width)
         } else {
             let side = pictures.count == 2 ? (width - gap) / 2 : third
             tile = CGSize(width: side, height: side)
@@ -149,14 +152,17 @@ struct CommentGrid: NSViewRepresentable {
                 if let cached { asset = cached }
                 else { asset = try await ImageStore.shared.loadAsset(picture.url, width: width) }
                 try Task.checkCancellation()
+                // Commit the first bitmap at its natural preview size, even
+                // before SwiftUI remeasures the surrounding row.
+                if single && !picture.hasSize, let album = self?.superview {
+                    self?.setFrameSize(asset.pixelSize.photoPreview(in: album.bounds.width))
+                    display?.record(asset.pixelSize, source: picture.url)
+                }
                 self?.photo.contents = asset.poster
-                // Multi-photo grids have fixed tile sizes and do not send
-                // image dimensions back through the discussion layout.
                 if !picture.hasSize { self?.long = asset.isLong }
                 self?.animation = asset.animation
                 self?.updateBadge()
                 self?.needsLayout = true
-                if single && !picture.hasSize { display?.record(asset.pixelSize, source: picture.url) }
                 await asset.animation?.play(visible: { self?.canAnimateImage == true }) { self?.photo.contents = $0 }
             } catch {
                 if !Task.isCancelled {

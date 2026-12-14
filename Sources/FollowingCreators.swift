@@ -8,26 +8,35 @@ struct FollowedCreator: View {
     let selected: Bool
     let choose: () -> Void
 
+    private var filterTitle: String {
+        selected ? "取消筛选，返回全部关注" : "只看\(person.title)的动态"
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
-            ProfileAvatar(library: library, mid: person.mid, avatar: person.avatar, name: person.title)
-                .help("打开个人空间")
-                .overlay(alignment: .topTrailing) {
-                    if live == nil && person.unread > 0 && !selected {
-                        Circle().fill(Color.bili).frame(width: 7, height: 7).allowsHitTesting(false)
-                    }
-                }
+        HStack(spacing: 4) {
             Button(action: choose) {
-                HStack(spacing: 3) {
+                HStack(spacing: 6) {
+                    Avatar(url: person.avatar, diameter: 38)
+                        .overlay {
+                            if selected { Circle().strokeBorder(Color.bili, lineWidth: 2) }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            if live == nil && person.unread > 0 && !selected {
+                                Circle().fill(Color.bili).frame(width: 7, height: 7)
+                            }
+                        }
                     Text(verbatim: person.title).font(.callout.weight(.medium)).lineLimit(1)
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                        .foregroundStyle(selected ? Color.bili : Color.primary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .contentShape(Rectangle()).foregroundStyle(selected ? Color.bili : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            .help("只看\(person.title)的动态")
-            .accessibilityLabel("只看\(person.title)的动态")
+            .help(filterTitle).accessibilityLabel(filterTitle)
             .accessibilityAddTraits(selected ? .isSelected : [])
+            Button { library.show(.author(person.mid)) } label: {
+                Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+                    .frame(width: 18, height: 32).contentShape(Rectangle())
+            }
+            .help("打开个人空间").accessibilityLabel("打开\(person.title)的个人空间")
             if let live {
                 Button {
                     library.open(Video(id: "live:" + live.id, title: live.detail, author: live.title))
@@ -37,7 +46,7 @@ struct FollowedCreator: View {
                 .help("直播中 · " + live.detail).accessibilityLabel("进入\(live.title)的直播间")
             }
         }
-        .buttonStyle(.plain).frame(width: live == nil ? 130 : 150)
+        .buttonStyle(.plain).frame(width: live == nil ? 144 : 164)
     }
 }
 
@@ -47,6 +56,7 @@ struct FollowingCreators: View {
     @ObservedObject var people: SocialPeoplePage
     let owner: Int
     @StateObject private var search = SocialContactStore()
+    private var selectionTask = State<Task<Void, Never>?>(initialValue: nil)
     private var term: String { people.term.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searching: Bool { !term.isEmpty && term == search.term }
 
@@ -57,6 +67,11 @@ struct FollowingCreators: View {
             seen.insert($0.mid).inserted &&
                 (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) || String($0.mid).contains(term))
         }
+    }
+
+    private func select(_ creator: CommunityRow?) {
+        selectionTask.wrappedValue?.cancel()
+        selectionTask.wrappedValue = Task { [model] in await model.selectCreator(creator) }
     }
 
     private func page(reset: Bool) {
@@ -74,7 +89,7 @@ struct FollowingCreators: View {
         let busy = searching ? search.busy : people.busy
         let error = searching ? search.error : people.error
         HStack(spacing: 10) {
-            Button("全部关注") { Task { await model.selectCreator(nil) } }
+            Button("全部关注") { select(nil) }
                 .buttonStyle(.plain).font(.callout.weight(.semibold))
                 .foregroundStyle(model.selectedCreator == nil ? Color.bili : .primary)
                 .disabled(model.busy)
@@ -83,10 +98,10 @@ struct FollowingCreators: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 14) {
                         ForEach(entries, id: \.mid) { item in
+                            let selected = model.selectedCreator?.mid == item.mid
                             FollowedCreator(library: library, person: item,
-                                            live: people.live.first { $0.mid == item.mid },
-                                            selected: model.selectedCreator?.mid == item.mid) {
-                                Task { await model.selectCreator(item) }
+                                            live: people.live.first { $0.mid == item.mid }, selected: selected) {
+                                select(selected ? nil : item)
                             }
                         }
                         if entries.isEmpty && error == nil && !busy {
@@ -118,6 +133,6 @@ struct FollowingCreators: View {
                     page(reset: true)
                 }
         }
-        .frame(height: 38)
+        .frame(height: 42)
     }
 }

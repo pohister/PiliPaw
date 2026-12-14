@@ -19,7 +19,7 @@ struct VideoCreators: View {
         if detail.creators.isEmpty {
             HStack(spacing: 10) {
                 AuthorLink(library: library, mid: detail.video.mid, avatar: detail.avatar,
-                           name: detail.video.author, diameter: 34, uploader: detail.video.showsUploader).font(.headline)
+                           name: detail.video.author, diameter: 40).font(.headline)
                 if let mid = detail.video.mid, mid > 0, library.account?.mid != mid {
                     Button(player.engagement.following ? "已关注" : "关注") {
                         player.toggleFollow(library)
@@ -61,15 +61,10 @@ struct VideoCreators: View {
             library.show(.author(creator.id))
         } label: {
             HStack(spacing: 8) {
-                Avatar(url: creator.avatar, diameter: 34, badge: creator.badge)
+                Avatar(url: creator.avatar, diameter: 40, badge: creator.badge)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(verbatim: creator.name).font(.headline)
-                            .foregroundStyle(creator.vip ? Color.red : .primary)
-                        if creator.id == detail.video.mid {
-                            Image(nsImage: BadgeArt.uploader).renderingMode(.original).accessibilityLabel("UP 主")
-                        }
-                    }
+                    Text(verbatim: creator.name).font(.headline)
+                        .foregroundStyle(creator.vip ? Color.red : .primary)
                     Text(verbatim: creator.role).font(.callout).foregroundStyle(.secondary)
                 }.lineLimit(1).frame(maxWidth: 168, alignment: .leading)
             }.contentShape(Rectangle())

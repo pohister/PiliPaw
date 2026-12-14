@@ -207,6 +207,7 @@ struct CatalogPicture: View {
     var width = 1400
     var aspect: Double?
     var use: ImageAsset.Use = .still
+    var preview: CGImage?
     @StateObject private var loader = CoverLoader()
     var body: some View {
         Group {
@@ -220,6 +221,8 @@ struct CatalogPicture: View {
                 }
             } else if loader.unavailable {
                 Button("图片加载失败，点此重试") { Task { await loader.set(url, width: width, use: use) } }
+            } else if let preview {
+                Image(decorative: preview, scale: 1).resizable().scaledToFit()
             } else if let aspect {
                 RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.5)).aspectRatio(
                     aspect, contentMode: .fit)

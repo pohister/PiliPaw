@@ -419,7 +419,11 @@ enum PostChange {
     lazy var creators = SocialPeoplePage(api: api)
     @Published private(set) var selectedCreator: CommunityRow?
     func selectCreator(_ creator: CommunityRow?) async {
-        guard !busy, creator?.mid != selectedCreator?.mid else { return }
+        // A second click may arrive while the first creator page is loading.
+        if busy {
+            for await loading in $busy.values where !loading { break }
+        }
+        guard !Task.isCancelled, !busy, creator?.mid != selectedCreator?.mid else { return }
         selectedCreator = creator
         endSearch()
         keyword = ""
@@ -543,7 +547,22 @@ enum PostChange {
                 (data, decoded) = try await preview.value(key: input) { try await input.read(api) }
             }
             try Task.checkCancellation()
-            if let id = initialID, decoded.first?.id != id { throw ClientError("动态不存在或不可见") }
+            if let id = initialID {
+                guard let post = decoded.first, post.id == id else { throw ClientError("动态不存在或不可见") }
+                // The summary uses feed thumbnails. Resolve the reading layout
+                // before publishing the post so its first frame uses the final grid.
+                do {
+                    var article = try await api.socialArticle(post, source: data.object("item"))
+                    try await article?.sizeOpeningPicture()
+                    try Task.checkCancellation()
+                    fullBody = article
+                    fullError = nil
+                } catch {
+                    try Task.checkCancellation()
+                    fullBody = nil
+                    fullError = "以下为摘要，完整图文暂时不可用 · " + error.localizedDescription
+                }
+            }
             var ids = reset ? Set<String>() : Set(items.map(\.id))
             let added = decoded.filter { ids.insert($0.id).inserted }
             func commitHead(_ batch: [Post]) {
@@ -635,19 +654,6 @@ enum PostChange {
             }
             more = data.int("has_more") == 1 && !continuation.isEmpty
             cursor = continuation
-            if initialID != nil, let post = decoded.first {
-                fullError = nil
-                do {
-                    let article = try await api.socialArticle(post, source: data.object("item"))
-                    try Task.checkCancellation()
-                    fullBody = article
-                } catch {
-                    if !Task.isCancelled {
-                        fullBody = nil
-                        fullError = "以下为摘要，完整图文暂时不可用 · " + error.localizedDescription
-                    }
-                }
-            }
         } catch {
             guard !Task.isCancelled else { return }
             if reset { self.error = error.localizedDescription } else { pageError = error.localizedDescription }

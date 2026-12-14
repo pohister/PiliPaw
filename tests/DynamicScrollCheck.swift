@@ -413,11 +413,11 @@ extension PagingCheck {
         posts.items = [row]
         try await Task.sleep(for:.milliseconds(180))
         try snapshot(window, "repost")
-        guard case .author(41)? = try await click(91, 142),
-              case .dynamicDetail("147", false)? = try await click(101, 171),
-              case .playback(let video, nil)? = try await click(198, 214), video.id == "BV0000000001",
-              case .author(43)? = try await click(40, 290),
-              case .dynamicDetail("147", false)? = try await click(116, 290)
+        guard case .author(41)? = try await click(91, 158),
+              case .dynamicDetail("147", false)? = try await click(101, 195),
+              case .playback(let video, nil)? = try await click(198, 239), video.id == "BV0000000001",
+              case .author(43)? = try await click(40, 314),
+              case .dynamicDetail("147", false)? = try await click(116, 314)
         else { throw ClientError("原作者、转发正文、视频或精华评论点击目标有误") }
         print("PASS original author, original text, media, featured author and comment body hit targets")
         let full = PostReading(dynamic: row.id, body: [

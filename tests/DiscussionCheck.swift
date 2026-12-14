@@ -5,14 +5,53 @@ private final class DiscussionFixture: URLProtocol {
     static let lock = NSLock()
     private static var reads = [Int]()
     static var threadPages: [Int] { lock.withLock { reads } }
+    static func photos(_ id: String, full: Bool) -> [Object] {
+        (1...(id == "142" ? 5 : 1)).map { index in
+            var pic: Object = ["url": "https://i0.hdslb.com/test/\(id)-\(index).png"]
+            if id != "148" && !(id == "143" && full) {
+                pic["width"] = 960
+                pic["height"] = id == "146" ? 3840 : 480
+            }
+            return pic
+        }
+    }
+    private static func illustrated(_ id: String) -> Object {
+        let summary: Object = ["summary": ["text": "动态摘要"], "pics": photos(id, full: false)]
+        let item: Object = ["major": ["opus": summary]]
+        var post: Object = ["id_str": id, "basic": ["comment_type": 17, "comment_id_str": id]]
+        if id == "144" {
+            post["modules"] = ["module_author": ["name": "作者"], "module_dynamic": ["desc": ["text": "转发附言"]]]
+            post["orig"] = illustrated("145")
+        } else {
+            post["modules"] = ["module_author": ["name": "作者"], "module_dynamic": item]
+        }
+        return post
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
         let url = request.url!
         let data: Object
-        if url.path.hasSuffix("/web-dynamic/v1/detail") {
-            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "id" }!.value!
+        let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+        if url.host == "i0.hdslb.com" && url.path.hasPrefix("/test/") {
+            let height = url.lastPathComponent.hasPrefix("146-") ? 3840 : 480
+            let context = CGContext(data: nil, width: 960, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(red: 0.02, green: 0.68, blue: 0.91, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 960, height: height))
+            let bytes = NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
+            Thread.sleep(forTimeInterval: 0.09)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200,
+                httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: bytes)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        } else if url.path.hasSuffix("/web-dynamic/v1/detail"), (141...148).contains(Int(key) ?? 0) {
+            data = ["item": Self.illustrated(key)]
+        } else if url.path.hasSuffix("/web-dynamic/v1/detail") {
+            let id = key
             let body = String(repeating: "这是动态正文，用于检查打开评论后的位置。\n", count: id == "135" ? 92 : 1)
             var content: Object = ["desc": ["text": body]]
             if id == "139" { content["major"] = ["opus": ["summary": ["text": body]]] }
@@ -25,8 +64,15 @@ private final class DiscussionFixture: URLProtocol {
         } else if url.path.hasSuffix("/opus/detail") {
             Thread.sleep(forTimeInterval: 0.33)
             let paragraph: Object = ["text": ["nodes": [["word": ["words": "第二次请求返回的完整图文内容。"]]]]]
-            data = ["item": ["id_str": "139", "basic": ["comment_type": 17, "comment_id_str": "139"],
-                             "modules": [["module_content": ["paragraphs": Array(repeating: paragraph, count: 42)]]]]]
+            if key == "147" {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
+            var parts = [paragraph]
+            if key == "139" { parts = Array(repeating: paragraph, count: 42) }
+            else { parts.append(["pic": ["pics": Self.photos(key, full: true)]]) }
+            data = ["item": ["id_str": key, "basic": ["comment_type": 17, "comment_id_str": key],
+                             "modules": [["module_content": ["paragraphs": parts]]]]]
         } else if url.path.hasPrefix("/x/v2/reply") {
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
             func field(_ name: String) -> Int { Int(fields.first { $0.name == name }!.value!)! }
@@ -153,6 +199,11 @@ extension PagingCheck {
         defer { session.invalidateAndCancel() }
         let api = BiliService(session: session)
         let library = Library(api: api)
+        if CommandLine.arguments.contains("--picture-opening") {
+            ImageStore.fixture = DiscussionFixture.self
+            try await pictureOpening(library)
+            return
+        }
         if CommandLine.arguments.contains("--opening") {
             try await discussionOpening(library)
             return
@@ -292,23 +343,38 @@ extension PagingCheck {
             return v.subviews.flatMap(headers)
         }
         let cases: [(String, Route)] = [
-            ("thread", .replies(48, parent)), ("long", .dynamicDetail("135", comments: true)),
+            ("thread", .replies(48, parent)), ("list", .repliesFor(1, 48, "评论")),
+            ("long", .dynamicDetail("135", comments: true)),
             ("short", .dynamicDetail("136", comments: true)), ("empty", .dynamicDetail("137", comments: true)),
             ("offline", .dynamicDetail("138", comments: true)), ("article", .dynamicDetail("139", comments: true)),
             ("disabled", .dynamicDetail("140", comments: true)), ("post", .dynamicDetail("135"))
         ]
         for (name, route) in cases {
-            library.show(route)
+            // Simulate a click while the opener is still animating. Sampling
+            // only after SwiftUI has mounted a header misses the initial resize.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.3
+                context.allowsImplicitAnimation = true
+                withAnimation { library.show(route) }
+            } completionHandler: {}
             guard let item = library.presentation.spaces.last,
                   let panel = library.presentation.panel(for: item.id), let root = panel.contentView
             else { throw ClientError("缺少评论窗口") }
             defer { library.presentation.close(item.id) }
+            let initial = panel.frame
             let start = CACurrentMediaTime()
+            var replyFrames = [CGRect]()
             var offsets = [CGFloat](), widths = [CGFloat](), positions = [CGFloat]()
             while CACurrentMediaTime() - start < (name == "article" ? 0.92 : 0.56) {
+                try check(panel.frame == initial && root.bounds.size == panel.contentLayoutRect.size,
+                          "\(name) 打开后窗口尺寸发生变化 \(initial) → \(panel.frame)")
                 if let list = find(root), list.contentSize.height > 0, let doc = list.documentView, doc.frame.height > 0 {
                     let clip = list.contentView
                     if offsets.last != clip.bounds.minY { offsets.append(clip.bounds.minY) }
+                    if name == "thread", let reply = panel.inputView(PlainComment.TextButton.self) {
+                        let rect = reply.convert(reply.bounds, to: root)
+                        if replyFrames.last != rect { replyFrames.append(rect) }
+                    }
                     if let h = headers(root).first(where: { $0.author.title == (name == "thread" ? "楼主" : "读者100") }) {
                         let y = h.convert(h.bounds, to: clip).minY - clip.bounds.minY
                         if widths.last != h.bounds.width { widths.append(h.bounds.width) }
@@ -318,11 +384,16 @@ extension PagingCheck {
                 try await Task.sleep(for: .milliseconds(6))
             }
             print(name, "offsets", offsets, "header widths", widths, "row positions", positions)
-            let startAtTop = ["thread", "disabled", "post"].contains(name)
+            if name == "thread" {
+                print("thread window", initial.size, "first reply", replyFrames)
+                try check(replyFrames.count == 1 && replyFrames[0].width > root.bounds.width - 110,
+                          "首条回复正文缩放或偏移")
+            }
+            let startAtTop = ["thread", "list", "disabled", "post"].contains(name)
             try check(!offsets.isEmpty && offsets.allSatisfy { startAtTop ? abs($0) < 1 : $0 > 80 },
                       "\(name) 首次显示了错误的内容")
             if name == "article" { try check(offsets.last! > 800, "完整图文没有载入") }
-            if ["thread", "long", "short", "article"].contains(name) {
+            if ["thread", "list", "long", "short", "article"].contains(name) {
                 try check(widths.count == 1 && abs(widths[0] - root.bounds.width + 32) < 1, "\(name) 评论宽度发生变化")
                 try check(positions.count == 1 && (0...100).contains(positions[0]), "\(name) 首行评论发生跳动")
             }
@@ -336,5 +407,83 @@ extension PagingCheck {
             }
         }
         print("PASS initial discussion size and location across delayed, short, empty, offline, full article and post openings")
+    }
+}
+
+extension PagingCheck {
+    private static func pictureOpening(_ library: Library) async throws {
+        let owner = host(Color.white)
+        owner.makeKeyAndOrderFront(nil)
+        library.presentation.attach(owner, library: library)
+        defer { library.presentation.closeAll(); owner.orderOut(nil) }
+        var failures = [String]()
+        for (id, comments) in [("141", false), ("142", false), ("143", false), ("144", false), ("148", false),
+                               ("147", false), ("141", true), ("142", true), ("146", true), ("144", true)] {
+            let name = id + (comments ? "-comments" : "-body")
+            // Feed thumbnails are often already in memory when a detail is opened.
+            if CommandLine.arguments.contains("--warm") {
+                let pics = DiscussionFixture.photos(id == "144" ? "145" : id, full: false)
+                for pic in pics {
+                    let wide = pic.int("width") > 0 && pic.int("height") < 1000
+                    _ = try await ImageStore.shared.loadAsset(pic.text("url"), width: wide && pics.count == 1 ? 960 : 400,
+                                                              use: wide ? .picture : .album)
+                }
+            }
+            library.show(.dynamicDetail(id, comments: comments))
+            guard let item = library.presentation.spaces.last, let panel = library.presentation.panel(for: item.id),
+                  let root = panel.contentView else { throw ClientError("无法打开图文动态") }
+            defer { library.presentation.close(item.id) }
+            var sizes = [CGFloat](), offsets = [CGFloat](), positions = [CGFloat]()
+            let start = CACurrentMediaTime()
+            while CACurrentMediaTime() - start < 1.05 {
+                if let album = panel.inputView(TimelineAlbum.Album.self), let tile = album.subviews.first,
+                   tile.bounds.width > 0, sizes.last != tile.bounds.width { sizes.append(tile.bounds.width) }
+                if let scroll = find(root), scroll.contentSize.height > 0 {
+                    let clip = scroll.contentView
+                    if offsets.last != clip.bounds.minY { offsets.append(clip.bounds.minY) }
+                    if let header = panel.inputView(CommentHeader.self, where: { $0.author.title == "读者100" }) {
+                        let y = header.convert(header.bounds, to: clip).minY - clip.bounds.minY
+                        if positions.last != y { positions.append(y) }
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(7))
+            }
+            print(name, "mounted album widths", sizes, "offsets", offsets, "first comment y", positions)
+            if comments {
+                if positions.count != 1 || abs(positions[0] - 45) > 1 || offsets.count != 1 || offsets[0] < 100 {
+                    failures.append(name)
+                }
+            } else {
+                let expected: [CGFloat] = id == "142" ? [164] : id == "147" ? [525] : []
+                if sizes != expected || positions.count > 1 || offsets != [0] { failures.append(name) }
+                if expected.isEmpty {
+                    let photoID = id == "144" ? "145" : id
+                    let url = DiscussionFixture.photos(photoID, full: true)[0].text("url")
+                    try check(ImageStore.shared.cachedAsset(url, width: 1200, use: .picture) != nil,
+                              "详情未加载完整配图 \(name)")
+                }
+            }
+        }
+        for cached in [true, false] {
+            let url = "https://i0.hdslb.com/test/reply-\(cached).png"
+            if cached { _ = try await ImageStore.shared.loadAsset(url, width: 1152) }
+            let reply = Comment(id: 101, author: "读者", avatar: "", vip: false, text: "带配图的评论", likes: 0,
+                                pictures: [.init(url: url)])
+            library.show(.replies(141, reply, type: 17))
+            guard let item = library.presentation.spaces.last, let panel = library.presentation.panel(for: item.id)
+            else { throw ClientError("无法打开带图评论") }
+            defer { library.presentation.close(item.id) }
+            var widths = [CGFloat]()
+            let start = CACurrentMediaTime()
+            while CACurrentMediaTime() - start < 0.5 {
+                if let photo = panel.inputView(CommentPhoto.self), photo.bounds.width > 0,
+                   (cached || photo.displayedBitmap != nil), widths.last != photo.bounds.width { widths.append(photo.bounds.width) }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            print("reply without dimensions, cached", cached, "widths", widths)
+            if widths != [525] { failures.append("reply") }
+        }
+        try check(failures.isEmpty, "图文动态首次打开发生重排或定位错误 \(failures)")
+        print("PASS illustrated posts, galleries, reposts, omitted dimensions, article failure and comment entry")
     }
 }

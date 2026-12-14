@@ -66,19 +66,6 @@ struct RelatedVideoRow: View {
     let item: RelatedVideo
     private var video: Video { item.video }
 
-    @ViewBuilder private var author: some View {
-        let label = HStack(spacing: 5) {
-            Avatar(url: item.avatar, diameter: 16)
-            VideoByline(video: video, follows: library.recommendationFollows)
-        }.contentShape(Rectangle())
-        if let mid = video.mid, mid > 0 {
-            Button { library.show(.author(mid)) } label: { label }
-                .hoverButtons(.plain).accessibilityHint("打开个人空间")
-        } else {
-            label.allowsHitTesting(false)
-        }
-    }
-
     private var counts: some View {
         HStack(spacing: 9) {
             if let views = video.recommendationViews, views >= 0 {
@@ -99,13 +86,15 @@ struct RelatedVideoRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Button { library.open(video) } label: {
-                SidebarThumbnail(url: video.cover, duration: video.duration, badge: item.badge)
+                SidebarThumbnail(url: video.cover, duration: video.duration, badge: nil)
                     .contentShape(Rectangle())
             }.hoverButtons(.plain).accessibilityLabel("播放" + video.title)
+                .help(item.badge.map { $0 + " · " + video.title } ?? video.title)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: video.title).font(.system(size: 13, weight: .medium))
                     .lineLimit(2, reservesSpace: true).allowsHitTesting(false)
-                author.font(.caption)
+                AuthorLink(library: library, mid: video.mid, avatar: item.avatar, name: video.author, diameter: 22)
+                    .font(.caption).foregroundStyle(.secondary).allowsHitTesting((video.mid ?? 0) > 0)
                 counts
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

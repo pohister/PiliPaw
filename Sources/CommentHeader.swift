@@ -102,7 +102,10 @@ struct MemberHeading {
 
 // Use the same header in the recycled player column and in SwiftUI discussion windows.
 @MainActor final class CommentHeader: NSView {
-    static let indent: CGFloat = 37
+    static let postDiameter: CGFloat = 40
+    static let diameter: CGFloat = 36
+    static let indent = diameter + 9
+    private var leading: CGFloat { inline ? Self.postDiameter + 8 : Self.indent }
     static let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
     static let nameHeight = ceil(font.ascender - font.descender)
     private static let placeholder = NSImage(systemSymbolName: "person.crop.circle.fill", accessibilityDescription: nil)
@@ -138,7 +141,7 @@ struct MemberHeading {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        clipsToBounds = false // The pendant extends five points into the row's leading inset.
+        clipsToBounds = false // The pendant extends into the row's leading inset.
         for button in [avatar, author] {
             button.target = self
             button.action = #selector(open)
@@ -230,7 +233,7 @@ struct MemberHeading {
                 addSubview(frame, positioned: .below, relativeTo: verification)
                 pendant = frame
             }
-            pendantTask = load(next.pendant, width: 96) { $0.pendant?.image = $1 }
+            pendantTask = load(next.pendant, width: 104) { $0.pendant?.image = $1 }
         }
         if next.card != byline.card {
             cardTask?.cancel()
@@ -304,28 +307,27 @@ struct MemberHeading {
     // illustrated end and the number, not the entire transparent banner.
     private var cardWidth: CGFloat {
         guard let card, card.size.height > 0 else { return 0 }
-        let room = bounds.width - Self.indent - medalWidth - (level.image?.size.width ?? 0) - 72
+        let room = bounds.width - leading - medalWidth - (level.image?.size.width ?? 0) - 72
         guard room >= 74 else { return 0 }
         return min(104, room)
     }
 
     override func layout() {
         super.layout()
-        let left: CGFloat = inline ? 40 : Self.indent
-        let available = max(0, bounds.width - left - cardWidth)
-        let withFrame = !byline.pendant.isEmpty
-        let diameter: CGFloat = inline ? 32 : 28
-        let size: CGFloat = withFrame ? 22 : diameter
-        let top: CGFloat = inline ? 0 : byline.hasDetails ? 6 : 3
-        avatar.frame = .init(x: (diameter - size) / 2, y: top + (diameter - size) / 2, width: size, height: size)
-        avatar.layer?.cornerRadius = size / 2
-        pendant?.frame = .init(x: (diameter - 38) / 2, y: inline ? -3 : 1, width: 38, height: 38)
-        verification.frame = .init(x: diameter - 13, y: top + diameter - 13, width: 13, height: 13)
+        let available = max(0, bounds.width - leading - cardWidth)
+        let diameter = inline ? Self.postDiameter : Self.diameter
+        let top = (bounds.height - diameter) / 2
+        let slot = CGRect(x: 0, y: top, width: diameter, height: diameter)
+        let inset: CGFloat = byline.pendant.isEmpty ? 0 : 4
+        avatar.frame = slot.insetBy(dx: inset, dy: inset)
+        avatar.layer?.cornerRadius = avatar.frame.width / 2
+        pendant?.frame = slot.insetBy(dx: -6, dy: -6)
+        verification.frame = .init(x: slot.maxX - 15, y: slot.maxY - 15, width: 15, height: 15)
         let rank = level.image?.size.width ?? 0
         let gap: CGFloat = rank > 0 ? 5 : 0
         let reserved = medalWidth + (medalWidth == 0 ? 0 : 6) + gap + rank
         let width = min(nameWidth, max(min(32, available), available - reserved))
-        author.frame = .init(x: left, y: inline ? 6 : 3, width: width, height: inline ? 20 : Self.nameHeight)
+        author.frame = .init(x: leading, y: inline ? bounds.midY - 10 : 3, width: width, height: inline ? 20 : Self.nameHeight)
         level.frame = .init(x: author.frame.maxX + gap, y: round(author.frame.midY - 5.5), width: rank, height: 11)
         level.isHidden = level.frame.maxX + (byline.uploader ? medalWidth + 6 : 0) > bounds.width - cardWidth
     }
@@ -347,13 +349,13 @@ struct MemberHeading {
         }
         if !subtitle.isEmpty {
             let left = inline ? x + (medalWidth > 0 ? medalWidth + 6 : 0) : Self.indent
-            let rect = NSRect(x: left, y: inline ? 8 : author.frame.maxY + 2,
+            let rect = NSRect(x: left, y: inline ? bounds.midY - 8 : author.frame.maxY + 2,
                               width: max(1, bounds.width - left - cardWidth), height: 16)
             (subtitle as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                 attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         }
         if let card, cardWidth > 0 {
-            let slot = NSRect(x: bounds.width - cardWidth, y: inline ? 0 : 1, width: cardWidth, height: inline ? 32 : 38)
+            let slot = NSRect(x: bounds.width - cardWidth, y: 1, width: cardWidth, height: bounds.height - 2)
             let ratio = card.size.width / card.size.height
             let numberWidth: CGFloat = byline.number.isEmpty ? 0 : 36
             // A regular square decoration can also be supplied instead of the banner.
@@ -394,7 +396,7 @@ struct PostAuthor: NSViewRepresentable {
         view.bind(member, library: library, enabled: context.environment.isEnabled)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CommentHeader, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 200, height: 32)
+        CGSize(width: proposal.width ?? 200, height: CommentHeader.postDiameter)
     }
 }
 
@@ -408,6 +410,6 @@ struct CommentAuthor: NSViewRepresentable {
         view.bind(entry, library: library, enabled: context.environment.isEnabled, original: original)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CommentHeader, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 200, height: entry.byline.hasDetails ? 40 : 28)
+        CGSize(width: proposal.width ?? 200, height: entry.byline.hasDetails ? 40 : CommentHeader.diameter)
     }
 }

@@ -359,12 +359,17 @@ extension PagingCheck {
         try await snapshot(other, "space")
         try check(FollowFixture.reads == [[102, 103, 104]], "已知或重复作者被重新查询 \(FollowFixture.reads)")
         print("PASS badges on home, hot, ranking, weekly, precious, history, later, favorites, saved, search and space")
+        var uncached = videos[2]
+        uncached.mid = 105
         let rows = host(VStack(alignment: .leading) {
-            ForEach(videos.prefix(4)) { video in
+            PostVideoCard(library: library, card: PostVideo(uncached))
+            ForEach([videos[0], videos[1], uncached, videos[3]]) { video in
                 RelatedVideoRow(library: library, item: RelatedVideo(video: video, date: "2026-12-14", danmaku: 109))
             }
         }.padding().frame(width: 393).background(Color(nsColor: .windowBackgroundColor)))
         try await Task.sleep(for: .milliseconds(180))
+        try check(FollowFixture.reads.count == 1, "动态或相关推荐仍为标签发起关注查询")
+        print("PASS no follow lookup for post videos or related rows")
         try await snapshot(rows, "related")
         rows.orderOut(nil)
         library.creatorFollows.update(102, followed: false)
