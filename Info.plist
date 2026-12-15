@@ -6,8 +6,8 @@
     <key>CFBundleIdentifier</key><string>local.piliplus.native.mac</string>
     <key>CFBundleName</key><string>PiliPaw</string>
     <key>CFBundleDisplayName</key><string>PiliPaw</string>
-    <key>CFBundleShortVersionString</key><string>1.1.1</string>
-    <key>CFBundleVersion</key><string>53</string>
+    <key>CFBundleShortVersionString</key><string>1.1.2</string>
+    <key>CFBundleVersion</key><string>54</string>
     <key>NSLocalNetworkUsageDescription</key><string>在你选择投屏后，查找并控制同一局域网内的 DLNA 播放设备。</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>

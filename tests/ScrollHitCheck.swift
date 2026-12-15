@@ -166,6 +166,10 @@ extension PagingCheck {
     }
 
     static func scrollHit() async throws {
+        if CommandLine.arguments.contains("--headers") {
+            try await feedHeaders()
+            return
+        }
         if CommandLine.arguments.contains("--social-input") {
             try await socialInputs()
             return
@@ -215,6 +219,85 @@ extension PagingCheck {
         }
         library.section = .subscriptions
         try await checkWheel(.subscriptions, DynamicView(library: library, mid: nil, following: model))
+    }
+
+    // ./build.sh paging --scroll-hit --headers -AppleShowScrollBars Always
+    private static func feedHeaders() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PagingFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = BiliService(session: session)
+        let library = Library(api: api)
+        library.query = "测试"
+        let posts = PostModel(api: api)
+        posts.creators.items = (1...24).map { CommunityRow(id: "\($0)", title: "创作者\($0)", detail: "", mid: $0) }
+        posts.creators.live = [posts.creators.items[1]]
+        posts.creators.more = true
+        let window = host(VStack(alignment: .leading, spacing: 0) {
+            FeedControls(library: library).frame(width: 900, height: 64)
+            FollowingCreators(library: library, model: posts, people: posts.creators, owner: 42)
+                .padding(.horizontal, 16).frame(width: 900, height: 76)
+            FeedControls(library: library).frame(width: 530, height: 64)
+        }.frame(width: 1060, height: 740, alignment: .topLeading)
+            .pointerControls().tint(.bili).environment(\.locale, Locale(identifier: "zh_CN")))
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(300))
+        func click(_ x: CGFloat, _ top: CGFloat) async throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: .init(x: x, y: 740 - top), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        guard let strip = find(window.contentView!) else { throw ClientError("找不到关注栏") }
+        try check(!strip.hasHorizontalScroller && strip.contentSize.height >= 38, "滚动条遮挡头像")
+        try await click(746, 102)
+        try check(strip.contentView.bounds.minX >= strip.contentSize.width - 1, "无法翻到下一组关注")
+        try await click(95, 102)
+        try check(abs(strip.contentView.bounds.minX) < 2, "无法返回第一组关注")
+        try await click(130, 102)
+        try check(posts.selectedCreator?.mid == 2, "直播中头像未选中对应作者")
+        try await click(130, 102)
+        try check(posts.selectedCreator == nil, "无法取消作者筛选")
+        NSApp.sendEvent(FixtureWheel(window, at: .init(x: 360, y: 638), dx: -160, dy: 0))
+        try await Task.sleep(for: .milliseconds(300))
+        try check(strip.contentView.bounds.minX > 100, "关注横滑失效")
+        strip.contentView.scroll(to: NSPoint(x: strip.documentView!.bounds.width - strip.contentSize.width, y: 0))
+        strip.reflectScrolledClipView(strip.contentView)
+        try await Task.sleep(for: .milliseconds(350))
+        try check(posts.creators.items.last?.mid == 25 && !posts.creators.more, "最后一组关注没有加载下一页")
+        posts.creators.term = "下一页"
+        try await Task.sleep(for: .milliseconds(250))
+        try check(abs(strip.contentView.bounds.minX) < 2, "搜索关注后列表没有回到开头")
+
+        func choose(_ x: CGFloat, _ top: CGFloat, _ title: String, count: Int, expected: String) async throws {
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+            ) { note in
+                guard let menu = note.object as? NSMenu else { return }
+                let timer = Timer(timeInterval: 0.08, repeats: false) { _ in
+                    let options = menu.items.filter { !$0.isHidden && $0.isEnabled && !$0.hasSubmenu }
+                    menu.cancelTracking()
+                    guard options.count == count, let item = options.first(where: { $0.title == title }) else { return }
+                    menu.performActionForItem(at: menu.index(of: item))
+                }
+                RunLoop.main.add(timer, forMode: .common)
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            try await click(x, top)
+            try check(library.items.first?.title == "测试/" + expected + "/1", "菜单未直接展开或筛选请求错误 · \(title)")
+        }
+        try await choose(666, 32, "知识", count: 18, expected: "36/0/totalrank")
+        try await choose(782, 32, "10 至 30 分钟", count: 5, expected: "36/2/totalrank")
+        try await click(126, 32)
+        try check(library.items.first?.title == "测试/36/2/click/1", "排序清空了分区或时长")
+        try await choose(65, 172, "最新发布", count: 4, expected: "36/2/pubdate")
+        try await choose(282, 172, "游戏", count: 18, expected: "4/2/pubdate")
+        try await click(870, 32)
+        try check(library.items.first?.title == "测试/0/0/totalrank/1", "重置没有同时清除所有条件")
+        print("PASS full creator avatars, mouse paging, live creator filter, flat search menus, compact sort and reset")
     }
 
     private static func inlineWheel() async throws {
@@ -478,6 +561,8 @@ extension PagingCheck {
         try await Task.sleep(for: .milliseconds(295))
         try capture("active", actionRect)
         try capture("comments")
+        guard let comments = window.contentView?.hitTest(NSPoint(x: 860, y: 440))?.enclosingScrollView,
+              comments !== initial, initial.isHiddenOrHasHiddenAncestor else { throw ClientError("评论区未单独接管交互") }
         // Validate actual AppKit command availability under the compact row style.
         let menuOpened = AsyncStream<[String]>.makeStream()
         let observing = NotificationCenter.default.addObserver(
@@ -491,7 +576,9 @@ extension PagingCheck {
             }
             RunLoop.main.add(timer, forMode: .common)
         }
-        try await click(1036, top: 163)
+        // A permanent vertical scroller moves the trailing menu inward.
+        let edge = comments.contentView.convert(comments.contentView.bounds, to: nil).maxX
+        try await click(edge - 24, top: 163)
         let timeout = Task {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             menuOpened.continuation.finish()
@@ -503,8 +590,6 @@ extension PagingCheck {
         try check(commands == ["复制评论", "保存到本机笔记"], "评论菜单命令无效 \(commands)")
         print("PASS comment menu, copy and note commands active")
 
-        guard let comments = window.contentView?.hitTest(NSPoint(x: 860, y: 440))?.enclosingScrollView,
-              comments !== initial, initial.isHiddenOrHasHiddenAncestor else { throw ClientError("评论区未单独接管交互") }
         try await author(789, 747, 118)
         try await author(789, 756, 125) // The verification badge must pass the click through.
         try await author(654, 794, 191)

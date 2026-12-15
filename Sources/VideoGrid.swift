@@ -280,6 +280,9 @@ final class VideoScrollView: NSScrollView {
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: contentView)
+        contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(clipResized), name: NSView.frameDidChangeNotification, object: contentView)
         NotificationCenter.default.addObserver(
             self, selector: #selector(started), name: NSScrollView.willStartLiveScrollNotification, object: self)
         NotificationCenter.default.addObserver(
@@ -437,6 +440,11 @@ final class VideoScrollView: NSScrollView {
     @objc private func started() { pager.phase(true, ready: ready) { [weak self] in self?.nextPage() } }
     @objc private func ended() { pager.phase(false, ready: ready) { [weak self] in self?.nextPage() } }
     @objc private func moved() { displayCards(refresh: false) }
+    @objc private func clipResized() {
+        // Switching between overlay and legacy scrollbars can resize just the
+        // clip view after AppKit has already laid out the surrounding grid.
+        if !videos.isEmpty && fitted != contentView.bounds.width { needsLayout = true }
+    }
     private func displayCards(refresh: Bool) {
         guard !binding, !suspended, let metrics, !videos.isEmpty, contentView.bounds.height > 0 else { return }
         // AppKit keeps the portion under the glass in its clip bounds. The

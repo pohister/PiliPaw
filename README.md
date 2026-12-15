@@ -30,6 +30,11 @@ open .build/PiliPaw.app
 
 生成的应用使用本地临时签名，未经 Apple 公证。首次构建校验通过后，后续构建会复用 `.native-sdk/` 中的依赖。应用运行时无需 Flutter 或原版客户端。
 
+## 1.1.2 关注栏和搜索结果
+
+- 关注页的 UP 主头像完整显示。可以横滑浏览，也可以点左右箭头翻页。点头像或昵称筛选动态，再点一次取消。
+- 视频搜索结果的排序、分区和时长集中在同一行。点「全部分区」直接展开选项。窗口变窄时，排序收进菜单。点右侧的重置按钮恢复综合排序、全部分区和全部时长。
+
 ## 1.1.1 菜单栏图标
 
 修复部分 Mac 上菜单栏有位置却看不到图标的问题。猫耳电视使用 18 × 16 点单色模板。若菜单栏空间不足，可点双箭头展开隐藏项目。
@@ -155,7 +160,7 @@ PiliPlus Native 更名为 PiliPaw。升级时退出旧版，使用新应用替�
 - 评论支持选图、粘贴图片、截取当前视频画面、按 UID 提及用户和同步动态。发布后的可见性检查只代表本次查询结果。收到发布成功提示后，若本机归档失败，请先到站点核对。旧评论档案没有账号信息，导入前须确认目标账号。
 - 用「离线下载」迁移已完成缓存，先接入磁盘并保留足够空间。确认复制时原目录和未完成任务会保留，切回原目录即可继续原任务。已有同名且内容不同的音视频会停止切换。无痕时离线续播不读取或更新断点。
 - 「备份与恢复」中的偏好文件包含浏览快捷键和优先线路。个人资料另行勾选并导出到本机，其中的笔记、截图和浏览记录可能包含私人内容。账号隔离、系统索引、会话恢复、下载目录、云同步、第三方片段查询开关、更新地址和凭据保留在原设备。
-- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.1.1","build":53}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
+- 「版本与更新」可直接比对本地应用。项目未配置公共更新源。自行托管时使用可信 HTTPS 地址，清单示例为 `{"bundle":"local.piliplus.native.mac","version":"1.1.2","build":54}`。可选字段 `page` 为 HTTPS 发布页。只比较构建号，不安装软件。
 
 ## 触控板与快捷键
 
@@ -232,6 +237,16 @@ PiliPlus Native 更名为 PiliPaw。升级时退出旧版，使用新应用替�
 - 「备份与恢复」支持本地文件和 HTTPS WebDAV。从「旧版桌面」「旧版手机」或「旧版平板」下载兼容偏好时保留其余本机设置。目录模式自动追加 PiliPlus，原生版上传使用 piliplus_settings_native_macos.json。指定文件模式会覆盖确认的目标文件。WebDAV 凭据默认只在当前面板内使用，主动保存后存入本机钥匙串。备份包含弹幕屏蔽词等偏好，不含身份凭据、历史、书签、缓存、笔记、进度回传和赞助片段查询开关。
 
 ## 构建和测试
+
+用 `./build.sh paging --scroll-hit --headers -AppleShowScrollBars Always` 模拟常显滚动条，离线检查关注栏的头像空间、翻页和横滑，以及宽窄两种搜索顶栏的实际菜单与请求参数。将 `Always` 换成 `WhenScrolling` 可检查浮动滚动条。
+
+用带音轨、画面持续变化的样片检查长暂停后的播放。最后的参数是暂停秒数，默认 15 秒。测试会检查媒体时间、提交帧数和画面内容是否继续变化。
+
+```sh
+mkdir -p .build
+ffmpeg -n -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i anullsrc=r=48000:cl=stereo -t 10 -c:v libx264 -c:a aac .build/resume.mp4
+./build.sh engine-test "$PWD/.build/resume.mp4" --resume 120
+```
 
 播放页的离线操作检查使用 `./build.sh contracts --votes`，再运行 `.build/contracts --pointer`、`.build/contracts --pointer --transport` 和 `.build/contracts --pointer --bullet-send`。这些操作只发送给模拟服务。运行 `./build.sh panel-test --bullet-list` 后，可复用 `.build/panel-test --bullet-editor` 检查弹幕面板，或运行 `.build/panel-test --pip /本地静音视频.mp4 --split --move-source --minimize-source -incognito YES -volume 0` 检查系统画中画的返回路径。
 

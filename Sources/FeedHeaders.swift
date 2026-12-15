@@ -19,6 +19,33 @@ struct FeedTab: Identifiable {
     }()
 }
 
+private struct FeedTabButtons: View {
+    let tabs: [FeedTab]
+    let selected: String
+    var secondary = false
+    let action: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: secondary ? 4 : 5) {
+            ForEach(tabs) { tab in
+                let active = selected == tab.id
+                Button { action(tab.id) } label: {
+                    HStack(spacing: 5) {
+                        if let symbol = tab.symbol { Image(systemName: symbol) }
+                        Text(verbatim: tab.title)
+                    }
+                    .font(secondary ? .callout : .body).fontWeight(active ? .semibold : .regular)
+                    .foregroundStyle(active ? Color.bili : secondary ? Color.secondary : Color.primary)
+                    .padding(.horizontal, 11).frame(height: secondary ? 26 : 31)
+                    .background(active ? Color.bili.opacity(0.14) : .clear, in: Capsule())
+                    .contentShape(Capsule())
+                }.buttonStyle(.plain).pointerHighlight(in: Capsule())
+                    .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+    }
+}
+
 struct FeedTabStrip: View {
     let tabs: [FeedTab]
     let selected: String
@@ -29,23 +56,7 @@ struct FeedTabStrip: View {
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView(.horizontal) {
-                HStack(spacing: secondary ? 4 : 5) {
-                    ForEach(tabs) { tab in
-                        let active = selected == tab.id
-                        Button { action(tab.id) } label: {
-                            HStack(spacing: 5) {
-                                if let symbol = tab.symbol { Image(systemName: symbol) }
-                                Text(verbatim: tab.title)
-                            }
-                            .font(secondary ? .callout : .body).fontWeight(active ? .semibold : .regular)
-                            .foregroundStyle(active ? Color.bili : secondary ? Color.secondary : Color.primary)
-                            .padding(.horizontal, 11).frame(height: secondary ? 26 : 31)
-                            .background(active ? Color.bili.opacity(0.14) : .clear, in: Capsule())
-                            .contentShape(Capsule())
-                        }.buttonStyle(.plain).pointerHighlight(in: Capsule())
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                    }
-                }
+                FeedTabButtons(tabs: tabs, selected: selected, secondary: secondary, action: action)
             }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onChange(of: [selected, tabs.last?.id ?? ""], initial: true) { _, _ in scroll.scrollTo(selected) }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.width } action: { previous, width in
@@ -81,6 +92,77 @@ private struct HeaderIcon: View {
         Button(action: action) {
             Image(systemName: symbol).frame(width: 30, height: 30).contentShape(Circle())
         }.buttonStyle(.plain).pointerHighlight(in: Circle()).help(title).accessibilityLabel(title)
+    }
+}
+
+struct SearchResultsHeader: View {
+    @ObservedObject var library: Library
+
+    private static let orders = [
+        ("totalrank", "综合排序"), ("click", "最多播放"), ("pubdate", "最新发布"), ("stow", "最多收藏"),
+    ].map { FeedTab(id: $0.0, title: $0.1) }
+    // The search endpoint takes tids, which differ from ranking region IDs.
+    private static let zones = [
+        ("0", "全部分区"), ("1", "动画"), ("3", "音乐"), ("4", "游戏"), ("5", "娱乐"),
+        ("11", "电视剧"), ("13", "番剧"), ("23", "电影"), ("36", "知识"), ("129", "舞蹈"),
+        ("155", "时尚"), ("160", "生活"), ("181", "影视"), ("188", "科技"), ("211", "美食"),
+        ("217", "动物圈"), ("223", "汽车"), ("234", "运动"),
+    ].map { FeedTab(id: $0.0, title: $0.1) }
+    private static let durations = [
+        ("0", "全部时长"), ("1", "10 分钟内"), ("2", "10 至 30 分钟"), ("3", "30 至 60 分钟"), ("4", "60 分钟以上"),
+    ].map { FeedTab(id: $0.0, title: $0.1) }
+
+    private func selection(_ key: ReferenceWritableKeyPath<Library, String>) -> Binding<String> {
+        Binding(get: { library[keyPath: key] }, set: { id in
+            guard !library.query.isEmpty, library[keyPath: key] != id else { return }
+            library[keyPath: key] = id
+            library.reload()
+        })
+    }
+
+    private func menu(_ title: String, _ symbol: String, _ items: [FeedTab], _ value: Binding<String>) -> some View {
+        let current = items.first { $0.id == value.wrappedValue } ?? items[0]
+        let filtered = current.id != items[0].id
+        return Menu {
+            // Keep options directly in the native menu, without a second picker submenu.
+            Picker(title, selection: value) {
+                ForEach(items) { item in Text(item.title).tag(item.id) }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                Text(verbatim: current.title)
+                Image(systemName: "chevron.down").font(.caption2.bold())
+            }
+            .foregroundStyle(filtered ? Color.bili : Color.primary)
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(filtered ? Color.bili.opacity(0.12) : Color.secondary.opacity(0.08), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .pointerHighlight(in: Capsule()).accessibilityLabel(title).accessibilityValue(current.title)
+        .help(title)
+    }
+
+    var body: some View {
+        let order = selection(\.sort)
+        HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                FeedTabButtons(tabs: Self.orders, selected: library.sort) { order.wrappedValue = $0 }
+                    .fixedSize()
+                menu("排序", "arrow.up.arrow.down", Self.orders, order)
+            }
+            Spacer(minLength: 0)
+            menu("分区", "square.grid.2x2", Self.zones, selection(\.category))
+            menu("时长", "clock", Self.durations, selection(\.span))
+            HeaderIcon(title: "重置搜索筛选", symbol: "arrow.counterclockwise") {
+                library.sort = "totalrank"
+                library.category = "0"
+                library.span = "0"
+                library.reload()
+            }.disabled(library.sort == "totalrank" && library.category == "0" && library.span == "0")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 9)
     }
 }
 

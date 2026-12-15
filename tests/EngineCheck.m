@@ -83,6 +83,62 @@ static int throughput(NSString *file, int speed) {
     return 0;
 }
 
+// A moving test clip with audio is required. Clock progress alone misses a
+// stalled picture, and the pool can recycle a pixel buffer between samples.
+static uint64_t pictureHash(VideoEngine *engine) {
+    __attribute__((objc_precise_lifetime)) CIImage *image = engine.currentImage;
+    CVPixelBufferRef pixel = image.pixelBuffer;
+    require(pixel && CVPixelBufferGetPixelFormatType(pixel) == kCVPixelFormatType_32BGRA &&
+            CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess,
+            @"no readable video frame");
+    const uint8_t *base = CVPixelBufferGetBaseAddress(pixel);
+    uint64_t hash = 0;
+    for (size_t y = 0; y < CVPixelBufferGetHeight(pixel); y += 11) {
+        const uint32_t *row = (const uint32_t *)(base + y * CVPixelBufferGetBytesPerRow(pixel));
+        for (size_t x = 0; x < CVPixelBufferGetWidth(pixel); x += 13) hash = hash * 31 + row[x];
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
+    return hash;
+}
+
+static int resumeCheck(NSString *file, double hold) {
+    require(isfinite(hold) && hold > 0, @"expected a positive pause duration in seconds");
+    VideoEngine *engine = [VideoEngine new];
+    __block NSDictionary *state;
+    engine.onUpdate = ^(NSDictionary *data) {
+        require(!data[@"error"], data[@"error"]);
+        if (data[@"time"]) state = data;
+    };
+    [engine openVideo:file audio:nil start:0 rate:1 volume:0 paused:NO];
+    CFTimeInterval deadline = CACurrentMediaTime() + 6;
+    while ([state[@"time"] doubleValue] < 1 && CACurrentMediaTime() < deadline) waitFor(.05);
+    require([state[@"audio"] length] && [state[@"frames"] intValue] > 1, @"missing audio or moving video");
+    [engine setPaused:YES];
+    waitFor(1);
+    double position = [state[@"time"] doubleValue];
+    unsigned frames = [state[@"frames"] unsignedIntValue];
+    uint64_t still = pictureHash(engine);
+    require([state[@"paused"] boolValue], @"pause not confirmed");
+    printf("holding %s at %.2f for %.1fs\n", [state[@"codec"] UTF8String], position, hold);
+    fflush(stdout);
+    waitFor(hold);
+    require([state[@"paused"] boolValue] && position == [state[@"time"] doubleValue] &&
+            still == pictureHash(engine), @"pause did not hold");
+    [engine setPaused:NO];
+    deadline = CACurrentMediaTime() + 4;
+    while ([state[@"time"] doubleValue] < position + 1 && CACurrentMediaTime() < deadline) waitFor(.05);
+    uint64_t resumed = pictureHash(engine);
+    waitFor(.6);
+    require(![state[@"paused"] boolValue] && [state[@"time"] doubleValue] > position + 1.3 &&
+            [state[@"frames"] unsignedIntValue] > frames + 2 && resumed != still && pictureHash(engine) != resumed,
+            @"media clock or moving picture did not resume");
+    printf("PASS resumed at %.2f, %u new frames, picture changed twice\n",
+           [state[@"time"] doubleValue], [state[@"frames"] unsignedIntValue] - frames);
+    [engine close];
+    waitFor(.25);
+    return 0;
+}
+
 // Exercise the same pause frame through an idle seek, a second release
 // and a playing resume. This also covers DASH-style separate audio.
 static int releaseCheck(NSString *file, NSString *audio) {
@@ -204,6 +260,8 @@ int main(int argc, const char *argv[]) {
         NSString *stream = NSProcessInfo.processInfo.environment[@"PILI_MEMORY_STREAM"];
         if (stream.length && [file isEqualToString:@"--memory"]) return idleMemory(stream);
         require([NSFileManager.defaultManager isReadableFileAtPath:file], @"file unavailable");
+        if (argc >= 3 && !strcmp(argv[2], "--resume"))
+            return resumeCheck(file, argc >= 4 ? atof(argv[3]) : 15);
         if (argc >= 3 && !strcmp(argv[2], "--throughput")) return throughput(file, argc >= 4 && !strcmp(argv[3], "--normal") ? 1 : 3);
         if (argc >= 3 && !strcmp(argv[2], "--release"))
             return releaseCheck(file, argc > 3 ? [NSString stringWithUTF8String:argv[3]] : nil);

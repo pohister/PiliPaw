@@ -46,7 +46,7 @@ struct FollowedCreator: View {
                 .help("直播中 · " + live.detail).accessibilityLabel("进入\(live.title)的直播间")
             }
         }
-        .buttonStyle(.plain).frame(width: live == nil ? 144 : 164)
+        .buttonStyle(.plain)
     }
 }
 
@@ -56,6 +56,8 @@ struct FollowingCreators: View {
     @ObservedObject var people: SocialPeoplePage
     let owner: Int
     @StateObject private var search = SocialContactStore()
+    @State private var leadingID: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var selectionTask = State<Task<Void, Never>?>(initialValue: nil)
     private var term: String { people.term.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searching: Bool { !term.isEmpty && term == search.term }
@@ -84,43 +86,101 @@ struct FollowingCreators: View {
         }
     }
 
-    var body: some View {
-        let entries = rows
-        let busy = searching ? search.busy : people.busy
-        let error = searching ? search.error : people.error
-        HStack(spacing: 10) {
-            Button("全部关注") { select(nil) }
-                .buttonStyle(.plain).font(.callout.weight(.semibold))
-                .foregroundStyle(model.selectedCreator == nil ? Color.bili : .primary)
-                .disabled(model.busy)
-            Divider().frame(height: 20)
-            ScrollViewReader { reader in
+    private static let arrowWidth: CGFloat = 22
+
+    private func step(back: Bool, to target: Int?) -> some View {
+        let title = back ? "上一组关注" : "下一组关注"
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { leadingID = target }
+        } label: {
+            Image(systemName: back ? "chevron.left" : "chevron.right")
+                .font(.callout.weight(.medium)).frame(width: Self.arrowWidth, height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).pointerHighlight().disabled(target == nil)
+        .accessibilityLabel(title).help(title)
+    }
+
+    private func strip(_ entries: [CommunityRow], more: Bool) -> some View {
+        GeometryReader { proxy in
+            // Fit whole creators between the arrows, including the last page.
+            let gap: CGFloat = 14
+            let inset: CGFloat = 4
+            let minimum: CGFloat = 144
+            let width = proxy.size.width
+            let overflow = CGFloat(entries.count) * (minimum + gap) - gap > width
+            let available = width - (overflow ? 2 * (Self.arrowWidth + inset) : 0)
+            let columns = max(1, Int((available + gap) / (minimum + gap)))
+            let cell = overflow ? max(1, (available + gap) / CGFloat(columns) - gap) : minimum
+            let first = entries.firstIndex { $0.mid == leadingID } ?? 0
+            let last = max(0, entries.count - columns)
+            HStack(spacing: inset) {
+                if overflow {
+                    step(back: true, to: first > 0 ? entries[max(0, first - columns)].mid : nil)
+                }
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 14) {
+                    LazyHStack(spacing: gap) {
                         ForEach(entries, id: \.mid) { item in
                             let selected = model.selectedCreator?.mid == item.mid
                             FollowedCreator(library: library, person: item,
                                             live: people.live.first { $0.mid == item.mid }, selected: selected) {
                                 select(selected ? nil : item)
                             }
-                        }
-                        if entries.isEmpty && error == nil && !busy {
-                            Text(term.isEmpty || searching ? "暂无匹配的关注用户" : "未找到，按回车搜索关注")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let error {
-                            SocialPageFailure(message: error) { page(reset: searching ? entries.isEmpty : people.retryFromStart) }
-                                .font(.caption).lineLimit(1)
-                        } else if busy {
-                            ProgressView().controlSize(.small)
-                        } else if searching ? search.more : (term.isEmpty && (people.more || people.directoryPage != nil)) {
-                            Color.clear.frame(width: 1).id("next-\(entries.count)").onAppear { page(reset: false) }
+                            .frame(width: cell)
+                            .background {
+                                // An extra trailing cell can sit just beyond the last aligned page.
+                                if more && item.mid == entries.last?.mid {
+                                    Color.clear.onAppear { page(reset: false) }
+                                }
+                            }
                         }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollIndicators(.hidden)
-                .onAppear {
-                    if let id = model.selectedCreator?.mid { reader.scrollTo(id, anchor: .center) }
+                // A legacy mouse scroller takes height away from the 38 pt avatars.
+                .scrollIndicators(.never, axes: .horizontal)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
+                .scrollPosition(id: $leadingID, anchor: .leading)
+                .onAppear { leadingID = model.selectedCreator?.mid }
+                .onChange(of: term) { leadingID = entries.first?.mid }
+                if overflow {
+                    step(back: false, to: first < last ? entries[min(last, first + columns)].mid : nil)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let entries = rows
+        let busy = searching ? search.busy : people.busy
+        let error = searching ? search.error : people.error
+        let more = searching ? search.more : (term.isEmpty && (people.more || people.directoryPage != nil))
+        HStack(spacing: 10) {
+            Button("全部关注") { select(nil) }
+                .buttonStyle(.plain).font(.callout.weight(.semibold))
+                .foregroundStyle(model.selectedCreator == nil ? Color.bili : .primary)
+                .disabled(model.busy)
+            Divider().frame(height: 20)
+            if entries.isEmpty {
+                if let error {
+                    SocialPageFailure(message: error) { page(reset: searching || people.retryFromStart) }
+                        .font(.caption).lineLimit(1)
+                } else if busy {
+                    ProgressView().controlSize(.small)
+                } else if more {
+                    ProgressView().controlSize(.small).onAppear { page(reset: false) }
+                } else {
+                    Text(term.isEmpty || searching ? "暂无匹配的关注用户" : "未找到，按回车搜索关注")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            } else {
+                strip(entries, more: more && !busy && error == nil)
+                if let error {
+                    Button("重试", systemImage: "arrow.clockwise") { page(reset: !searching && people.retryFromStart) }
+                        .labelStyle(.iconOnly).help(error)
+                } else if busy {
+                    ProgressView().controlSize(.small)
                 }
             }
             LocalSearchField("搜索关注", text: $people.term)
@@ -133,6 +193,6 @@ struct FollowingCreators: View {
                     page(reset: true)
                 }
         }
-        .frame(height: 42)
+        .frame(height: 46)
     }
 }

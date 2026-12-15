@@ -1,11 +1,5 @@
 import SwiftUI
 
-let zones = [
-    "0": "全部分区", "1": "动画", "3": "音乐", "4": "游戏", "5": "娱乐", "11": "电视剧", "13": "番剧", "23": "电影", "36": "知识",
-    "129": "舞蹈", "155": "时尚", "160": "生活", "181": "影视", "188": "科技", "211": "美食", "217": "动物圈", "223": "汽车",
-    "234": "运动",
-]
-
 struct FeedControls: View {
     @ObservedObject var library: Library
     var section: SectionID { library.section }
@@ -17,32 +11,9 @@ struct FeedControls: View {
                 library.reload()
             })
     }
-    var category: some View {
-        Menu(zones[library.category] ?? "全部分区") {
-            Picker("分区", selection: liveBinding(\.category)) {
-                ForEach(zones.keys.sorted { Int($0)! < Int($1)! }, id: \.self) { id in Text(zones[id]!).tag(id) }
-            }.pointerHighlight()
-        }.fixedSize()
-    }
-
     var body: some View {
         if !library.query.isEmpty {
-            HStack {
-                Picker("排序", selection: liveBinding(\.sort)) {
-                    Text("综合").tag("totalrank")
-                    Text("最多播放").tag("click")
-                    Text("最新发布").tag("pubdate")
-                    Text("最多收藏").tag("stow")
-                }.pointerHighlight().pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
-                category
-                Picker("时长", selection: liveBinding(\.span)) {
-                    Text("全部时长").tag("0")
-                    Text("10 分钟内").tag("1")
-                    Text("10 至 30 分钟").tag("2")
-                    Text("30 至 60 分钟").tag("3")
-                    Text("60 分钟以上").tag("4")
-                }.pointerHighlight().labelsHidden().frame(width: 120)
-            }.padding(.vertical, 8)
+            SearchResultsHeader(library: library)
         } else if section == .live {
             LiveHeader(library: library)
         } else if let category = section.seasonCategory {

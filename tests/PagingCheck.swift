@@ -19,11 +19,18 @@ final class PagingFixture: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        if let url = request.url, ["/x/web-interface/nav", "/x/web-interface/wbi/index/top/feed/rcmd"].contains(url.path) {
+        if let url = request.url, ["/x/web-interface/nav", "/x/web-interface/wbi/index/top/feed/rcmd",
+                                   "/x/web-interface/wbi/search/type"].contains(url.path) {
             let data: Object
             if url.path.hasSuffix("/nav") {
                 let key = "https://test.invalid/" + String(repeating: "a", count: 32) + ".png"
                 data = ["wbi_img": ["img_url": key, "sub_url": key]]
+            } else if url.path.hasSuffix("/search/type") {
+                let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let title = ["keyword", "tids", "duration", "order", "page"].map { key in
+                    fields.first { $0.name == key }?.value ?? "?"
+                }.joined(separator: "/")
+                data = ["numPages": 1, "result": [["bvid": "BV0000000001", "title": title]]]
             } else {
                 let n = Self.lock.withLock { Self.home += 1; return Self.home }
                 Thread.sleep(forTimeInterval: 0.12)
@@ -57,6 +64,9 @@ final class PagingFixture: URLProtocol {
         }
         if let url = request.url, url.path.contains("/web-dynamic/") {
             var data: Object = [:]
+            if url.path.hasSuffix("/uplist") {
+                data["items"] = [["mid": 25, "uname": "下一页作者"] as Object]
+            }
             if url.path.hasSuffix("/feed/all") {
                 Self.lock.withLock { Self.following += 1 }
                 let mid = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
@@ -120,13 +130,15 @@ final class PagingFixture: URLProtocol {
         config.protocolClasses = [PagingFixture.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        for section in [SectionID.home, .ranking, .subscriptions] {
+        for section in [SectionID.home, .hot, .ranking, .subscriptions] {
             let library = Library(api: BiliService(session: session))
             if section == .subscriptions {
                 library.account = Profile(name: "测试", avatar: "", mid: 42)
                 library.select(section)
             } else {
                 library.section = section
+                // Searching from the popular tab should mount the results header.
+                if section == .hot { library.query = "测试" }
                 library.items = (0..<48).map { Video(id: "grid-\($0)", title: "测试 \($0) · 视频标题与封面") }
             }
             let window = NSWindow(contentRect: NSRect(x: 100, y: 80, width: 1060, height: 740),
@@ -135,7 +147,7 @@ final class PagingFixture: URLProtocol {
             let root = NSHostingView(rootView: NavigationSplitView {
                 Text("侧栏")
             } detail: {
-                Feed(library: library).navigationTitle(section.rawValue)
+                Feed(library: library).pointerControls().navigationTitle(library.title)
                     .toolbar { Button("刷新", systemImage: "arrow.clockwise") {} }
             })
             root.sizingOptions = []
@@ -157,7 +169,7 @@ final class PagingFixture: URLProtocol {
             let offset = root.bounds.height - sc.convert(sc.bounds, to: nil).maxY
             let frame = material.convert(material.bounds, to: nil)
             let gap = root.bounds.height - frame.maxY
-            print("header", section.rawValue, "scroll top", offset, "toolbar", bar, "inset", inset, "origin", sc.contentView.bounds.minY,
+            print("header", library.title, "scroll top", offset, "toolbar", bar, "inset", inset, "origin", sc.contentView.bounds.minY,
                   "material y", gap, "height", frame.height, "visible", material.visibleRect, "opacity", material.alphaValue)
             try check(material.alphaValue < 0.1, "静止首行被遮挡")
             try check(abs(offset) < 1 && bar > 0, "网格没有延伸到标题栏下方")
@@ -170,6 +182,7 @@ final class PagingFixture: URLProtocol {
             try check(abs(gap) < 1 && abs(frame.height - inset - 48) < 1 && material.visibleRect.height + 1 >= frame.height,
                       "渐变未覆盖整段顶栏或过渡被裁切")
             if section == .subscriptions { continue }
+            try check(abs(doc.frame.width - sc.contentView.bounds.width) < 1, "滚动条变化后网格没有匹配可见宽度")
             let layout = VideoGridLayout(width: sc.contentView.bounds.width,
                 minimum: library.columns == 1 ? 180 : library.columns == 2 ? 295 : 231, videos: library.items)
             let y = layout.rows[2] - 16 - inset
