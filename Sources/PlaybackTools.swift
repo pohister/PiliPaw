@@ -55,6 +55,34 @@ struct BulletControl: View {
     }
 }
 
+private struct EpisodeChooser: View {
+    let library: Library
+    @ObservedObject var player: Playback
+    let hasParts: Bool
+    let hasCollection: Bool
+    @State private var collection = false
+
+    var body: some View {
+        let showCollection = !hasParts || collection
+        let count = showCollection ? player.detail?.collection.count : player.detail?.parts.count
+        let height = CGFloat(min(4, count ?? 0)) * 81 + (hasParts && hasCollection ? 88 : 52)
+        VStack(spacing: 0) {
+            if hasParts && hasCollection {
+                Picker("切换列表", selection: $collection) {
+                    Text((player.video.season ? "分集" : "分 P") + "  \(player.detail?.parts.count ?? 0)").tag(false)
+                    Text("合集  \(player.detail?.collection.count ?? 0)").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 12)
+            }
+            EpisodePanel(library: library, player: player, collection: showCollection, playInPlace: true)
+                .id(showCollection)
+        }
+        .frame(width: 350, height: height)
+        .foregroundStyle(.primary).presentationBackground(Color(white: 0.13))
+        .buttonStyle(.automatic).menuStyle(.automatic).tint(.bili)
+    }
+}
+
 // Keep menus independent of clock ticks. Each action has just one home at
 // any window width, and shares its implementation between the two layouts.
 struct PlaybackTools: View {
@@ -64,26 +92,30 @@ struct PlaybackTools: View {
     let playing: Bool
 
     var body: some View {
-        if !compact {
-            if !player.audioOnly {
-                Menu {
-                    captureActions
-                } label: {
-                    Image(systemName: player.recording ? "record.circle" : "camera")
-                }.buttonStyle(.automatic).fixedSize().accessibilityLabel("截图与动图").help("截图与动图")
+        if let detail = player.detail, !player.local, !player.video.live,
+           detail.parts.count > 1 || !detail.collection.isEmpty {
+            Button {
+                player.showingEpisodes.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    if !compact { Image(systemName: "rectangle.stack") }
+                    Text("合集").font(.callout.weight(.medium))
+                }.frame(minWidth: 22, minHeight: 22).contentShape(Rectangle())
             }
-            windowActions.labelStyle(.iconOnly)
+            .fixedSize().accessibilityLabel("合集").help("查看合集与切换分 P")
+            .popover(isPresented: $player.showingEpisodes, arrowEdge: .bottom) {
+                EpisodeChooser(library: library, player: player, hasParts: detail.parts.count > 1,
+                               hasCollection: !detail.collection.isEmpty)
+            }
+            .onDisappear { if player.showingEpisodes { player.showingEpisodes = false } }
         }
+        if !compact { pictureInPicture.labelStyle(.iconOnly) }
         Menu {
-            if compact {
-                Menu("画面与窗口", systemImage: "macwindow") {
-                    windowActions
-                    if !player.audioOnly {
-                        Divider()
-                        captureActions
-                    }
-                }
-            }
+            if !player.audioOnly { captureActions }
+            if compact { pictureInPicture }
+            Button("迷你播放器", systemImage: "macwindow.on.rectangle", action: player.toggleMini)
+                .disabled(player.fullScreen)
+            Divider()
             if !player.local, let part = player.part {
                 Button("DLNA 投屏…", systemImage: "tv") {
                     library.show(.cast(player.video, part, player.source?.id ?? 80), player: player)
@@ -130,7 +162,7 @@ struct PlaybackTools: View {
             Divider()
             Button("重新载入", systemImage: "arrow.clockwise", action: player.reload)
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: player.recording ? "record.circle" : "ellipsis.circle")
         }.buttonStyle(.automatic).toggleStyle(.automatic).fixedSize()
             .accessibilityLabel("更多选项").help("更多选项")
     }
@@ -142,13 +174,11 @@ struct PlaybackTools: View {
         }.disabled(player.recording || !playing)
     }
 
-    @ViewBuilder private var windowActions: some View {
+    @ViewBuilder private var pictureInPicture: some View {
         if let pip = player.pip, !player.audioOnly {
             Button(player.showingPiP ? "收回画中画" : "画中画",
                    systemImage: player.showingPiP ? "pip.exit" : "pip", action: pip.toggle).help("画中画（P）")
         }
-        Button("迷你播放器", systemImage: "macwindow.on.rectangle", action: player.toggleMini)
-            .disabled(player.fullScreen).help("迷你播放器")
     }
 }
 

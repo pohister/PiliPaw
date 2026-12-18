@@ -37,7 +37,7 @@ struct WatchView: View {
                 VStack(spacing: 0) {
                     stage(width: leftWidth).frame(width: leftWidth, height: height)
                     if !videoOnly {
-                        ScrollView { description }.id(player.video.id)
+                        ScrollView { description(compact: leftWidth < 560) }.id(player.video.id)
                     }
                 }.frame(width: leftWidth)
                 if sideWidth > 0 {
@@ -215,7 +215,7 @@ struct WatchView: View {
         .clipped()
     }
 
-    var description: some View {
+    private func description(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(player.video.title).font(.title2.weight(.semibold)).textSelection(.enabled)
@@ -225,7 +225,7 @@ struct WatchView: View {
             }
             if let detail = player.detail {
                 VideoCreators(library: library, player: player, detail: detail)
-                VideoActions(library: library, player: player, detail: detail)
+                VideoActions(library: library, player: player, detail: detail, compact: compact)
                 if !detail.summary.isEmpty {
                     DisclosureGroup(isExpanded: $player.showSummary) {
                         Text(detail.summary).foregroundStyle(.secondary).lineSpacing(3)
@@ -468,6 +468,7 @@ struct EpisodePanel: View {
     let library: Library
     @ObservedObject var player: Playback
     let collection: Bool
+    var playInPlace = false
     @StateObject private var search = SheetState()
 
     // Collections can contain several pages of one BV. Locate the playing
@@ -497,8 +498,8 @@ struct EpisodePanel: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         if collection {
-                            Button("播放全部") { library.playAll(detail.collection.map(\.video), collection: true) }
-                            Button("倒序播放") { library.playAll(detail.collection.reversed().map(\.video), collection: true) }
+                            Button("播放全部") { play(detail.collection.map(\.video)) }
+                            Button("倒序播放") { play(detail.collection.reversed().map(\.video)) }
                             Spacer(minLength: 0)
                         } else {
                             LocalSearchField("搜索集数或标题", text: $search.keyword).pointerHighlight()
@@ -533,18 +534,26 @@ struct EpisodePanel: View {
         }
     }
 
+    private func play(_ videos: [Video]) {
+        library.playAll(videos, collection: true, in: playInPlace ? player : nil)
+    }
+
     @ViewBuilder private func row(in detail: Detail, index: Int, selected: Bool) -> some View {
         if collection {
             let item = detail.collection[index]
             Button {
-                library.playAll(detail.collection.dropFirst(index).map(\.video), collection: true)
+                if selected && playInPlace { player.showingEpisodes = false }
+                else { play(detail.collection.dropFirst(index).map(\.video)) }
             } label: {
                 EpisodeCard(number: "\(index + 1)", title: item.video.title, cover: item.video.cover,
                             duration: item.video.duration, stats: item.stats, selected: selected)
             }.buttonStyle(.plain).help(item.video.title)
         } else {
             let part = detail.parts[index]
-            Button { player.choose(part) } label: {
+            Button {
+                if selected && playInPlace { player.showingEpisodes = false }
+                else { player.choose(part) }
+            } label: {
                 EpisodeCard(number: player.video.season ? "第\(index + 1)集" : "P\(index + 1)",
                             title: part.name, cover: part.cover, duration: part.duration,
                             stats: part.stats, selected: selected)

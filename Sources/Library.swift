@@ -1408,14 +1408,20 @@ extension Library {
             }
         }
     }
-    func playAll(_ videos: [Video], collection: Bool = false, source: QueueSource? = nil) {
+    func playAll(_ videos: [Video], collection: Bool = false, source: QueueSource? = nil, in session: Playback? = nil) {
         let playable = videos.filter(\.queueable)
         guard let first = playable.first else { flash("列表中没有可播放内容"); return }
         clearQueue()
         queueSource = source
         playedQueue = [first]
         queue = Array(playable.dropFirst())
-        openWindow(resuming(first), playingQueue: true, collection: collection)
+        if let session {
+            queueOwner = session
+            session.collectionQueue = collection
+            session.load(resuming(first))
+        } else {
+            openWindow(resuming(first), playingQueue: true, collection: collection)
+        }
         if queue.count <= 3 { continueQueue() }
     }
     func continueQueue() {

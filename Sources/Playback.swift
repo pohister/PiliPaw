@@ -138,6 +138,14 @@ enum Panel: String, CaseIterable, Identifiable {
     var announce: ((String) -> Void)?
     @Published var subtitleID = ""
     @Published private(set) var controlsVisible = false
+    @Published var showingEpisodes = false {
+        didSet {
+            if showingEpisodes {
+                hideTask?.cancel()
+                hideTask = nil
+            } else { reveal() }
+        }
+    }
     @Published var controlsLocked = false {
         didSet {
             if controlsLocked { cancelPlaybackInput(); hideControls() }
@@ -154,7 +162,7 @@ enum Panel: String, CaseIterable, Identifiable {
         if !laterKnown { laterKnown = true }
     }
     let input = PlaybackInput()
-    var canUseSurface: Bool { ready && !controlsLocked && !changingVolume && trackedMenu == nil }
+    var canUseSurface: Bool { ready && !controlsLocked && !changingVolume && !showingEpisodes && trackedMenu == nil }
     @Published var statsVisible = false { didSet { engine?.diagnostics = statsVisible } }
     let progress = PlaybackProgress()
     func loadPreview() {
@@ -1297,7 +1305,7 @@ enum Panel: String, CaseIterable, Identifiable {
     }
 
     func reveal() {
-        guard !controlsLocked, clock.seeking == nil, !changingVolume, trackedMenu == nil else { return }
+        guard !controlsLocked, clock.seeking == nil, !changingVolume, !showingEpisodes, trackedMenu == nil else { return }
         guard ready, pointerInside else {
             hideControls()
             return
@@ -1379,6 +1387,7 @@ enum Panel: String, CaseIterable, Identifiable {
         choosingCoins = false
         changingVolume = false
         trackedMenu = nil
+        if showingEpisodes { showingEpisodes = false }
         hideControls()
         pip?.close()
         pip = nil

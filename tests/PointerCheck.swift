@@ -55,6 +55,7 @@ extension LoadingCheck {
         window.acceptsMouseMovedEvents = true
         let mouse = NSEvent.mouseLocation
         window.setFrameOrigin(NSPoint(x: mouse.x - 310, y: mouse.y - 95))
+        window.level = .floating
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
         func event(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
@@ -75,9 +76,9 @@ extension LoadingCheck {
         }
         var missing = [String]()
         for (section, controls): (SectionID, [(String, CGFloat)]) in [
-            (.favorites, [("folder", 55), ("sort", 590), ("list", 661), ("batch", 688), ("more", 715)]),
+            (.favorites, [("folder", 55), ("sort", 547), ("list", 628), ("batch", 669), ("more", 710)]),
             (.later, [("later", 62), ("playlist", 589), ("manage", 702)]),
-            (.saved, [("bookmarks", 67)]), (.history, [("local", 103), ("kind", 192)])] {
+            (.saved, [("bookmarks", 67)]), (.history, [("local", 103), ("kind", 165)])] {
             library.section = section
             if section == .history { library.category = "all" }
             try await Task.sleep(for: .milliseconds(220))
@@ -89,10 +90,10 @@ extension LoadingCheck {
             }
         }
         let plain = try await move(700, 137, "")
-        let tag = try await move(26, 105, "tag")
+        let tag = try await move(26, 115, "tag")
         if plain == tag { missing.append("tag") }
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            NSApp.postEvent(event(type, 26, 105), atStart: false)
+            NSApp.postEvent(event(type, 26, 115), atStart: false)
         }
         try await Task.sleep(for: .milliseconds(150))
         try ContractCheck.check(missing.isEmpty, "未正确高亮或移出 \(missing)")
@@ -108,9 +109,11 @@ extension LoadingCheck {
             try await PlaybackMenuCheck(library, media: api).subtitles()
             return
         }
-        if CommandLine.arguments.contains("--transport") { try await PlaybackMenuCheck(library).transport(library); return }
+        if CommandLine.arguments.contains("--transport") { try await PlaybackMenuCheck(library, media: api).transport(library); return }
+        if CommandLine.arguments.contains("--chooser") { try await PlaybackMenuCheck(library, media: api).chooser(library); return }
+        if CommandLine.arguments.contains("--audience") { try await checkAudience(library, api: api); return }
         let player = library.idlePlayer
-        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 1))
+        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: [], avatar: "", counts: .init(likes: 0, comments: 1, views: 120003))
         let window = ReadingPanel(contentRect: NSRect(x:0, y:0, width:520, height:256),
                                   styleMask: [.titled], backing:.buffered, defer:false)
         window.player = player
@@ -164,8 +167,17 @@ extension LoadingCheck {
             }
             return png
         }
+        func likeFrame(_ view: NSView) -> CGRect? {
+            if view is VideoLikeButton.Control { return view.convert(view.bounds, to: root) }
+            for child in view.subviews { if let rect = likeFrame(child) { return rect } }
+            return nil
+        }
+        guard let like = likeFrame(root) else { throw ClientError("缺少点赞按钮") }
+        let coinX = like.midX + 47
         let base = try await move(488, 238)
-        for (x, y, name): (CGFloat, CGFloat, String) in [(36,32,"like"),(92,32,"coin"),(26,80,"reply-like"),(62,128,"standard"),(276,128,"plain"),(391,128,"prominent"),(70,187,"cover")] {
+        let audience = try await move(40, like.midY)
+        try ContractCheck.check(like.minX > 68 && audience == base, "播放量位置误触点赞")
+        for (x, y, name): (CGFloat, CGFloat, String) in [(like.midX,like.midY,"like"),(coinX,like.midY,"coin"),(26,80,"reply-like"),(62,128,"standard"),(276,128,"plain"),(391,128,"prominent"),(70,187,"cover")] {
             let over = try await move(x, y, "hover-" + name)
             try ContractCheck.check(over != base, "无悬停效果 " + name)
             let clear = try await move(488,238)
@@ -186,7 +198,7 @@ extension LoadingCheck {
             }
         }
         print("PASS comment avatar, nickname and text stay unhighlighted and clickable")
-        for (x, y, video): (CGFloat, CGFloat, Bool) in [(34,32,true),(26,80,false)] {
+        for (x, y, video): (CGFloat, CGFloat, Bool) in [(like.midX,like.midY,true),(26,80,false)] {
             _ = try await move(x, y)
             for on in [true, false] {
                 click(x, y)
@@ -202,7 +214,7 @@ extension LoadingCheck {
         // Leave the presenter unattached so the confirmation can never submit a real action.
         for coins in [0, 1] {
             player.engagement.coins = coins
-            _ = try await move(92, 32)
+            _ = try await move(coinX, like.midY)
             let count = 2 - coins
             let observer = NotificationCenter.default.addObserver(
                 forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
@@ -217,7 +229,7 @@ extension LoadingCheck {
                 RunLoop.main.add(timer, forMode: .common)
             }
             defer { NotificationCenter.default.removeObserver(observer) }
-            let space = try await openedWindow(92, 32, "投币菜单（已投\(coins)）")
+            let space = try await openedWindow(coinX, like.midY, "投币菜单（已投\(coins)）")
             guard space.player === player,
                 case .confirm(_, _, let action) = space.route
             else { throw ClientError("投币菜单不可用或未打开当前视频的确认页") }
@@ -230,11 +242,11 @@ extension LoadingCheck {
         player.engagement = Engagement()
         player.detail?.counts = .init(likes: 8647, comments: 360, coins: 80, favorites: 200, shares: 78)
         func hold(_ ms: Int, dragOut: Bool = false) async throws {
-            NSApp.postEvent(event(.leftMouseDown, x: 34, top: 32), atStart: false)
+            NSApp.postEvent(event(.leftMouseDown, x: like.midX, top: like.midY), atStart: false)
             try await Task.sleep(for: .milliseconds(420))
             if dragOut { NSApp.postEvent(event(.leftMouseDragged, x: 250, top: 110), atStart: false) }
             try await Task.sleep(for: .milliseconds(ms - 420))
-            NSApp.postEvent(event(.leftMouseUp, x: 34, top: 32), atStart: false)
+            NSApp.postEvent(event(.leftMouseUp, x: like.midX, top: like.midY), atStart: false)
             try await Task.sleep(for: .milliseconds(120))
         }
         try await hold(500)
@@ -245,6 +257,48 @@ extension LoadingCheck {
             player.detail?.counts.coins == 82 && player.detail?.counts.favorites == 201 && library.presentation.spaces.isEmpty,
             "长按三连或计数不正确 \(library.notice ?? "")")
         print("PASS held like completes one triple, release early and drag-out cancel without toggling")
+    }
+
+    @MainActor private static func checkAudience(_ library: Library, api: BiliService) async throws {
+        let player = Playback(api: api)
+        player.video = Video(id: "BV0000000007", title: "湖边散步", author: "山野笔记")
+        let parts = [Part(id: 8, name: "出发", duration: 250), Part(id: 9, name: "返程", duration: 200)]
+        player.part = parts[0]
+        player.ready = true
+        let detail = Detail(video: player.video, aid: 7, summary: "", parts: parts, avatar: "",
+                            counts: .init(likes: 3259001, comments: 306, coins: 70104, favorites: 575311, shares: 40789, views: 15891234))
+        player.detail = detail
+        let window = NSWindow(contentRect: .init(x: 100, y: 90, width: 690, height: 74),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        defer { player.close(); window.orderOut(nil) }
+        for width in [690, 402] {
+            let compact = width == 402
+            let root = NSHostingView(rootView: VideoActions(library: library, player: player, detail: detail, compact: compact)
+                .frame(width: CGFloat(width), height: 74).pointerControls().tint(.bili)
+                .background(compact ? Color(white: 0.12) : .white).environment(\.colorScheme, compact ? .dark : .light))
+            root.sizingOptions = []
+            window.contentView = root
+            window.setContentSize(.init(width: width, height: 74))
+            window.orderBack(nil)
+            func shot(_ title: String) async throws -> Data {
+                try await Task.sleep(for: .milliseconds(320))
+                let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+                root.cacheDisplay(in: root.bounds, to: bitmap)
+                let data = bitmap.representation(using: .png, properties: [:])!
+                if let path = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] {
+                    try data.write(to: URL(fileURLWithPath: path + "/audience-\(width)-\(title).png"))
+                }
+                return data
+            }
+            player.part = parts[0]
+            let first = try await shot("first")
+            player.part = parts[1]
+            let second = try await shot("second")
+            player.part = Part(id: 10, name: "隐藏", duration: 100)
+            let hidden = try await shot("hidden")
+            try ContractCheck.check(first != second && first != hidden && second != hidden, "在看人数没有随分 P 刷新或未清除隐藏数据")
+        }
+        print("PASS current audience changes with CID and respects missing data at both widths")
     }
 
     @MainActor private static func checkBulletSend(_ library: Library) async throws {
@@ -313,7 +367,7 @@ private struct MenuFixture: View {
     var trackedOnExit = false
 
     init(_ library: Library, media: BiliService? = nil) {
-        player = media.map { Playback(media: $0) } ?? library.idlePlayer
+        player = media.map { Playback(api: $0) } ?? library.idlePlayer
         player.video = Video(id: "/fixture", title: "播放测试")
         player.window = window
         player.ready = true
@@ -351,11 +405,82 @@ private struct MenuFixture: View {
         try ContractCheck.check(task.terminationStatus == 0, "无法截取播放控件")
     }
 
+    func chooser(_ library: Library) async throws {
+        let parts = [Part(id: 8, name: "从水面出发", duration: 300), Part(id: 9, name: "穿过林间小径", duration: 180)]
+        player.video = Video(id: "BV0000000007", title: "湖边散步", author: "山野笔记", views: 120003)
+        var next = Video(id: "BV0000000008", title: "沿着山脊前行", duration: 230)
+        next.cid = 12
+        player.part = parts[0]
+        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: parts, avatar: "",
+                               collection: [player.video, next].map { CollectionEntry(video: $0, stats: .init()) })
+        window.makeKeyAndOrderFront(nil)
+        defer { player.close(); window.orderOut(nil) }
+        func click(_ host: NSWindow, _ point: NSPoint) async throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 1, pressure: 1)!, atStart: false)
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        for width in [459, 830] {
+            player.fullScreen = width == 830
+            player.ready = true
+            player.pointerChanged(inside: true)
+            window.setContentSize(NSSize(width: width, height: 420))
+            try await Task.sleep(for: .milliseconds(300))
+            func openChooser() async throws -> NSWindow {
+                guard let more = buttons()["更多选项"] else { throw ClientError("没有更多选项") }
+                try await click(window, NSPoint(x: more.minX - (width < 690 ? 16 : 33), y: more.midY))
+                player.pointerChanged(inside: false)
+                try ContractCheck.check(player.showingEpisodes && player.controlsVisible && !player.canUseSurface,
+                                        "打开合集时未保持控制条或仍响应画面手势 \(width)")
+                guard let popup = NSApp.windows.first(where: {
+                    $0 !== window && $0.isVisible && (340...400).contains($0.frame.width) && $0.frame.height >= 240
+                }) else { throw ClientError("没有找到合集窗口") }
+                return popup
+            }
+            if width == 459 {
+                let first = try await openChooser()
+                player.clock.time = 23
+                player.pointerChanged(inside: true)
+                try await click(first, .init(x: 164, y: first.contentView!.bounds.height - 127))
+                try ContractCheck.check(!player.showingEpisodes && player.canUseSurface && player.clock.time == 23,
+                                        "点当前分 P 后未收起列表或播放进度被重置")
+                try await Task.sleep(for: .seconds(3.1))
+                try ContractCheck.check(!player.controlsVisible, "关闭合集后未恢复自动隐藏")
+                player.pointerChanged(inside: true)
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            let popup = try await openChooser()
+            let h = popup.contentView!.bounds.height
+            if width > 690 { try await click(popup, .init(x: 201, y: h - 26)) }
+            if let dir = ProcessInfo.processInfo.environment["PILI_SIDEBAR_SNAPSHOTS"] {
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                task.arguments = ["-x", "-o", "-l\(popup.windowNumber)", dir + "/chooser-\(width).png"]
+                try task.run()
+                task.waitUntilExit()
+            }
+            try await click(popup, .init(x: 164, y: h - 207))
+            try ContractCheck.check(!player.showingEpisodes && library.presentation.spaces.isEmpty, "选集未关闭或打开了其他窗口")
+            if width < 690 {
+                try ContractCheck.check(player.part?.id == 9 && library.queue.isEmpty, "未切换到 P2")
+            } else {
+                try ContractCheck.check(player.video.id == next.id && player.collectionQueue, "合集没有在当前窗口切换视频")
+            }
+        }
+        print("PASS compact and wide chooser, part selection and same-window collection playback")
+    }
+
     func transport(_ library: Library) async throws {
         let engine = VideoEngine()
         player.pip = PictureInPicture(playback: player, engine: engine)
         player.mediaHasVideo = true
         player.video = Video(id: "BV0000000001", title: "播放控件")
+        let parts = [Part(id: 8, name: "出发", duration: 300), Part(id: 9, name: "返程", duration: 180)]
+        player.detail = Detail(video: player.video, aid: 7, summary: "", parts: parts, avatar: "")
+        player.part = parts[0]
         player.source = Source(id: 116, label: "1080P 60", video: "1", audio: nil, codec: "", frameRate: "60",
                                dubs: [Dubbing(id: "zh", name: "国语")], routes: ["1", "2"])
         player.sources = [player.source!]
@@ -373,7 +498,7 @@ private struct MenuFixture: View {
             let items = buttons()
             let mandatory = ["播放队列与分集", "字幕", "1080P 60", "播放速度", "更多选项"]
             try ContractCheck.check(mandatory.allSatisfy { items[$0].map { window.contentView!.bounds.contains($0) } == true }
-                && (items["截图与动图"] != nil) == (width >= 690), "菜单缺失或超出播放区 \(width) \(items)")
+                && items["截图与动图"] == nil && items["迷你播放器"] == nil, "菜单缺失或超出播放区 \(width) \(items)")
             player.mute()
             try await Task.sleep(for: .milliseconds(100))
             let muted = buttons()
@@ -383,9 +508,10 @@ private struct MenuFixture: View {
             if width == 459 || width == 830 {
                 let more = try await inspect("更多选项", snapshot: "more-\(width)")
                 try ContractCheck.check(more.contains("播放信息") && more.contains("进度与片段")
-                    && more.contains("画面与窗口") == (width == 459)
+                    && more.contains("画中画") == (width == 459)
+                    && more.contains("迷你播放器") && more.contains("保存当前帧…") && more.contains("截取 3 秒动图…")
                     && more.contains("弹幕列表") && more.contains("DLNA 投屏…")
-                    && Set(["播放队列", "播放线路", "发送弹幕", "字幕", "保存当前帧…"]).isDisjoint(with: more),
+                    && Set(["播放队列", "播放线路", "发送弹幕", "字幕", "合集"]).isDisjoint(with: more),
                     "新旧菜单重复或窄窗口没有折叠入口")
             }
         }
@@ -396,7 +522,7 @@ private struct MenuFixture: View {
         for paused in [false, true] {
             player.clock.paused = paused
             try await Task.sleep(for: .milliseconds(120))
-            let capture = try await inspect("截图与动图")
+            let capture = try await inspect("更多选项")
             try ContractCheck.check(capture.contains("保存当前帧…") && capture.contains("截取 3 秒动图…") == !paused,
                                     "截图或暂停时动图录制状态错误")
         }
@@ -407,7 +533,8 @@ private struct MenuFixture: View {
         try await Task.sleep(for: .milliseconds(200))
         try await snapshot("live")
         let live = try await inspect("更多选项")
-        try ContractCheck.check(live.contains("弹幕列表") && !live.contains("DLNA 投屏…") && !buttons().keys.contains("字幕"), "直播操作混入点播选项")
+        try ContractCheck.check(live.contains("弹幕列表") && !live.contains("DLNA 投屏…") &&
+            !buttons().keys.contains("字幕") && buttons()["合集"] == nil, "直播操作混入点播选项")
         print("PASS compact and expanded transport, queue, live, source, capture, paused GIF, bullets")
     }
 

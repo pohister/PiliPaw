@@ -316,6 +316,7 @@ struct VideoCounts: Equatable {
     var coins: Int?
     var favorites: Int?
     var shares: Int?
+    var views: Int?
 
     static func read(_ stat: Object) -> Self {
         func count(_ key: String) -> Int? {
@@ -323,7 +324,7 @@ struct VideoCounts: Equatable {
             return value
         }
         return Self(likes: count("like"), comments: count("reply"), coins: count("coin"),
-                    favorites: count("favorite"), shares: count("share"))
+                    favorites: count("favorite"), shares: count("share"), views: count("view"))
     }
 }
 

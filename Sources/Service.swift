@@ -436,6 +436,20 @@ actor BiliService {
         return .read(data.object("stat"))
     }
 
+    // The web-only count differs from the all-client total. Large totals may
+    // already contain units (e.g. "1.2万+"), so keep the service's display text.
+    func watchingNow(aid: Int, cid: Int) async throws -> String? {
+        guard aid > 0, cid > 0 else { return nil }
+        let data = try await request("/x/player/online/total", [
+            "aid": String(aid), "cid": String(cid),
+            "ts": String(Int(ceil(Date().timeIntervalSince1970 / 30))),
+        ]).object("data")
+        let total = data.text("total").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard data.object("show_switch")["total"] as? Bool != false,
+              !total.isEmpty, !total.hasPrefix("-") else { return nil }
+        return total
+    }
+
     private var requestedQuality: String {
         let value = UserDefaults.standard.integer(forKey: "quality")
         return [125, 126, 127].contains(value) ? String(value) : "120"

@@ -14,6 +14,18 @@ private final class PageFixture: URLProtocol {
         Thread.sleep(forTimeInterval: 0.05)
         let response: String
         switch url.path {
+        case "/x/player/online/total":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let cid = query.first { $0.name == "cid" }?.value
+            if !query.contains(URLQueryItem(name: "aid", value: "7")) {
+                response = #"{"code":-400}"#
+            } else if cid == "8" {
+                response = #"{"code":0,"data":{"total":"1.2万+","count":"210","show_switch":{"total":true}}}"#
+            } else if cid == "9" {
+                response = #"{"code":0,"data":{"total":36,"count":"13"}}"#
+            } else {
+                response = #"{"code":0,"data":{"total":"299","show_switch":{"total":false}}}"#
+            }
         case "/x/web-interface/archive/like/triple":
             response = #"{"code":0,"data":{"like":true,"fav":true,"coin":true,"multiply":2}}"#
         case "/pgc/season/episode/like/triple":
@@ -27,6 +39,8 @@ private final class PageFixture: URLProtocol {
             response = query?.contains(URLQueryItem(name: "fids", value: "13,14,15,16")) == true
                 ? #"{"code":0,"data":{"14":{"attribute":2},"15":{"attribute":6},"16":{"attribute":128}}}"#
                 : #"{"code":-1,"message":"unexpected team"}"#
+        case "/x/web-interface/view" where url.query?.contains("BV0000000008") == true:
+            response = #"{"code":0,"data":{"aid":8,"bvid":"BV0000000008","title":"沿着山脊前行","pages":[{"cid":12,"part":"正片","duration":230}]}}"#
         case "/x/web-interface/view" where url.query?.contains("BV0000000009") == true:
             response = """
                 {"code":0,"data":{"aid":9,"bvid":"BV0000000009","title":"合作稿件","owner":{"mid":13,"name":"作者"},
@@ -162,8 +176,12 @@ enum LoadingCheck {
         let player = library.idlePlayer
         let other = Playback(api: api)
         let detail = try await api.detail("BV0000000007")
-        let counts = VideoCounts(likes: 8647, comments: 360, coins: 400, favorites: 52, shares: 411)
+        let counts = VideoCounts(likes: 8647, comments: 360, coins: 400, favorites: 52, shares: 411, views: 120003)
         try ContractCheck.check(detail.counts == counts && detail.published == 1700000000, "投稿时间或互动数解析错误")
+        let first = try await api.watchingNow(aid: 7, cid: 8)
+        let second = try await api.watchingNow(aid: 7, cid: 9)
+        let hidden = try await api.watchingNow(aid: 7, cid: 10)
+        try ContractCheck.check(first == "1.2万+" && second == "36" && hidden == nil, "在线总数、分 P 或隐藏状态错误")
         for item in [player, other] {
             item.detail = detail
             item.part = Part(id: 8, name: "", duration: 60, aid: 7)
@@ -227,7 +245,7 @@ enum LoadingCheck {
         _ = try await library.submitInteraction(.triple(7), user: 42)
         library.completedShare(7)
         try await wait { player.detail?.counts.shares == 412 && other.detail?.counts.shares == 412 }
-        let updated = VideoCounts(likes: 8648, comments: 360, coins: 402, favorites: 53, shares: 412)
+        let updated = VideoCounts(likes: 8648, comments: 360, coins: 402, favorites: 53, shares: 412, views: 120003)
         try ContractCheck.check([player,other].allSatisfy { $0.hasTriple && $0.detail?.counts == updated }, "三连或分享未同步")
         other.part?.episode = 101
         other.engagement = Engagement()
